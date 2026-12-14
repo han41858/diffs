@@ -1,4 +1,4 @@
-name: Diffs 필수 검사
+name: 필수 검사
 
 on:
   pull_request:
