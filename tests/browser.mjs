@@ -18,8 +18,8 @@ try {
   });
   await page.goto(process.env.TEST_URL || 'http://localhost:5173');
   for (const side of ['a', 'b']) {
-    await mkdir(join(dir, side, 'dist'), { recursive: true });
-    await writeFile(join(dir, side, 'dist/out.ts'), side);
+    await mkdir(join(dir, side, 'dist', 'nested'), { recursive: true });
+    await writeFile(join(dir, side, 'dist/nested/out.ts'), side);
     await writeFile(join(dir, side, side), 'only');
     await writeFile(join(dir, side, 'binary'), Buffer.from([0, 42]));
     await writeFile(
@@ -30,6 +30,8 @@ try {
         side,
     );
   }
+  await mkdir(join(dir, 'a', 'only'));
+  await writeFile(join(dir, 'a', 'only', 'extra.txt'), 'only');
   async function choose(index, path, folder = true) {
     const event = page.waitForEvent('filechooser');
     await page
@@ -43,13 +45,45 @@ try {
   await choose(1, 'b/binary', false);
   await page.getByText(/파일끼리/).waitFor();
   await choose(1, 'b');
+  const dist = page.locator('button[title="dist"]');
+  const nested = page.locator('button[title="dist/nested"]');
+  const leaf = page.locator('button[title="dist/nested/out.ts"]');
+  await dist.waitFor();
+  assert.equal(await dist.getAttribute('aria-expanded'), 'false');
+  assert.equal(await nested.count(), 0);
+  assert.equal(
+    await page.locator('button[title="only"] .right').innerText(),
+    '',
+  );
+  await dist.locator('.right').click();
+  assert.equal(await nested.locator('.left .entry').innerText(), 'nested');
+  assert.equal(await leaf.count(), 0);
+  await nested.press('ArrowRight');
+  assert.equal(await leaf.locator('.right .entry').innerText(), 'out.ts');
+  await leaf.dblclick();
+  await page.getByText('1 / 1', { exact: true }).waitFor();
+  await page.getByText('폴더 목록').click();
+  assert.equal(await nested.getAttribute('aria-expanded'), 'true');
+  await nested.press('ArrowLeft');
+  assert.equal(await leaf.count(), 0);
+  await page.getByText('모두 펼치기').click();
+  assert.equal(await leaf.count(), 1);
+  await page.getByText('모두 접기').click();
+  assert.equal(await nested.count(), 0);
+  await dist.press('Enter');
+  await page.getByPlaceholder(/Include/).fill('**/out.ts');
+  await leaf.waitFor();
+  await page.getByPlaceholder(/Include/).fill('');
+  assert.equal(await nested.getAttribute('aria-expanded'), 'false');
+  await dist.click();
   await page.locator('button.same').dblclick();
   await page.getByText(/바이너리/).waitFor();
-  assert.equal(await page.locator('button.row').count(), 5);
+  assert.equal(await page.locator('button.row').count(), 6);
   await page.locator('select').selectOption('diff');
   await page.getByPlaceholder(/Include/).fill('[');
   await page.getByText(/잘못된 glob/).waitFor();
   await page.getByPlaceholder(/Include/).fill('**/*.ts');
+  await leaf.waitFor();
   await page.getByPlaceholder(/Exclude/).fill('**/dist/**');
   const row = page.locator('button.row');
   assert.equal(await row.count(), 1);

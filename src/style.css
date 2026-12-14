@@ -248,7 +248,7 @@ button:not(.row):hover,
   text-overflow: ellipsis;
   overflow: hidden;
 }
-.row span:not(:first-child) {
+.row > div > span:not(:first-child) {
   font:
     12px/18px ui-monospace,
     monospace;
@@ -304,4 +304,28 @@ button.row:hover {
   .zone {
     padding: 38px 10px 24px;
   }
+}
+.tools {
+  flex-wrap: wrap;
+}
+.entry {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.entry i,
+.entry svg {
+  flex: none;
+  width: 15px;
+  color: var(--muted);
+}
+.directory .entry {
+  font-weight: 600;
+}
+.directory .left svg {
+  color: var(--blue-ink);
+}
+.directory .right svg {
+  color: var(--orange-ink);
 }

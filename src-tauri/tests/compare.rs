@@ -33,6 +33,7 @@ fn compares_bytes_and_relative_paths() {
             ("left", "left"),
             ("right", "right"),
             ("same", "same"),
+            ("src", "same"),
             ("src/data", "changed")
         ]
     );
@@ -67,4 +68,23 @@ fn reports_collisions_and_skips_links() {
     assert!(rows
         .iter()
         .all(|r| r.status == "error" && r.error.is_some()));
+}
+
+#[test]
+fn records_empty_and_nested_folders_on_each_side() {
+    let a = tempdir().unwrap();
+    let b = tempdir().unwrap();
+    fs::create_dir_all(a.path().join("common/empty")).unwrap();
+    fs::create_dir_all(b.path().join("common/other")).unwrap();
+    let rows = compare(a.path(), b.path()).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.path.as_str(), r.left_dir, r.right_dir))
+            .collect::<Vec<_>>(),
+        [
+            ("common", true, true),
+            ("common/empty", true, false),
+            ("common/other", false, true)
+        ]
+    );
 }

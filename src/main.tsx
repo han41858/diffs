@@ -2,6 +2,8 @@ import { lazy, Suspense, useState, useEffect, useRef, useMemo } from 'react';
 import { createRoot } from 'react-dom/client';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import {
+  ChevronRight,
+  ChevronDown,
   FileText,
   Folder,
   FolderOpen,
@@ -21,6 +23,7 @@ import {
   type Source,
   type Row,
 } from './files';
+import { buildTree, filterTree, visibleRows, type Entry } from './tree';
 import './style.css';
 const Text = lazy(() => import('./Text'));
 type Pair = [Source | null, Source | null];
@@ -53,12 +56,33 @@ function Listing({ rows, show }: { rows: Row[]; show: (row: Row) => void }) {
   const [include, setInclude] = useState('');
   const [exclude, setExclude] = useState('');
   const [selected, select] = useState('');
+  const tree = useMemo(() => buildTree(rows), [rows]);
+  const [open, setOpen] = useState(new Set<string>());
+  const [collapsed, setCollapsed] = useState(new Set<string>());
+  const filtering = mode !== 'all' || !!include || !!exclude;
+  useEffect(() => {
+    setCollapsed(new Set());
+  }, [mode, include, exclude]);
+  function expanded(node: Entry) {
+    return filtering ? !collapsed.has(node.path) : open.has(node.path);
+  }
+  function toggle(path: string) {
+    const update = filtering ? setCollapsed : setOpen;
+    update((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  }
   const filtered = useMemo(() => {
+    if (!filtering) return tree;
     try {
       const options = { dot: true, strictBrackets: true, nonegate: true };
       const yes = include ? match(include, options) : () => true;
       const no = exclude ? match(exclude, options) : () => false;
-      return rows.filter(
+      return filterTree(
+        tree,
         (r) =>
           (mode === 'all' ||
             (mode === 'diff'
@@ -70,7 +94,16 @@ function Listing({ rows, show }: { rows: Row[]; show: (row: Row) => void }) {
     } catch {
       return null;
     }
-  }, [mode, rows, include, exclude]);
+  }, [mode, tree, include, exclude, filtering]);
+  const visible = visibleRows(filtered ?? [], expanded);
+  const folders = useMemo(
+    () => rows.filter((r) => r.left_dir || r.right_dir).map((r) => r.path),
+    [rows],
+  );
+  function expandAll(value: boolean) {
+    if (filtering) setCollapsed(new Set(value ? [] : folders));
+    else setOpen(new Set(value ? folders : []));
+  }
   return (
     <>
       <div className="tools">
@@ -96,13 +129,19 @@ function Listing({ rows, show }: { rows: Row[]; show: (row: Row) => void }) {
           onChange={(e) => setExclude(e.target.value)}
         />
         <span className="spacer" />
-        {filtered?.length ?? 0} / {rows.length}개
+        {folders.length > 0 && (
+          <>
+            <button onClick={() => expandAll(true)}>모두 펼치기</button>
+            <button onClick={() => expandAll(false)}>모두 접기</button>
+          </>
+        )}
+        {visible.length} / {rows.length}개
       </div>
       <section className="list">
         <div className="row heading">
           {['left', 'right'].map((side) => (
             <div key={side} className={side}>
-              <span>상대 경로</span>
+              <span>이름</span>
               <span>크기 (B)</span>
               <span>수정 일시</span>
             </div>
@@ -113,37 +152,75 @@ function Listing({ rows, show }: { rows: Row[]; show: (row: Row) => void }) {
         ) : !filtered.length ? (
           <p>표시할 파일이 없습니다.</p>
         ) : (
-          filtered.map((r) => (
-            <button
-              className={'row ' + r.status}
-              key={r.path}
-              title={r.error || r.path}
-              aria-pressed={selected === r.path}
-              onClick={() => select(r.path)}
-              onDoubleClick={() => show(r)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') show(r);
-              }}
-            >
-              {(['left', 'right'] as const).map((side) => {
-                const f = r[side];
-                return (
-                  <div className={side} key={side}>
-                    {f ? (
-                      <>
-                        <span>{r.path}</span>
-                        <span>{f.size.toLocaleString()}</span>
-                        <span>{date(f.modified)}</span>
-                      </>
-                    ) : r.error && !r.left && !r.right && side === 'left' ? (
-                      r.path
-                    ) : null}
-                  </div>
-                );
-              })}
-              <b title={r.error || modes[r.status]}>{glyph[r.status]}</b>
-            </button>
-          ))
+          visible.map((r) => {
+            const expandable = r.children.length > 0;
+            const opened = expandable && expanded(r);
+            const Arrow = opened ? ChevronDown : ChevronRight;
+            const Icon = opened ? FolderOpen : Folder;
+            return (
+              <button
+                className={'row ' + r.status + (r.folder ? ' directory' : '')}
+                key={r.path}
+                title={r.error || r.path}
+                aria-expanded={expandable ? opened : undefined}
+                aria-pressed={selected === r.path}
+                onClick={(e) => {
+                  select(r.path);
+                  if (expandable && e.detail < 2) toggle(r.path);
+                  if (!expandable && r.folder && r.error) show(r);
+                }}
+                onDoubleClick={() => {
+                  if (!r.folder) show(r);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !r.folder) {
+                    e.preventDefault();
+                    select(r.path);
+                    show(r);
+                  }
+                  if (
+                    expandable &&
+                    (e.key === 'ArrowRight' || e.key === 'ArrowLeft')
+                  ) {
+                    e.preventDefault();
+                    if (opened !== (e.key === 'ArrowRight')) toggle(r.path);
+                  }
+                }}
+              >
+                {(['left', 'right'] as const).map((side) => {
+                  const f = r[side];
+                  const dir = side === 'left' ? r.left_dir : r.right_dir;
+                  return (
+                    <div className={side} key={side}>
+                      {(dir ||
+                        f ||
+                        (r.error &&
+                          !r.left &&
+                          !r.right &&
+                          !r.folder &&
+                          side === 'left')) && (
+                        <span
+                          className="entry"
+                          style={{ paddingLeft: r.depth * 18 }}
+                        >
+                          {dir && expandable ? <Arrow size={15} /> : <i />}
+                          {dir ? <Icon size={16} /> : <FileText size={15} />}
+                          <span>{r.name}</span>
+                        </span>
+                      )}
+                      {f && (
+                        <>
+                          <span>{f.size.toLocaleString()}</span>
+                          <span>{date(f.modified)}</span>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+                <b title={r.error || modes[r.status]}>{glyph[r.status]}</b>
+              </button>
+            );
+          })
         )}
       </section>
     </>

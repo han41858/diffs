@@ -16,6 +16,8 @@ pub struct Info {
 #[derive(Serialize, Debug)]
 pub struct Row {
     pub path: String,
+    pub left_dir: bool,
+    pub right_dir: bool,
     pub left: Option<Info>,
     pub right: Option<Info>,
     pub status: &'static str,
@@ -66,10 +68,10 @@ fn scan(
             .to_str()
             .ok_or("UTF-8 경로가 아닙니다.")?;
         if entry.file_type().map_err(fail)?.is_dir() {
-            dirs.insert(relative.to_owned());
+            dirs.insert(relative.replace(std::path::MAIN_SEPARATOR, "/"));
             scan(root, &path, files, dirs)?;
         } else {
-            files.insert(relative.to_owned());
+            files.insert(relative.replace(std::path::MAIN_SEPARATOR, "/"));
         }
     }
     Ok(())
@@ -116,19 +118,27 @@ fn info(path: &Path, present: bool) -> Result<Option<Info>, String> {
 pub fn compare(left: &Path, right: &Path) -> Result<Vec<Row>, String> {
     let mut a = BTreeSet::new();
     let mut b = BTreeSet::new();
-    let mut dirs = BTreeSet::new();
-    for (root, files) in [(left, &mut a), (right, &mut b)] {
+    let mut left_dirs = BTreeSet::new();
+    let mut right_dirs = BTreeSet::new();
+    for (root, files, dirs) in [
+        (left, &mut a, &mut left_dirs),
+        (right, &mut b, &mut right_dirs),
+    ] {
         if !directory(root)? {
             return Err("폴더를 선택하세요.".into());
         }
-        scan(root, root, files, &mut dirs)?;
+        scan(root, root, files, dirs)?;
     }
-    Ok(a.union(&b)
+    let paths: BTreeSet<_> = a.union(&b).chain(left_dirs.union(&right_dirs)).collect();
+    Ok(paths
+        .into_iter()
         .map(|key| {
             let x = left.join(key);
             let y = right.join(key);
             let mut row = Row {
                 path: key.clone(),
+                left_dir: left_dirs.contains(key),
+                right_dir: right_dirs.contains(key),
                 left: None,
                 right: None,
                 status: "error",
@@ -137,6 +147,18 @@ pub fn compare(left: &Path, right: &Path) -> Result<Vec<Row>, String> {
             let result = (|| -> Result<&'static str, String> {
                 row.left = info(&x, a.contains(key))?;
                 row.right = info(&y, b.contains(key))?;
+                if row.left_dir || row.right_dir {
+                    if row.left.is_some() || row.right.is_some() {
+                        return Err("파일과 폴더의 경로가 겹칩니다.".into());
+                    }
+                    return Ok(if !row.left_dir {
+                        "right"
+                    } else if !row.right_dir {
+                        "left"
+                    } else {
+                        "same"
+                    });
+                }
                 match (&row.left, &row.right) {
                     (Some(l), Some(r)) => Ok(
                         if l.size == r.size && same(&x, &y, l.size).map_err(|e| e.to_string())? {
@@ -145,9 +167,9 @@ pub fn compare(left: &Path, right: &Path) -> Result<Vec<Row>, String> {
                             "changed"
                         },
                     ),
-                    (Some(_), None) if !dirs.contains(key) => Ok("left"),
-                    (None, Some(_)) if !dirs.contains(key) => Ok("right"),
-                    _ => Err("파일과 폴더의 경로가 겹칩니다.".into()),
+                    (Some(_), None) => Ok("left"),
+                    (None, Some(_)) => Ok("right"),
+                    _ => Err("파일 정보를 확인할 수 없습니다.".into()),
                 }
             })();
             match result {

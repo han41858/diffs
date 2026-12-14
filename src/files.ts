@@ -8,6 +8,8 @@ export type Source = {
 };
 type Info = { size: number; modified: number };
 export type Row = {
+  left_dir?: boolean;
+  right_dir?: boolean;
   path: string;
   left?: Info;
   right?: Info;
@@ -84,17 +86,51 @@ async function equal(a: File, b: File) {
   return true;
 }
 
+function parentFolders(files: Map<string, File>) {
+  const dirs = new Set<string>();
+  for (const path of files.keys()) {
+    let parent = path;
+    while (parent.includes('/')) {
+      parent = parent.slice(0, parent.lastIndexOf('/'));
+      if (dirs.has(parent)) break;
+      dirs.add(parent);
+    }
+  }
+  return dirs;
+}
+
 export async function compare(left: Source, right: Source): Promise<Row[]> {
   if (!left.files || !right.files)
     return invoke('compare', { left: left.path, right: right.path });
   const rows: Row[] = [];
+  const leftDirs = parentFolders(left.files),
+    rightDirs = parentFolders(right.files);
   const info = (f?: File) => f && { size: f.size, modified: f.lastModified };
   for (const path of [
-    ...new Set([...left.files.keys(), ...right.files.keys()]),
+    ...new Set([
+      ...left.files.keys(),
+      ...right.files.keys(),
+      ...leftDirs,
+      ...rightDirs,
+    ]),
   ].sort()) {
     const a = left.files.get(path),
       b = right.files.get(path);
-    const row: Row = { path, left: info(a), right: info(b), status: 'error' };
+    const row: Row = {
+      path,
+      left: info(a),
+      right: info(b),
+      status: 'error',
+      left_dir: leftDirs.has(path),
+      right_dir: rightDirs.has(path),
+    };
+    if (row.left_dir || row.right_dir) {
+      if (a || b) row.error = '파일과 폴더의 경로가 겹칩니다.';
+      else
+        row.status = !row.left_dir ? 'right' : !row.right_dir ? 'left' : 'same';
+      rows.push(row);
+      continue;
+    }
     try {
       row.status = !a
         ? 'right'
