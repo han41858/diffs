@@ -1,55 +1,32 @@
-# ai-native
+# Diffs
 
-AI 도구를 활용한 개발을 위한 공통 지침과 GitHub 설정 템플릿입니다.
-특정 AI 도구나 언어·프레임워크에 종속되지 않습니다.
+두 폴더 또는 텍스트 파일을 나란히 비교하는 개인용 로컬 앱입니다. 초기 PoC는 읽기 전용이며 파일 내용을 서버에 전송하지 않습니다.
 
-## 구성
+## 실행
 
-- [AGENTS.md](AGENTS.md): AI 개발 도구가 따를 공통 작업 지침
-- [AI 개발 자동화 지침](docs/ai-automation.md): Issue 기반 개발·리뷰·CI·머지·종료와 장애 복구 요구사항
-- [AI 개발 자동화 체크리스트](docs/ai-automation-checklist.md): 프로젝트별 도입·개선 및 회귀 검증 기준
-- [자동 개발 Issue 작성 기준](docs/ai-automation-issues.md): 자동 개발용 Issue의 범위·분할·완료 조건
-- [상태 기록 공통 필드](docs/ai-automation-state.md): 관측 도구가 저장소 구분 없이 읽는 상태 기록의 필드 이름·형식
-- [모델 사용량 집계 기준](docs/ai-automation-usage.md): 공급자별 토큰·캐시 사용량 기록과 집계
-- [CI·Release 기준](docs/ci-release.md): CI 구성과 GitHub Release·Tag·Deployment 운영 기준
-- [main.json](.github/rulesets/main.json) / [dev.json](.github/rulesets/dev.json): 브랜치 룰셋
-- [PR 템플릿](.github/PULL_REQUEST_TEMPLATE.md): 변경 내용과 검증 결과를 정리하는 기본 양식
-- [Prettier 설정](templates/prettier/prettier.config.mjs): 프로젝트에서 선택해 사용하는 포맷 설정
+Node.js 22.12 이상과 npm을 사용합니다. macOS 데스크톱 앱에는 Rust stable과 [Tauri 2 개발 환경](https://v2.tauri.app/start/prerequisites/)도 필요합니다.
 
-## 사용 방법
-
-1. **Use this template**으로 새 저장소를 생성합니다.
-2. README를 프로젝트 소개와 사용법으로 교체합니다.
-3. AGENTS.md에 프로젝트별 지침을 보완합니다.
-4. 브랜치 룰셋을 가져와 적용하고, PR 템플릿을 필요에 맞게 조정합니다.
-
-## 공통 지침 동기화
-
-프로젝트의 AGENTS.md에 공통 지침을 복사해 쓸 때는 공통 블록의 경계와 기준 커밋을 주석으로 표시합니다.
-
-```markdown
-<!-- ai-native:begin <ai-native 커밋 SHA> -->
-
-(ai-native AGENTS.md에서 가져온 내용)
-
-<!-- ai-native:end -->
+```sh
+npm ci
+npm run tauri -- dev
 ```
 
-- 경계 안은 ai-native의 내용을 그대로 유지하고, 프로젝트 고유 지침은 경계 밖에 둡니다. 공통 지침과 다르게 운영하는 항목은 경계 밖에 이유와 함께 적습니다.
-- 갱신할 때는 기준 커밋 이후의 ai-native 커밋과 PR을 확인해 필요한 변경만 반영하고 기준 커밋을 바꿉니다.
-- 공통 지침을 복사하지 않고 링크로 참조하는 프로젝트도 참조하는 커밋 SHA를 같은 방식으로 기록합니다.
+브라우저에서 화면만 확인하려면 `npm run dev`를 실행합니다. 브라우저에서는 파일 드롭과 파일·폴더 선택 버튼을 사용합니다. 브라우저가 제공하는 파일 목록을 사용하므로 빈 폴더, 링크, 실제 경로 및 권한 처리 결과는 데스크톱과 다를 수 있습니다.
 
-## AI 개발 자동화 도입
+## 사용법
 
-자동화를 도입하거나 개선하는 프로젝트는 위 자동화 지침과 체크리스트를 참고해 기존 구현의 누락 사항을 보완합니다. 공통 엔진 설치나 자동화 도입 자체를 강제하지 않습니다.
+- 왼쪽과 오른쪽에 파일 두 개 또는 폴더 두 개를 지정합니다. 데스크톱에서는 각 영역에 하나씩 드롭할 수 있습니다.
+- 폴더에서는 상대 경로와 바이트 내용으로 파일을 비교합니다. 상태와 Include·Exclude 패턴으로 결과를 좁힙니다. 예를 들어 `**/*.ts`를 포함하고 `**/dist/**`를 제외할 수 있습니다.
+- 양쪽에 있는 파일을 더블클릭하거나 선택 후 Enter를 누릅니다. 이전·다음으로 차이를 탐색하고 폴더 목록으로 돌아갑니다.
+- 텍스트 보기는 파일당 5 MiB 이하의 UTF-8을 지원합니다. NUL 바이트가 있으면 바이너리로 간주합니다. 폴더 비교 시 링크는 따라가지 않으며 디렉터리 탐색 실패 시 불완전한 목록 대신 오류를 표시합니다.
 
-## Prettier 설정 사용
+[개발 명세](docs/development-spec.md) 중 최근 비교, 파일 복사·이동은 후속 범위입니다. 대규모 목록 성능과 Finder·WKWebView 동작은 실제 macOS에서 추가 검증이 필요합니다.
 
-기존 포매터가 없고 Prettier를 선택한 프로젝트에서 사용합니다.
+## 개발 및 검증
 
-1. `templates/prettier/prettier.config.mjs`를 프로젝트 루트로 복사합니다.
-2. 프로젝트의 패키지 매니저로 Prettier를 개발 의존성에 추가합니다.
-3. 포맷 적용·검사 스크립트를 추가하고, 변경한 파일에 실행합니다.
+- `npm test`로 Rust 비교 엔진을 검증합니다. 데스크톱 라이브러리는 필요하지 않습니다.
+- `npm run build`로 TypeScript를 검사하고 웹 자산을 빌드합니다.
+- `npm run dev -- --strictPort`로 5173 포트에 서버를 띄운 뒤 별도 터미널에서 `npm run test:browser`를 실행합니다. Chromium 경로가 `/usr/bin/chromium`과 다르면 `CHROMIUM`에 실행 파일 경로를 지정합니다.
+- `npm run format`과 `cargo fmt --manifest-path src-tauri/Cargo.toml`로 코드를 정리합니다.
 
-설정 파일만으로 자동 실행되지는 않습니다. 템플릿 경로에서는 자동 탐색되지 않으며,
-기존 포매터가 있다면 해당 설정과 실행 방식을 유지합니다.
+[작업 지침](AGENTS.md) · [CI 및 릴리스](docs/ci-release.md) · [개발 자동화](docs/ai-automation.md)

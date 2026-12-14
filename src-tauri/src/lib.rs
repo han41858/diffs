@@ -1,0 +1,160 @@
+use serde::Serialize;
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::{self, Read},
+    path::Path,
+    time::UNIX_EPOCH,
+};
+
+#[derive(Serialize, Debug)]
+pub struct Info {
+    size: u64,
+    modified: u128,
+}
+
+#[derive(Serialize, Debug)]
+pub struct Row {
+    pub path: String,
+    pub left: Option<Info>,
+    pub right: Option<Info>,
+    pub status: &'static str,
+    pub error: Option<String>,
+}
+
+fn metadata(path: &Path) -> Result<fs::Metadata, String> {
+    let m = fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !m.is_dir() && !m.is_file() {
+        return Err(format!(
+            "링크 또는 특수 파일은 지원하지 않습니다: {}",
+            path.display()
+        ));
+    }
+    Ok(m)
+}
+
+pub fn directory(path: &Path) -> Result<bool, String> {
+    Ok(metadata(path)?.is_dir())
+}
+
+pub fn read_text(path: &Path) -> Result<String, String> {
+    let m = metadata(path)?;
+    if !m.is_file() || m.len() > 5 * 1024 * 1024 {
+        return Err("5 MiB 이하의 일반 파일만 열 수 있습니다.".into());
+    }
+    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if bytes.contains(&0) {
+        return Err("바이너리 파일은 열 수 없습니다.".into());
+    }
+    String::from_utf8(bytes).map_err(|_| "UTF-8로 읽을 수 없습니다.".into())
+}
+
+fn scan(
+    root: &Path,
+    dir: &Path,
+    files: &mut BTreeSet<String>,
+    dirs: &mut BTreeSet<String>,
+) -> Result<(), String> {
+    // Fail the scan as a whole if directory membership is unknown.
+    let fail = |e: io::Error| format!("{}: {e}", dir.display());
+    for entry in fs::read_dir(dir).map_err(fail)? {
+        let entry = entry.map_err(fail)?;
+        let path = entry.path();
+        let relative = path
+            .strip_prefix(root)
+            .unwrap()
+            .to_str()
+            .ok_or("UTF-8 경로가 아닙니다.")?;
+        if entry.file_type().map_err(fail)?.is_dir() {
+            dirs.insert(relative.to_owned());
+            scan(root, &path, files, dirs)?;
+        } else {
+            files.insert(relative.to_owned());
+        }
+    }
+    Ok(())
+}
+
+fn same(a: &Path, b: &Path, size: u64) -> io::Result<bool> {
+    let mut a = fs::File::open(a)?;
+    let mut b = fs::File::open(b)?;
+    let mut x = [0; 32768];
+    let mut y = [0; 32768];
+    let mut remaining = size;
+    while remaining > 0 {
+        let n = remaining.min(x.len() as u64) as usize;
+        a.read_exact(&mut x[..n])?;
+        b.read_exact(&mut y[..n])?;
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
+        remaining -= n as u64;
+    }
+    if a.read(&mut x)? != 0 || b.read(&mut y)? != 0 {
+        return Err(io::Error::other("비교 중 크기가 변경되었습니다."));
+    }
+    Ok(true)
+}
+
+fn info(path: &Path, present: bool) -> Result<Option<Info>, String> {
+    if !present {
+        return Ok(None);
+    }
+    let m = metadata(path)?;
+    let modified = m
+        .modified()
+        .map_err(|e| e.to_string())?
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_millis();
+    Ok(Some(Info {
+        size: m.len(),
+        modified,
+    }))
+}
+
+pub fn compare(left: &Path, right: &Path) -> Result<Vec<Row>, String> {
+    let mut a = BTreeSet::new();
+    let mut b = BTreeSet::new();
+    let mut dirs = BTreeSet::new();
+    for (root, files) in [(left, &mut a), (right, &mut b)] {
+        if !directory(root)? {
+            return Err("폴더를 선택하세요.".into());
+        }
+        scan(root, root, files, &mut dirs)?;
+    }
+    Ok(a.union(&b)
+        .map(|key| {
+            let x = left.join(key);
+            let y = right.join(key);
+            let mut row = Row {
+                path: key.clone(),
+                left: None,
+                right: None,
+                status: "error",
+                error: None,
+            };
+            let result = (|| -> Result<&'static str, String> {
+                row.left = info(&x, a.contains(key))?;
+                row.right = info(&y, b.contains(key))?;
+                match (&row.left, &row.right) {
+                    (Some(l), Some(r)) => Ok(
+                        if l.size == r.size && same(&x, &y, l.size).map_err(|e| e.to_string())? {
+                            "same"
+                        } else {
+                            "changed"
+                        },
+                    ),
+                    (Some(_), None) if !dirs.contains(key) => Ok("left"),
+                    (None, Some(_)) if !dirs.contains(key) => Ok("right"),
+                    _ => Err("파일과 폴더의 경로가 겹칩니다.".into()),
+                }
+            })();
+            match result {
+                Ok(status) => row.status = status,
+                Err(e) => row.error = Some(e),
+            }
+            row
+        })
+        .collect())
+}
