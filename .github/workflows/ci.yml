@@ -55,7 +55,8 @@ jobs:
           persist-credentials: false
       - name: Rust 의존성 준비
         timeout-minutes: 5
-        run: cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+        run: |
+          cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
       - name: 비교 엔진 테스트
         run: cargo test --locked --no-default-features
       - name: Tauri 명령과 macOS 연동 코드 검사
