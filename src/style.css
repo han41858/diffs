@@ -1,3 +1,25 @@
+:root {
+  --blue: #3f7dff;
+  --orange: #f08a2c;
+  --blue-ink: #2057be;
+  --orange-ink: #984907;
+  --line: #d5dae3;
+  --muted: #54627a;
+  --accent: var(--blue);
+  --ink: var(--blue-ink);
+  --wash: #edf4ff;
+  --edge: #98b9ff;
+}
+
+.zone:nth-child(2),
+.paths strong:nth-child(2),
+.row.right {
+  --accent: var(--orange);
+  --ink: var(--orange-ink);
+  --wash: #fff3e6;
+  --edge: #f5b77c;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -5,8 +27,8 @@ body {
   font:
     14px system-ui,
     sans-serif;
-  color: #18332e;
-  background: #f8faf9;
+  color: #1d2940;
+  background: #f7f9fd;
 }
 main,
 .folder:not([hidden]) {
@@ -28,7 +50,7 @@ header,
 .tools,
 .paths {
   padding: 12px 22px;
-  border-bottom: 1px solid #dbe4df;
+  border-bottom: 1px solid var(--line);
   background: white;
 }
 header {
@@ -38,7 +60,7 @@ header {
 }
 small {
   font-size: 12px;
-  color: #487266;
+  color: var(--muted);
   font-weight: 500;
   gap: 5px;
 }
@@ -57,7 +79,7 @@ h1 {
   margin: 0;
 }
 p {
-  color: #627670;
+  color: var(--muted);
   text-align: center;
   overflow-wrap: anywhere;
 }
@@ -70,11 +92,14 @@ p {
 }
 .zone {
   background: white;
-  border: 1.5px dashed #afc4bb;
+  border: 1.5px dashed var(--edge);
   border-radius: 17px;
   padding: 66px 18px 48px;
   position: relative;
   min-width: 0;
+}
+.zone label {
+  font-weight: 650;
 }
 .zone label,
 .clear {
@@ -82,7 +107,7 @@ p {
   top: 18px;
   left: 20px;
   font-size: 13px;
-  color: #56726b;
+  color: var(--ink);
 }
 .clear {
   left: auto;
@@ -96,8 +121,8 @@ p {
   border-radius: 50%;
 }
 .symbol {
-  background: #e7f7ef;
-  color: #18765d;
+  background: var(--wash);
+  color: var(--accent);
   width: 72px;
   height: 72px;
   margin: 0 auto 20px;
@@ -124,7 +149,7 @@ p {
 button,
 select,
 input {
-  border: 1px solid #d4dfd9;
+  border: 1px solid var(--line);
   border-radius: 7px;
   color: inherit;
   background: white;
@@ -140,11 +165,28 @@ button {
   justify-content: center;
   gap: 6px;
 }
-button:hover,
-.hover,
-.chosen {
-  border-color: #279774;
-  background: #effbf6;
+button:focus-visible,
+select:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.zone button {
+  color: var(--ink);
+  border-color: var(--edge);
+}
+.zone.hover,
+.zone.chosen {
+  border-style: solid;
+}
+.zone.hover {
+  box-shadow: 0 0 0 4px var(--wash);
+}
+button:not(.row):hover,
+.zone.hover,
+.zone.chosen {
+  border-color: var(--accent);
+  background: var(--wash);
 }
 .actions svg {
   width: 16px;
@@ -157,7 +199,7 @@ button:hover,
   transform: translate(-50%, -50%);
   width: 42px;
   height: 42px;
-  box-shadow: 0 3px 8px #193f3520;
+  box-shadow: 0 3px 8px #1d29401f;
 }
 [role='alert'] {
   color: #ad392a;
@@ -170,6 +212,9 @@ button:hover,
 }
 .paths strong {
   width: 50%;
+  padding-left: 10px;
+  border-left: 4px solid var(--accent);
+  color: var(--ink);
   direction: rtl;
   text-align: left;
   unicode-bidi: plaintext;
@@ -188,7 +233,7 @@ button:hover,
   padding: 0;
   border: 0;
   border-radius: 0;
-  border-bottom: 1px solid #e6ebe8;
+  border-bottom: 1px solid #e7ebf2;
 }
 .row div {
   display: grid;
@@ -208,30 +253,46 @@ button:hover,
     12px/18px ui-monospace,
     monospace;
   text-align: right;
-  color: #536963;
+  color: var(--muted);
 }
-.right {
+.row > .right {
   grid-column: 3;
 }
 .row b {
   grid-column: 2;
   grid-row: 1;
   text-align: center;
-  color: #28725f;
+  color: var(--muted);
 }
-.changed b,
+.row.left b,
+.row.right b {
+  color: var(--ink);
+}
+.changed b {
+  color: #6241a2;
+  font-size: 17px;
+}
 .error b {
-  color: #bf530b;
+  color: #ad392a;
   font-size: 17px;
 }
 .heading {
-  background: #f3f6f5;
+  background: #f4f6fa;
   position: sticky;
   top: 0;
   font-size: 12px;
 }
+button.row:hover {
+  background: #f4f6fb;
+}
+.row:focus-visible {
+  outline-offset: -2px;
+}
 .row[aria-pressed='true'] {
-  background: #d5f3e6;
+  background: linear-gradient(90deg, #e2edff 46%, #edf1fb 50%, #ffebd6 54%);
+  box-shadow:
+    inset 3px 0 var(--blue),
+    inset -3px 0 var(--orange);
 }
 @media (max-width: 700px) {
   .zones {

@@ -1,8 +1,28 @@
 import { useEffect, useRef, useState } from 'react';
 import { editor } from 'monaco-editor/esm/vs/editor/editor.api.js';
+import 'monaco-editor/esm/vs/base/browser/ui/codicons/codicon/codicon.css';
 import Worker from 'monaco-editor/esm/vs/editor/editor.worker.js?worker';
 
 self.MonacoEnvironment = { getWorker: () => new Worker() };
+
+const palette = getComputedStyle(document.documentElement);
+const left = palette.getPropertyValue('--blue').trim();
+const right = palette.getPropertyValue('--orange').trim();
+editor.defineTheme('diffs', {
+  base: 'vs',
+  inherit: true,
+  rules: [],
+  colors: {
+    'diffEditor.removedLineBackground': left + '19',
+    'diffEditor.removedTextBackground': left + '45',
+    'diffEditor.insertedLineBackground': right + '1f',
+    'diffEditor.insertedTextBackground': right + '50',
+    'diffEditorOverview.removedForeground': left + 'aa',
+    'diffEditorOverview.insertedForeground': right + 'aa',
+    'editorOverviewRuler.deletedForeground': left,
+    'editorOverviewRuler.addedForeground': right,
+  },
+});
 
 export default function Text({ values }: { values: [string, string] }) {
   const host = useRef<HTMLDivElement>(null);
@@ -10,6 +30,7 @@ export default function Text({ values }: { values: [string, string] }) {
   const [position, setPosition] = useState('계산 중…');
   useEffect(() => {
     const view = editor.createDiffEditor(host.current!, {
+      theme: 'diffs',
       readOnly: true,
       automaticLayout: true,
       renderSideBySide: true,
