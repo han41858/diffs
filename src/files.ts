@@ -1,0 +1,148 @@
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { open } from '@tauri-apps/plugin-dialog';
+
+export type Source = {
+  path: string;
+  folder: boolean;
+  files?: Map<string, File>;
+};
+type Info = { size: number; modified: number };
+export type Row = {
+  left_dir?: boolean;
+  right_dir?: boolean;
+  path: string;
+  left?: Info;
+  right?: Info;
+  status: 'left' | 'right' | 'changed' | 'same' | 'error';
+  error?: string;
+};
+export const native = isTauri();
+
+export async function fromPath(path: string): Promise<Source> {
+  return { path, folder: await invoke<boolean>('directory', { path }) };
+}
+
+export function fromFiles(files: File[], folder: boolean): Source {
+  if (!files.length || (!folder && files.length !== 1))
+    throw Error('한 번에 하나만 선택하세요.');
+  const path = folder
+    ? files[0].webkitRelativePath.split('/')[0]
+    : files[0].name;
+  return {
+    path,
+    folder,
+    files: new Map(
+      files.map((f) => [
+        folder ? f.webkitRelativePath.slice(path.length + 1) : '',
+        f,
+      ]),
+    ),
+  };
+}
+
+export async function pick(folder: boolean, set: (s: Source) => void) {
+  if (native) {
+    const path = await open({ directory: folder });
+    if (path) set(await fromPath(path));
+  } else {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.webkitdirectory = folder;
+    input.onchange = () => {
+      if (input.files?.length) set(fromFiles(Array.from(input.files), folder));
+    };
+    input.click();
+  }
+}
+
+export async function read(source: Source, key = ''): Promise<string> {
+  if (!source.files)
+    return invoke('read_text', {
+      path: key ? source.path + '/' + key : source.path,
+    });
+  const file = source.files.get(key);
+  if (!file) throw Error('양쪽 파일이 필요합니다.');
+  if (file.size > 5 * 1024 * 1024)
+    throw Error('5 MiB 이하의 파일만 열 수 있습니다.');
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (bytes.includes(0)) throw Error('바이너리 파일은 열 수 없습니다.');
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+      bytes,
+    );
+  } catch {
+    throw Error('UTF-8로 읽을 수 없습니다.');
+  }
+}
+
+async function equal(a: File, b: File) {
+  if (a.size !== b.size) return false;
+  const chunk = 65536;
+  for (let i = 0; i < a.size; i += chunk) {
+    const x = new Uint8Array(await a.slice(i, i + chunk).arrayBuffer());
+    const y = new Uint8Array(await b.slice(i, i + chunk).arrayBuffer());
+    if (!x.every((v, j) => v === y[j])) return false;
+  }
+  return true;
+}
+
+function parentFolders(files: Map<string, File>) {
+  const dirs = new Set<string>();
+  for (const path of files.keys()) {
+    let parent = path;
+    while (parent.includes('/')) {
+      parent = parent.slice(0, parent.lastIndexOf('/'));
+      if (dirs.has(parent)) break;
+      dirs.add(parent);
+    }
+  }
+  return dirs;
+}
+
+export async function compare(left: Source, right: Source): Promise<Row[]> {
+  if (!left.files || !right.files)
+    return invoke('compare', { left: left.path, right: right.path });
+  const rows: Row[] = [];
+  const leftDirs = parentFolders(left.files),
+    rightDirs = parentFolders(right.files);
+  const info = (f?: File) => f && { size: f.size, modified: f.lastModified };
+  for (const path of [
+    ...new Set([
+      ...left.files.keys(),
+      ...right.files.keys(),
+      ...leftDirs,
+      ...rightDirs,
+    ]),
+  ].sort()) {
+    const a = left.files.get(path),
+      b = right.files.get(path);
+    const row: Row = {
+      path,
+      left: info(a),
+      right: info(b),
+      status: 'error',
+      left_dir: leftDirs.has(path),
+      right_dir: rightDirs.has(path),
+    };
+    if (row.left_dir || row.right_dir) {
+      if (a || b) row.error = '파일과 폴더의 경로가 겹칩니다.';
+      else
+        row.status = !row.left_dir ? 'right' : !row.right_dir ? 'left' : 'same';
+      rows.push(row);
+      continue;
+    }
+    try {
+      row.status = !a
+        ? 'right'
+        : !b
+          ? 'left'
+          : (await equal(a, b))
+            ? 'same'
+            : 'changed';
+    } catch (e) {
+      row.error = String(e);
+    }
+    rows.push(row);
+  }
+  return rows;
+}
