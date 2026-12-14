@@ -1,0 +1,65 @@
+name: 필수 검사
+
+on:
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: diffs-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ui:
+    name: 화면 빌드 및 브라우저 테스트
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: 의존성 설치
+        timeout-minutes: 4
+        run: npm ci
+      - name: 필수 검사와 룰셋 대조
+        run: node tests/ci.mjs
+      - name: 타입 검사 및 웹 빌드
+        run: npm run build
+      - name: 폴더 및 텍스트 비교 검증
+        timeout-minutes: 3
+        run: |
+          export CHROMIUM="$(command -v google-chrome)"
+          test -x "$CHROMIUM"
+          export TEST_URL=http://127.0.0.1:4173
+          node_modules/.bin/vite preview --host 127.0.0.1 --port 4173 --strictPort &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 "$TEST_URL" -o /dev/null
+          kill -0 "$server"
+          npm run test:browser
+
+  desktop:
+    name: Rust 테스트 및 macOS 앱 검사
+    runs-on: macos-15
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: src-tauri
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Rust 의존성 준비
+        timeout-minutes: 5
+        run: |
+          cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+      - name: 비교 엔진 테스트
+        run: cargo test --locked --no-default-features
+      - name: Tauri 명령과 macOS 연동 코드 검사
+        run: cargo check --locked
