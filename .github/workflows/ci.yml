@@ -27,6 +27,8 @@ jobs:
       - name: 의존성 설치
         timeout-minutes: 4
         run: npm ci
+      - name: 필수 검사와 룰셋 대조
+        run: node tests/ci.mjs
       - name: 타입 검사 및 웹 빌드
         run: npm run build
       - name: 폴더 및 텍스트 비교 검증

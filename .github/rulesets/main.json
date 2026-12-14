@@ -33,6 +33,22 @@
           "rebase"
         ]
       }
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": true,
+        "required_status_checks": [
+          {
+            "context": "화면 빌드 및 브라우저 테스트",
+            "integration_id": 15368
+          },
+          {
+            "context": "Rust 테스트 및 macOS 앱 검사",
+            "integration_id": 15368
+          }
+        ]
+      }
     }
   ],
   "bypass_actors": []
