@@ -320,9 +320,6 @@ button.row:hover {
   width: 15px;
   color: var(--muted);
 }
-.directory .entry {
-  font-weight: 600;
-}
 .directory .left svg {
   color: var(--blue-ink);
 }
