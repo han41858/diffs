@@ -15,7 +15,7 @@ jobs:
   ui:
     name: 화면 빌드 및 브라우저 테스트
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -29,6 +29,8 @@ jobs:
         run: npm ci
       - name: 필수 검사와 룰셋 대조
         run: node tests/ci.mjs
+      - name: 폴더 트리와 후보 포맷 회귀 검사
+        run: node --test tests/*.test.mjs
       - name: 타입 검사 및 웹 빌드
         run: npm run build
       - name: 폴더 및 텍스트 비교 검증
@@ -43,6 +45,42 @@ jobs:
           curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 "$TEST_URL" -o /dev/null
           kill -0 "$server"
           npm run test:browser
+      - name: AI 작업 브랜치의 정확한 커밋 가져오기
+        if: &ai_preview >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          startsWith(github.head_ref, 'ai/issue-')
+        timeout-minutes: 2
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          path: preview-source
+      - name: 작업 브랜치 웹 화면 빌드
+        if: *ai_preview
+        timeout-minutes: 5
+        working-directory: preview-source
+        run: |
+          npm ci
+          npm run build
+      - name: 웹 프리뷰 ZIP 제공
+        if: *ai_preview
+        timeout-minutes: 2
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: diffs-web-preview
+          path: preview-source/dist/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+      - name: Prettier 검사
+        id: prettier
+        run: npm run format:check
+      - name: Prettier 수정 내용 출력
+        if: failure() && steps.prettier.outcome == 'failure'
+        run: |
+          npm run format
+          git diff --no-color -- src tests index.html .github/scripts
 
   desktop:
     name: Rust 테스트 및 macOS 앱 검사
@@ -63,3 +101,5 @@ jobs:
         run: cargo test --locked --no-default-features
       - name: Tauri 명령과 macOS 연동 코드 검사
         run: cargo check --locked
+      - name: rustfmt 검사
+        run: cargo fmt --all --check

@@ -31,18 +31,18 @@ GitHub의 기능 이름은 원어로 적어 한글 표현과 구분합니다.
 
 | Job ID | 필수 검사 이름 | 검증 범위 |
 | --- | --- | --- |
-| `ui` | 화면 빌드 및 브라우저 테스트 | 룰셋 대조, TypeScript, Vite 빌드, Chrome에서 폴더·텍스트 비교 |
-| `desktop` | Rust 테스트 및 macOS 앱 검사 | 비교 엔진 테스트, macOS에서 Tauri 기본 기능을 포함한 컴파일 검사 |
+| `ui` | 화면 빌드 및 브라우저 테스트 | Prettier, 룰셋 대조, 폴더 트리와 후보 포맷 회귀 검사, TypeScript, Vite 빌드, Chrome에서 폴더·텍스트 비교 |
+| `desktop` | Rust 테스트 및 macOS 앱 검사 | rustfmt, 비교 엔진 테스트, macOS에서 Tauri 기본 기능을 포함한 컴파일 검사 |
 
 - [main 룰셋](../.github/rulesets/main.json)은 PR과 최신 기준 브랜치 반영, 두 검사 통과를 요구합니다. 브랜치 삭제와 강제 푸시를 막으며 필수 승인 수는 0입니다.
-- [dev 룰셋](../.github/rulesets/dev.json)은 향후 `dev` 브랜치의 삭제를 막습니다. PR 검사는 실행하되 머지 필수 조건으로 지정하지 않습니다.
+- [dev 룰셋](../.github/rulesets/dev.json)은 기본 브랜치의 삭제와 강제 푸시를 막고 PR, 최신 기준 반영 및 위 두 검사를 요구합니다. [AI 개발 정책](ai-development.md)도 같은 검사 이름을 사용합니다.
 - `npm ci` 이후 `node tests/ci.mjs`로 워크플로, 문서, 룰셋의 검사 이름과 실행 조건을 확인합니다. macOS 검사는 Finder 드롭이나 WKWebView 실행을 검증하지 않습니다.
 
 ### GitHub 적용
 
 저장소의 JSON을 변경해도 GitHub 설정은 자동 갱신되지 않습니다. 관리자 권한으로 Settings → Rules → Rulesets에서 기존 규칙과 중복 여부를 확인합니다. 새 룰셋은 New ruleset → Import a ruleset으로 각 JSON을 가져옵니다. 기존 룰셋은 현재 보호와 예외를 검토한 후 수정합니다.
 
-`main`에 적용하기 전 열린 PR의 최신 커밋에 두 이름이 보고됐는지 확인합니다. 기존 PR에서 누락됐다면 워크플로가 포함된 기준 브랜치를 반영합니다. 적용 후 `gh api repos/han41858/diffs/rules/branches/main`으로 실제 검사 이름과 앱 ID를 대조합니다.
+각 브랜치에 적용하기 전 열린 PR의 최신 커밋에 두 이름이 보고됐는지 확인합니다. 기존 PR에서 누락됐다면 워크플로가 포함된 기준 브랜치를 반영합니다. 적용 후 `gh api repos/han41858/diffs/rules/branches/{branch}`으로 실제 검사 이름과 앱 ID를 대조합니다.
 
 ## 산출물
 
@@ -65,7 +65,9 @@ GitHub의 기능 이름은 원어로 적어 한글 표현과 구분합니다.
 ## Deployment와 프리뷰
 
 - Deployment 기록은 개수를 제한하지 않습니다. 이전 운영 상태로 되돌릴 때는 Deployment 기록과 커밋 SHA를 기준으로 합니다.
-- 프리뷰는 PR 또는 그 PR이 닫는 Issue에 `preview` 라벨이 있을 때만 만듭니다. 라벨은 사용자가 요청할 때만 붙입니다.
+- 외부 프리뷰 배포는 PR 또는 그 PR이 닫는 Issue에 `preview` 라벨이 있을 때만 수행합니다. 라벨은 사용자가 요청할 때만 붙입니다.
+- 같은 저장소의 `ai/issue-*` PR은 나중에 라벨이 붙어도 해당 HEAD를 확인할 수 있도록 라벨과 무관하게 CI에서 HEAD를 별도로 빌드합니다. 웹 ZIP `diffs-web-preview`는 공개 산출물로 7일간 보관합니다. 포크 PR과 병합 큐에서는 업로드하지 않습니다.
+- [AI 개발](ai-development.md)에서 Issue의 `preview`는 링크 게시 후 사람 확인까지 자동 머지를 보류합니다. PR에만 붙인 라벨은 자동 머지를 보류하지 않습니다.
 - 배포 자격 증명을 쓰는 Job은 기본 브랜치의 워크플로 정의와 코드만 실행하고 PR의 코드를 체크아웃하지 않습니다. 대상 커밋은 배포 서비스에 SHA로 지정합니다.
 
 ## 외부 서비스

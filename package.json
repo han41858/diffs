@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
     "test": "cargo test --manifest-path src-tauri/Cargo.toml --no-default-features",
-    "format": "prettier --write src tests index.html",
+    "format": "prettier --write src tests index.html .github/scripts",
+    "format:check": "prettier --check src tests index.html .github/scripts",
     "test:browser": "node tests/browser.mjs"
   },
   "dependencies": {
