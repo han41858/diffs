@@ -71,6 +71,58 @@ fn reports_collisions_and_skips_links() {
 }
 
 #[test]
+#[cfg(any(
+    target_os = "macos",
+    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
+))]
+fn image_reads_only_bounded_regular_files_under_the_root() {
+    use diffs::read_image;
+    use std::os::unix::{fs::symlink, net::UnixListener};
+
+    let temp = tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let root = base.join("root");
+    fs::create_dir_all(root.join("sub")).unwrap();
+    let path = root.join("sub/pixel.PNG");
+    // This test exercises byte transport; image decoding is tested in the browser.
+    let signature = b"\x89PNG\r\n\x1a\n";
+    fs::write(&path, signature).unwrap();
+    assert_eq!(
+        read_image(&root, "sub/pixel.PNG").unwrap().as_slice(),
+        signature
+    );
+
+    symlink(&path, root.join("link.png")).unwrap();
+    symlink(root.join("sub"), root.join("alias")).unwrap();
+    symlink(&root, base.join("root-link")).unwrap();
+    fs::create_dir(root.join("directory.png")).unwrap();
+    let _socket = UnixListener::bind(root.join("socket.png")).unwrap();
+    for key in [
+        "link.png",
+        "alias/pixel.PNG",
+        "directory.png",
+        "socket.png",
+        "missing.png",
+        "sub/../sub/pixel.PNG",
+        "/sub/pixel.PNG",
+        "sub//pixel.PNG",
+    ] {
+        assert!(read_image(&root, key).is_err(), "{key}");
+    }
+    assert!(read_image(&base.join("root-link"), "sub/pixel.PNG").is_err());
+
+    let file = File::options().write(true).open(&path).unwrap();
+    let limit = 16 * 1024 * 1024;
+    file.set_len(limit).unwrap();
+    assert_eq!(
+        read_image(&root, "sub/pixel.PNG").unwrap().len() as u64,
+        limit
+    );
+    file.set_len(limit + 1).unwrap();
+    assert!(read_image(&root, "sub/pixel.PNG").is_err());
+}
+
+#[test]
 fn records_empty_and_nested_folders_on_each_side() {
     let a = tempdir().unwrap();
     let b = tempdir().unwrap();

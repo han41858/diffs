@@ -1,4 +1,12 @@
-import { lazy, Suspense, useState, useEffect, useRef, useMemo } from 'react';
+import {
+  lazy,
+  Suspense,
+  useState,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useMemo,
+} from 'react';
 import { createRoot } from 'react-dom/client';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import {
@@ -23,6 +31,8 @@ import {
   type Source,
   type Row,
 } from './files';
+import ImageView from './ImageView';
+import { imageType } from './image-format';
 import { buildTree, filterTree, visibleRows, type Entry } from './tree';
 import './style.css';
 const Text = lazy(() => import('./Text'));
@@ -51,7 +61,29 @@ function pad(n: number) {
   return String(n).padStart(2, '0');
 }
 
-function Listing({ rows, show }: { rows: Row[]; show: (row: Row) => void }) {
+function Listing({
+  rows,
+  active,
+  show,
+}: {
+  rows: Row[];
+  active: boolean;
+  show: (row: Row) => void;
+}) {
+  const list = useRef<HTMLElement>(null);
+  const scroll = useRef({ top: 0, left: 0 });
+  useLayoutEffect(() => {
+    if (active) list.current?.scrollTo(scroll.current);
+  }, [active]);
+  function openRow(row: Row) {
+    if (list.current) {
+      scroll.current = {
+        top: list.current.scrollTop,
+        left: list.current.scrollLeft,
+      };
+    }
+    show(row);
+  }
   const [mode, setMode] = useState('all');
   const [include, setInclude] = useState('');
   const [exclude, setExclude] = useState('');
@@ -137,7 +169,7 @@ function Listing({ rows, show }: { rows: Row[]; show: (row: Row) => void }) {
         )}
         {visible.length} / {rows.length}개
       </div>
-      <section className="list">
+      <section className="list" ref={list}>
         <div className="row heading">
           {['left', 'right'].map((side) => (
             <div key={side} className={side}>
@@ -170,13 +202,13 @@ function Listing({ rows, show }: { rows: Row[]; show: (row: Row) => void }) {
                   if (!expandable && r.folder && r.error) show(r);
                 }}
                 onDoubleClick={() => {
-                  if (!r.folder) show(r);
+                  if (!r.folder) openRow(r);
                 }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !r.folder) {
                     e.preventDefault();
                     select(r.path);
-                    show(r);
+                    openRow(r);
                   }
                   if (
                     expandable &&
@@ -231,6 +263,8 @@ function App() {
   const [pair, setPair] = useState<Pair>([null, null]);
   const [rows, setRows] = useState<Row[] | null>(null);
   const [text, setText] = useState<[string, string] | null>(null);
+  const [image, setImage] = useState<Row | null>(null);
+  const detail = !!(text || image);
   const [key, setKey] = useState('');
   const [error, fail] = useState('');
   const [busy, setBusy] = useState(false);
@@ -298,6 +332,7 @@ function App() {
     setBusy(false);
     setRows(null);
     setText(null);
+    setImage(null);
     fail('');
     const [a, b] = pair;
     if (!a || !b) return;
@@ -311,8 +346,9 @@ function App() {
     generation.current++;
     setBusy(false);
     fail('');
-    if (text && rows) {
+    if (detail && rows) {
       setText(null);
+      setImage(null);
       setKey('');
     } else {
       setRows(null);
@@ -334,7 +370,7 @@ function App() {
         {!home && (
           <button onClick={back}>
             <ArrowLeft size={15} />
-            {text && rows ? '폴더 목록' : '새 비교'}
+            {detail && rows ? '폴더 목록' : '새 비교'}
           </button>
         )}
       </header>
@@ -429,16 +465,33 @@ function App() {
       {busy && <p role="status">비교 중…</p>}
       {error && <p role="alert">{error}</p>}
       {rows && (
-        <div className="folder" hidden={!!text}>
+        <div className="folder" hidden={detail}>
           <Listing
             rows={rows}
+            active={!detail}
             show={(r) => {
-              if (r.error || !r.left || !r.right)
-                return fail(r.error || '양쪽에 파일이 있어야 열 수 있습니다.');
+              if (r.error) return fail(r.error);
+              if (imageType(r.path) && (r.left || r.right)) {
+                generation.current++;
+                setBusy(false);
+                fail('');
+                setKey(r.path);
+                setImage(r);
+                return;
+              }
+              if (!r.left || !r.right)
+                return fail('양쪽에 파일이 있어야 열 수 있습니다.');
               void run(pair[0]!, pair[1]!, r.path);
             }}
           />
         </div>
+      )}
+      {image && (
+        <ImageView
+          key={image.path}
+          path={image.path}
+          sources={[image.left ? pair[0] : null, image.right ? pair[1] : null]}
+        />
       )}
       {text && (
         <Suspense fallback={<p>편집기 준비 중…</p>}>

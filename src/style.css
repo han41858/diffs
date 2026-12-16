@@ -326,3 +326,30 @@ button.row:hover {
 .directory .right svg {
   color: var(--orange-ink);
 }
+.image-view {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  flex: 1;
+  min-height: 0;
+  background: var(--line);
+}
+.image-view > section {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  overflow: auto;
+  padding: 16px;
+  background: white;
+}
+.image-view h2 {
+  margin: 0 0 16px;
+  font-size: 14px;
+}
+.image-view img {
+  flex: 1;
+  min-height: 0;
+  max-width: 100%;
+  object-fit: contain;
+}
