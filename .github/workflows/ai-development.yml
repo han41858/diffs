@@ -14,6 +14,18 @@ on:
         description: 사람 확인 후 수동 재개
         type: boolean
         default: false
+      development_note:
+        description: 수동 재개 시 개발자가 참고할 메모
+        type: string
+      review_head:
+        description: 실행 한도 소진 후 독립 리뷰를 한 번 더 요청할 전체 HEAD SHA
+        type: string
+      manual_ci_attempt:
+        description: 추가 수정할 최신 실패 CI의 실행 ID/시도 번호
+        type: string
+      confirm_sequence:
+        description: 다음 하위 작업의 순서 재확정 (상위번호/쉼표로 구분한 전체 하위 번호)
+        type: string
 
 permissions: {}
 concurrency:
@@ -44,7 +56,7 @@ jobs:
     steps:
       - name: 승인된 이슈 개발
         id: develop
-        uses: han41858/ai-dev-workflows@ac5c3373cd5a9a0abf8b99fd2d89e4631f33fd0472cb7410737cd6a2d6f5ffb5
+        uses: han41858/ai-dev-workflows@7636bccad6e5dd6768481540ec4150d2ec94562bae103f306852e652d52e431e
         with:
           stage: develop
         env:
@@ -73,7 +85,7 @@ jobs:
       deployments: read
     steps:
       - name: 현재 HEAD의 검증과 승인 재확인
-        uses: han41858/ai-dev-workflows@ac5c3373cd5a9a0abf8b99fd2d89e4631f33fd0472cb7410737cd6a2d6f5ffb5
+        uses: han41858/ai-dev-workflows@7636bccad6e5dd6768481540ec4150d2ec94562bae103f306852e652d52e431e
         with:
           stage: complete
         env:

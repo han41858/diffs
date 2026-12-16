@@ -5,6 +5,25 @@
   "preview": {
     "artifact": "diffs-web-preview"
   },
+  "dependencies": {
+    "body": true,
+    "githubCompletion": true,
+    "previousBases": ["main"]
+  },
+  "edits": {
+    "extensions": [".ts", ".tsx", ".css", ".rs", ".md"],
+    "extraFiles": ["tests/browser.mjs"],
+    "patterns": {
+      "tests/": ["browser.mjs"],
+      "src-tauri/tests/": ["*.rs"]
+    },
+    "existingOnly": ["tests/"],
+    "excludeHidden": true,
+    "excludePatterns": ["*.config", "*.config.*", "tsconfig.*", "jsconfig.*"],
+    "strictNames": true,
+    "maxPathLength": 250
+  },
+  "reviewReadOnly": ["tests/tree.test.mjs"],
   "allow": [
     "src/",
     "src-tauri/src/",

@@ -57,6 +57,39 @@ const policy = JSON.parse(read('.github/ai-development.json'));
 assert.equal(policy.repository, 'han41858/diffs');
 assert.equal(policy.base, 'dev');
 assert.equal(policy.ci.workflow, 'ci.yml');
+assert.deepEqual(policy.preview, { artifact: 'diffs-web-preview' });
+assert.deepEqual(policy.dependencies, {
+  body: true,
+  githubCompletion: true,
+  previousBases: ['main'],
+});
+assert.deepEqual(policy.edits.extensions, [
+  '.ts',
+  '.tsx',
+  '.css',
+  '.rs',
+  '.md',
+]);
+assert.deepEqual(policy.edits.extraFiles, ['tests/browser.mjs']);
+assert.deepEqual(policy.edits.existingOnly, ['tests/']);
+assert.deepEqual(policy.edits.patterns, {
+  'tests/': ['browser.mjs'],
+  'src-tauri/tests/': ['*.rs'],
+});
+assert.equal(policy.edits.excludeHidden, true);
+assert.equal(policy.edits.strictNames, true);
+assert.ok(policy.edits.excludePatterns.includes('*.config.*'));
+assert.deepEqual(policy.reviewReadOnly, ['tests/tree.test.mjs']);
+for (const path of [...policy.reviewReadOnly, ...policy.edits.extraFiles]) {
+  assert.ok(read(path).length > 0, path);
+}
+for (const path of [
+  'tests/ci.mjs',
+  'tests/format-candidate.test.mjs',
+  ...policy.reviewReadOnly,
+]) {
+  assert.ok(policy.protect.includes(path), path);
+}
 assert.deepEqual(
   [...policy.ci.jobs].sort(),
   expected.map(({ context }) => context).sort(),
@@ -129,6 +162,19 @@ for (const file of [
     const pin = action.uses.split('@')[1];
     assert.match(pin, /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
     pins.add(pin);
+    if (id === 'develop') {
+      const inputs = caller.on.workflow_dispatch.inputs;
+      assert.equal(inputs.resume.default, false);
+      for (const key of [
+        'development_note',
+        'review_head',
+        'manual_ci_attempt',
+        'confirm_sequence',
+      ]) {
+        assert.equal(inputs[key].type, 'string', key);
+        assert.ok(!inputs[key].required, key);
+      }
+    }
     if (id === 'complete') {
       assert.equal(
         job.concurrency.group,
@@ -151,11 +197,23 @@ for (const file of [
       assert.equal(job.environment, 'ai-development');
       assert.equal(job.permissions.contents, 'read');
     }
-    if (id === 'compatibility' || id === 'reconcile') {
-      assert.equal(action.env.AI_GITHUB_TOKEN, undefined);
-      assert.equal(action.env.OPENAI_API_KEY, undefined);
-      assert.equal(action.env.ANTHROPIC_API_KEY, undefined);
+    assert.equal(action.with.stage, id === 'compatibility' ? 'check' : id);
+    const expectedEnv = { GH_TOKEN: '${{ github.token }}' };
+    if (id !== 'compatibility') {
+      expectedEnv.AI_STATE_KEY = '${{ secrets.AI_STATE_KEY }}';
     }
+    if (id === 'develop' || id === 'complete') {
+      Object.assign(expectedEnv, {
+        AI_GITHUB_TOKEN: '${{ secrets.AI_GITHUB_TOKEN }}',
+        AI_CODEX_MODEL: '${{ vars.AI_CODEX_MODEL }}',
+        AI_CLAUDE_MODEL: '${{ vars.AI_CLAUDE_MODEL }}',
+        OPENAI_API_KEY: '${{ secrets.OPENAI_API_KEY }}',
+        ANTHROPIC_API_KEY: '${{ secrets.ANTHROPIC_API_KEY }}',
+      });
+    }
+    assert.deepEqual(action.env, expectedEnv, id);
+    assert.equal(caller.env, undefined);
+    assert.equal(job.env, undefined);
   }
 }
 assert.equal(pins.size, 1);
