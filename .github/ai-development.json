@@ -67,11 +67,11 @@
   "limits": {
     "turns": 12,
     "reviewTurns": 10,
-    "outputTokens": 8192,
+    "outputTokens": 24000,
     "inputBytes": 350000,
     "edits": 40,
     "idleTimeout": 90000,
-    "requestTimeout": 300000,
+    "requestTimeout": 600000,
     "requests": 55,
     "repairs": 4,
     "stageRepairs": 2,
