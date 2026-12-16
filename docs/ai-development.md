@@ -4,6 +4,8 @@
 
 ## 실행 전 관리자 설정
 
+개발 라벨을 붙이기 전에 아래 설정을 확인합니다. 호환성 검사를 통과해도 실제 `dev` 보호 규칙이 부족하면 엔진이 개발을 중단합니다.
+
 1. [dev 룰셋](../.github/rulesets/dev.json)과 기존 GitHub 룰셋을 대조해 삭제 방지, 강제 푸시 방지, PR 필수, 최신 기준 반영, [필수 검사 두 개](ci-release.md#필수-검사), squash 허용, 우회 대상 없음을 확인합니다. `gh api repos/han41858/diffs/rules/branches/dev`로 실제 규칙을 확인합니다. JSON 병합만으로 GitHub 설정이 바뀌지 않습니다.
 2. Settings → Environments에서 `ai-development`를 만들고 Deployment branches and tags를 Selected branches and tags로 설정합니다. 브랜치 `dev` 하나만 허용하고 태그는 허용하지 않습니다. 아래 값은 이 환경에만 설정합니다. Actions에서 고정한 외부 Action과 Docker 사용을 허용합니다.
 3. [공통 라벨 6개](ai-automation.md#공통-라벨-규격)와 자동 개발 호환성 검사 성공을 확인합니다. 모델에 Issue 제목·본문, 루트 지침, 허용 경로의 코드와 diff가 전달될 수 있으므로 비밀이나 개인정보가 포함된 작업은 승인하지 않습니다.
@@ -70,7 +72,7 @@ GitHub는 같은 동시성 그룹에서 대기 중인 실행을 새 요청으로
 - `src-tauri/tests/` 바로 아래에는 Rust 테스트를 추가할 수 있습니다. `tests/`에서는 기존 `browser.mjs` 내용만 수정합니다. 새 파일과 삭제·이름 변경은 차단합니다.
 - 보호 파일 중 `tests/tree.test.mjs`만 독립 리뷰 모델이 후보 HEAD에서 요청해 읽을 수 있습니다. 개발 모델의 직접 조회와 두 모델의 편집은 차단합니다.
 
- 워크플로, 정책·검증 파일, 의존성, Tauri 권한과 빌드 설정은 별도 PR로 검토합니다. 게시 전 네트워크가 차단된 Node 24 컨테이너에서 허용된 확장자의 UTF-8 텍스트에 누락된 마지막 줄바꿈만 추가하고 폴더 트리 회귀 테스트를 실행합니다. 필수 검사에서 `npm run format:check`와 `src-tauri`의 `cargo fmt --all --check`로 포맷 위반을 차단합니다. 전체 웹 빌드·브라우저 테스트·Rust 테스트·macOS 컴파일 검사는 PR CI가 담당합니다.
+워크플로, 정책·검증 파일, 의존성, Tauri 권한과 빌드 설정은 별도 PR로 검토합니다. 게시 전 네트워크가 차단된 Node 24 컨테이너에서 허용된 확장자의 UTF-8 텍스트에 누락된 마지막 줄바꿈만 추가하고 폴더 트리 회귀 테스트를 실행합니다. 필수 검사에서 `npm run format:check`와 `src-tauri`의 `cargo fmt --all --check`로 포맷 위반을 차단합니다. 전체 웹 빌드·브라우저 테스트·Rust 테스트·macOS 컴파일 검사는 PR CI가 담당합니다.
 
 ### 필수 포맷 검사 실패 시
 
