@@ -71,7 +71,7 @@
     "inputBytes": 350000,
     "edits": 40,
     "idleTimeout": 90000,
-    "requestTimeout": 300000,
+    "requestTimeout": 600000,
     "requests": 55,
     "repairs": 4,
     "stageRepairs": 2,
