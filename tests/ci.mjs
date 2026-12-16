@@ -197,11 +197,23 @@ for (const file of [
       assert.equal(job.environment, 'ai-development');
       assert.equal(job.permissions.contents, 'read');
     }
-    if (id === 'compatibility' || id === 'reconcile') {
-      assert.equal(action.env.AI_GITHUB_TOKEN, undefined);
-      assert.equal(action.env.OPENAI_API_KEY, undefined);
-      assert.equal(action.env.ANTHROPIC_API_KEY, undefined);
+    assert.equal(action.with.stage, id === 'compatibility' ? 'check' : id);
+    const expectedEnv = { GH_TOKEN: '${{ github.token }}' };
+    if (id !== 'compatibility') {
+      expectedEnv.AI_STATE_KEY = '${{ secrets.AI_STATE_KEY }}';
     }
+    if (id === 'develop' || id === 'complete') {
+      Object.assign(expectedEnv, {
+        AI_GITHUB_TOKEN: '${{ secrets.AI_GITHUB_TOKEN }}',
+        AI_CODEX_MODEL: '${{ vars.AI_CODEX_MODEL }}',
+        AI_CLAUDE_MODEL: '${{ vars.AI_CLAUDE_MODEL }}',
+        OPENAI_API_KEY: '${{ secrets.OPENAI_API_KEY }}',
+        ANTHROPIC_API_KEY: '${{ secrets.ANTHROPIC_API_KEY }}',
+      });
+    }
+    assert.deepEqual(action.env, expectedEnv, id);
+    assert.equal(caller.env, undefined);
+    assert.equal(job.env, undefined);
   }
 }
 assert.equal(pins.size, 1);

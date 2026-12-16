@@ -1,6 +1,6 @@
 # Diffs AI 자동 개발
 
-[운영 기준](https://github.com/han41858/ai-native/blob/547c8ee603024f972183b7f7cae008816f001bbf/docs/ai-automation.md)과 [엔진 도입 지침](https://github.com/han41858/ai-dev-workflows/blob/6759aa9e41eaaee2a6ddf537717f91c816c6a1c7766316063931e9fa5973159d/docs/adoption.md)을 바탕으로 [설정 v2](../.github/ai-development.json)를 사용합니다. 이번 갱신의 기준은 `dev` 커밋 `e1e82b478d9b4b2e28856caf7905ee563a6bba3f`입니다.
+[운영 기준](https://github.com/han41858/ai-native/blob/547c8ee603024f972183b7f7cae008816f001bbf/docs/ai-automation.md)과 [엔진 도입 지침](https://github.com/han41858/ai-dev-workflows/blob/7636bccad6e5dd6768481540ec4150d2ec94562bae103f306852e652d52e431e/docs/adoption.md)을 바탕으로 [설정 v2](../.github/ai-development.json)를 사용합니다. 이번 갱신의 기준은 `dev` 커밋 `e1e82b478d9b4b2e28856caf7905ee563a6bba3f`입니다.
 
 ## 실행 전 관리자 설정
 
@@ -14,6 +14,8 @@
 | 비밀 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | 개발과 독립 리뷰에 모두 필요 |
 | 비밀 | `AI_STATE_KEY` | 저장소 전용 무작위 32바이트 이상을 인코딩한 서명 키. 진행 중 교체 금지 |
 | 비밀 | `AI_GITHUB_TOKEN` | 이 저장소만 허용한 fine-grained PAT. Contents와 Pull requests 읽기·쓰기, 보호 우회 금지 |
+
+개발과 완료 단계에서만 `AI_GITHUB_TOKEN`을 사용합니다. 후속 대조는 기본 토큰과 서명 키만 받고, 호환성 검사는 읽기 전용 기본 토큰만 받습니다. 후보 코드에는 이 자격 증명을 전달하지 않습니다.
 
 ## Issue 승인과 복구
 
@@ -31,6 +33,12 @@ Issue 본문에 `선행 이슈: #12` 또는 `선행 PR: #4`를 한 줄에 하나
 - 직접 지정한 PR은 머지 커밋이 현재 `dev` 이력에 있어야 합니다. PR #1~#3처럼 이전 기준인 `main`에 머지한 PR도 같은 조건으로 확인합니다. 새 작업은 계속 `dev`만 대상으로 합니다.
 - 선행 Issue에 엔진 기록이 없거나 지원하는 구형 완료 기록만 있으면 GitHub의 완료 종료 상태와 종료에 연결된 PR의 머지 및 이력을 확인합니다. 단순 언급이나 중단된 Issue는 인정하지 않습니다. 서명 검증 실패를 우회하거나 기존 작업을 재개·머지하는 권한으로 사용하지 않습니다.
 
+### 머지 후 CI 연결 확인
+
+머지 전에는 CI 실행에 PR 번호와 HEAD가 직접 연결돼 있어야 합니다. 머지 후 GitHub가 연결 목록을 빈 배열로 반환하면 최종 HEAD에 연결된 PR이 해당 PR 한 건뿐인지 확인합니다. 저장소와 기준·작업 브랜치가 일치하고 PR 생성부터 머지 사이에 시작한 실행만 인정합니다. 최신 적격 실행의 해당 시도에서 필수 검사 두 개가 각각 한 번씩 성공해야 합니다. 실패나 누락을 과거 성공으로 대체하지 않습니다.
+
+`needs_human · merge_ci`에서 멈추면 `gh api --paginate repos/han41858/diffs/commits/{HEAD}/pulls`로 연결된 PR 전체를 조회하고 Actions에서 최신 실행의 HEAD와 두 검사 결과를 확인합니다. 연결이 모호하면 후속 작업을 보류합니다. 직접 연결이 복구되거나 유일한 대상이 확인되고 검사 조건이 충족되면 해당 Issue를 수동 재개합니다.
+
 ### 수동 재개 입력
 
 쓰기 권한자가 `dev`에서 **AI 자동 개발**을 실행할 때 `issue`와 `resume=true`를 지정합니다. 미확정 쓰기가 있으면 먼저 추가 입력 없이 재개해 대조합니다. 개발 메모와 함께 아래 세 요청 중 하나만 선택할 수 있습니다.
@@ -42,7 +50,7 @@ Issue 본문에 `선행 이슈: #12` 또는 `선행 PR: #4`를 한 줄에 하나
 
 ### 대기 실행이 교체된 경우
 
-GitHub는 같은 동시성 그룹에서 대기 중인 실행을 새 요청으로 교체할 수 있습니다. 머지는 기본 브랜치별로 직렬 처리합니다. `complete`가 취소되어도 서명된 `waiting_merge` 상태가 남으면 [엔진의 대조 단계](https://github.com/han41858/ai-dev-workflows/blob/6759aa9e41eaaee2a6ddf537717f91c816c6a1c7766316063931e9fa5973159d/src/reconcile.ts#L68-L140)가 개발 라벨과 PR의 브랜치·HEAD를 확인하고 대기 시각 순으로 재실행을 요청합니다. 실행 중이거나 최근 3분 내 시작한 작업은 건너뜁니다.
+GitHub는 같은 동시성 그룹에서 대기 중인 실행을 새 요청으로 교체할 수 있습니다. 머지는 기본 브랜치별로 직렬 처리합니다. `complete`가 취소되어도 서명된 `waiting_merge` 상태가 남으면 [엔진의 대조 단계](https://github.com/han41858/ai-dev-workflows/blob/7636bccad6e5dd6768481540ec4150d2ec94562bae103f306852e652d52e431e/src/reconcile.ts#L68-L140)가 개발 라벨과 PR의 브랜치·HEAD를 확인하고 대기 시각 순으로 재실행을 요청합니다. 실행 중이거나 최근 3분 내 시작한 작업은 건너뜁니다.
 
 매시 17분·47분의 대조 결과를 확인하거나 기본 브랜치에서 **AI 후속 작업 대조**를 수동 실행합니다. 첫 승인 실행이 서명 전에 취소됐다면 자동 재시도하지 않습니다. 실행 요약에서 해당 Issue를 찾아 기존 작업과 사용량을 확인하고 개발 라벨을 다시 부여합니다. 중단·수동 보류 또는 재시도 한도 도달 시에는 먼저 원인을 확인합니다.
 
@@ -68,7 +76,7 @@ GitHub는 같은 동시성 그룹에서 대기 중인 실행을 새 요청으로
 
 격리 이미지에는 Prettier와 rustfmt가 없습니다. UI는 브라우저 테스트와 대상 PR의 ZIP 업로드 후, Rust는 테스트와 macOS 컴파일 후에 포맷을 검사합니다. 포맷만 실패해도 필수 검사는 실패합니다. Actions에서 앞 단계의 결과와 업로드된 ZIP을 확인할 수 있습니다.
 
-고정된 [엔진의 CI 판정](https://github.com/han41858/ai-dev-workflows/blob/6759aa9e41eaaee2a6ddf537717f91c816c6a1c7766316063931e9fa5973159d/src/pipeline.ts#L64-L83)은 실패를 `ci_failed`로 기록합니다. 모델에 CI 로그를 보내거나 자동 보완을 반복하지 않습니다. 일반 재개는 같은 HEAD의 포맷을 바꾸지 않습니다.
+고정된 [엔진의 CI 판정](https://github.com/han41858/ai-dev-workflows/blob/7636bccad6e5dd6768481540ec4150d2ec94562bae103f306852e652d52e431e/src/pipeline.ts#L64-L83)은 실패를 `ci_failed`로 기록합니다. 모델에 CI 로그를 보내거나 자동 보완을 반복하지 않습니다. 일반 재개는 같은 HEAD의 포맷을 바꾸지 않습니다.
 
 1. Actions의 **Prettier 수정 내용 출력** 또는 **rustfmt 검사**에서 차이를 확인합니다. Prettier는 실패한 러너의 작업 복사본에서만 수정 내용을 만듭니다.
 2. 현재 HEAD의 최신 실패 실행 ID와 시도를 `manual_ci_attempt=123456/2` 형식으로 지정하면 기준이 최신이고 요청 한도가 남아 있을 때 Issue당 한 번 추가 수정을 요청할 수 있습니다. 모델은 실패한 Job과 단계 이름을 받습니다. `development_note`에 민감 정보를 뺀 수정 요약을 적습니다. 실패 Job이 없으면 메모가 필수입니다. 새 HEAD는 격리 검사와 독립 리뷰, CI를 다시 거칩니다.
@@ -77,6 +85,6 @@ GitHub는 같은 동시성 그룹에서 대기 중인 실행을 새 요청으로
 
 ## 실행 한도
 
-요청·보완·재시도·처리 시간 상한은 설정의 `limits`에서 관리합니다. Issue 댓글과 실행 요약에서 현재 단계, 승인, 모델 사용량과 중단 사유를 확인합니다. 상태 서명을 수정하거나 예산을 초기화하지 않습니다. [복구 절차](https://github.com/han41858/ai-dev-workflows/blob/6759aa9e41eaaee2a6ddf537717f91c816c6a1c7766316063931e9fa5973159d/docs/operations.md)를 따릅니다.
+요청·보완·재시도·처리 시간 상한은 설정의 `limits`에서 관리합니다. Issue 댓글과 실행 요약에서 현재 단계, 승인, 모델 사용량과 중단 사유를 확인합니다. 상태 서명을 수정하거나 예산을 초기화하지 않습니다. [복구 절차](https://github.com/han41858/ai-dev-workflows/blob/7636bccad6e5dd6768481540ec4150d2ec94562bae103f306852e652d52e431e/docs/operations.md)를 따릅니다.
 
-GitHub REST 조회에서 응답을 받기 전 연결이 끊기거나 시간 초과가 발생하면 본문 없는 GET에 한해 새 연결로 한 번 재시도합니다. 두 시도는 30초를 공유합니다. 취소된 요청, HTTP 오류 응답, GraphQL 및 쓰기 요청에는 적용하지 않습니다. 장애 확인 시 `github_request` 로그의 `elapsedMs`와 재시도 횟수를 확인합니다.
+GitHub REST 조회에서 응답을 받기 전 연결이 끊기거나 시간 초과가 발생하면 본문 없는 GET에 한해 새 연결로 한 번 재시도합니다. 두 시도는 30초를 공유합니다. 취소된 요청, HTTP 오류 응답, GraphQL 및 쓰기 요청에는 적용하지 않습니다. 첫 요청과 재시도 모두 `User-Agent: ai-dev-workflows`를 사용합니다. 장애가 발생하면 `github_request` 로그에서 경과 시간(`elapsedMs`), 재시도 횟수와 재시도 응답 코드(`httpStatus`)를 확인합니다.
