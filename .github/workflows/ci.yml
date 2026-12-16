@@ -27,10 +27,12 @@ jobs:
       - name: 의존성 설치
         timeout-minutes: 4
         run: npm ci
+      - name: Prettier 검사
+        run: npm run format:check
       - name: 필수 검사와 룰셋 대조
         run: node tests/ci.mjs
-      - name: 폴더 트리 회귀 검사
-        run: node --test tests/tree.test.mjs
+      - name: 폴더 트리와 후보 포맷 회귀 검사
+        run: node --test tests/*.test.mjs
       - name: 타입 검사 및 웹 빌드
         run: npm run build
       - name: 폴더 및 텍스트 비교 검증
@@ -85,6 +87,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: rustfmt 검사
+        run: cargo fmt --all --check
       - name: Rust 의존성 준비
         timeout-minutes: 5
         run: |

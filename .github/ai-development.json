@@ -17,6 +17,7 @@
     ".github/",
     "AGENTS.md",
     "tests/ci.mjs",
+    "tests/format-candidate.test.mjs",
     "tests/tree.test.mjs",
     "src-tauri/build.rs",
     "src-tauri/capabilities/",

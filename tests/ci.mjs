@@ -73,6 +73,17 @@ assert.ok(
 );
 assert.deepEqual(dev.bypass_actors, []);
 const steps = workflow.jobs.ui.steps;
+for (const [job, command] of [
+  ['ui', 'npm run format:check'],
+  ['desktop', 'cargo fmt --all --check'],
+]) {
+  assert.ok(
+    workflow.jobs[job].steps.some(
+      (step) => step.run === command && !step.if && !step['continue-on-error'],
+    ),
+    command,
+  );
+}
 const upload = steps.find((step) =>
   step.uses?.startsWith('actions/upload-artifact@'),
 );
@@ -83,12 +94,19 @@ const checkout = steps.find(
 assert.equal(checkout.with['persist-credentials'], false);
 assert.equal(upload.with.path, checkout.with.path + '/dist/');
 assert.equal(upload.if, checkout.if);
-assert.ok(
-  upload.if.includes(
-    'github.event.pull_request.head.repo.full_name == github.repository',
-  ),
+assert.equal(upload.with['retention-days'], 7);
+const build = steps.find(
+  (step) => step['working-directory'] === checkout.with.path,
 );
-assert.ok(upload.if.includes("startsWith(github.head_ref, 'ai/issue-')"));
+assert.equal(build.if, checkout.if);
+assert.equal(
+  upload.if,
+  [
+    "github.event_name == 'pull_request'",
+    'github.event.pull_request.head.repo.full_name == github.repository',
+    "startsWith(github.head_ref, 'ai/issue-')",
+  ].join(' && '),
+);
 
 const guide = read('docs/ai-development.md');
 const pins = new Set();
@@ -108,6 +126,18 @@ for (const file of [
     const pin = action.uses.split('@')[1];
     assert.match(pin, /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
     pins.add(pin);
+    if (id === 'complete') {
+      assert.equal(
+        job.concurrency.group,
+        'ai-merge-${{ github.event.repository.default_branch }}',
+      );
+      assert.equal(job.concurrency['cancel-in-progress'], false);
+    }
+    if (id === 'reconcile') {
+      assert.deepEqual(caller.on.schedule, [{ cron: '17,47 * * * *' }]);
+      assert.ok('workflow_dispatch' in caller.on);
+      assert.equal(job.permissions.actions, 'write');
+    }
     if (id === 'compatibility') {
       assert.equal(job.environment, undefined);
       assert.deepEqual(caller.permissions, {
