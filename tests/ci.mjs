@@ -46,10 +46,85 @@ assert.equal(
   expected.length,
 );
 assert.deepEqual(
-  checks.required_status_checks.sort(byName),
+  [...checks.required_status_checks].sort(byName),
   expected.sort(byName),
 );
 console.log(
   '필수 검사와 룰셋 일치',
   expected.map((check) => check.context),
 );
+
+const policy = JSON.parse(read('.github/ai-development.json'));
+assert.equal(policy.repository, 'han41858/diffs');
+assert.equal(policy.base, 'dev');
+assert.equal(policy.ci.workflow, 'ci.yml');
+assert.deepEqual(
+  [...policy.ci.jobs].sort(),
+  expected.map(({ context }) => context).sort(),
+);
+assert.deepEqual(
+  dev.rules.find((r) => r.type === 'required_status_checks')?.parameters,
+  checks,
+);
+assert.ok(
+  dev.rules
+    .find((r) => r.type === 'pull_request')
+    ?.parameters.allowed_merge_methods.includes('squash'),
+);
+assert.deepEqual(dev.bypass_actors, []);
+const steps = workflow.jobs.ui.steps;
+const upload = steps.find((step) =>
+  step.uses?.startsWith('actions/upload-artifact@'),
+);
+assert.equal(upload.with.name, policy.preview.artifact);
+const checkout = steps.find(
+  (step) => step.with?.ref === '${{ github.event.pull_request.head.sha }}',
+);
+assert.equal(checkout.with['persist-credentials'], false);
+assert.equal(upload.with.path, checkout.with.path + '/dist/');
+assert.equal(upload.if, checkout.if);
+assert.ok(
+  upload.if.includes(
+    'github.event.pull_request.head.repo.full_name == github.repository',
+  ),
+);
+assert.ok(upload.if.includes("startsWith(github.head_ref, 'ai/issue-')"));
+
+const guide = read('docs/ai-development.md');
+const pins = new Set();
+for (const file of [
+  'ai-development.yml',
+  'ai-reconcile.yml',
+  'ai-compatibility.yml',
+]) {
+  const caller = parse(read('.github/workflows/' + file));
+  assert.ok(guide.includes('| `' + file + '` | ' + caller.name + ' |'));
+  for (const [id, job] of Object.entries(caller.jobs)) {
+    assert.ok(guide.includes(job.name));
+    assert.ok(job['timeout-minutes'] > 0);
+    const action = job.steps.find((step) =>
+      step.uses?.startsWith('han41858/ai-dev-workflows@'),
+    );
+    const pin = action.uses.split('@')[1];
+    assert.match(pin, /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
+    pins.add(pin);
+    if (id === 'compatibility') {
+      assert.equal(job.environment, undefined);
+      assert.deepEqual(caller.permissions, {
+        contents: 'read',
+        issues: 'read',
+      });
+    } else {
+      assert.equal(job.environment, 'ai-development');
+      assert.equal(job.permissions.contents, 'read');
+    }
+    if (id === 'compatibility' || id === 'reconcile') {
+      assert.equal(action.env.AI_GITHUB_TOKEN, undefined);
+      assert.equal(action.env.OPENAI_API_KEY, undefined);
+      assert.equal(action.env.ANTHROPIC_API_KEY, undefined);
+    }
+  }
+}
+assert.equal(pins.size, 1);
+assert.ok(guide.includes([...pins][0]));
+assert.ok(guide.includes(policy.preview.artifact));

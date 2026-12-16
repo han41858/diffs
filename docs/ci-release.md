@@ -35,14 +35,14 @@ GitHub의 기능 이름은 원어로 적어 한글 표현과 구분합니다.
 | `desktop` | Rust 테스트 및 macOS 앱 검사 | 비교 엔진 테스트, macOS에서 Tauri 기본 기능을 포함한 컴파일 검사 |
 
 - [main 룰셋](../.github/rulesets/main.json)은 PR과 최신 기준 브랜치 반영, 두 검사 통과를 요구합니다. 브랜치 삭제와 강제 푸시를 막으며 필수 승인 수는 0입니다.
-- [dev 룰셋](../.github/rulesets/dev.json)은 향후 `dev` 브랜치의 삭제를 막습니다. PR 검사는 실행하되 머지 필수 조건으로 지정하지 않습니다.
+- [dev 룰셋](../.github/rulesets/dev.json)은 기본 브랜치의 삭제를 막고 PR, 최신 기준 반영 및 위 두 검사를 요구합니다. [AI 개발 정책](ai-development.md)도 같은 검사 이름을 사용합니다.
 - `npm ci` 이후 `node tests/ci.mjs`로 워크플로, 문서, 룰셋의 검사 이름과 실행 조건을 확인합니다. macOS 검사는 Finder 드롭이나 WKWebView 실행을 검증하지 않습니다.
 
 ### GitHub 적용
 
 저장소의 JSON을 변경해도 GitHub 설정은 자동 갱신되지 않습니다. 관리자 권한으로 Settings → Rules → Rulesets에서 기존 규칙과 중복 여부를 확인합니다. 새 룰셋은 New ruleset → Import a ruleset으로 각 JSON을 가져옵니다. 기존 룰셋은 현재 보호와 예외를 검토한 후 수정합니다.
 
-`main`에 적용하기 전 열린 PR의 최신 커밋에 두 이름이 보고됐는지 확인합니다. 기존 PR에서 누락됐다면 워크플로가 포함된 기준 브랜치를 반영합니다. 적용 후 `gh api repos/han41858/diffs/rules/branches/main`으로 실제 검사 이름과 앱 ID를 대조합니다.
+각 브랜치에 적용하기 전 열린 PR의 최신 커밋에 두 이름이 보고됐는지 확인합니다. 기존 PR에서 누락됐다면 워크플로가 포함된 기준 브랜치를 반영합니다. 적용 후 `gh api repos/han41858/diffs/rules/branches/{branch}`으로 실제 검사 이름과 앱 ID를 대조합니다.
 
 ## 산출물
 

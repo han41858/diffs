@@ -31,6 +31,9 @@ Diffs는 Tauri 2, Rust, React, TypeScript, Monaco로 개발하는 로컬 파일 
 
 ## AI 개발 자동화
 
+- [Diffs 운영 설정](docs/ai-development.md)을 따릅니다. 쓰기 권한자의 Issue 개발 라벨은 검증 후 `dev` 머지와 Issue 종료까지 공통 엔진에 위임합니다. 일반 대화의 머지 요청과 `main` 승격은 별도로 승인받습니다.
+- 자동 개발 시 보호 파일 수정이 필요하면 사람 확인으로 전환합니다. 변경 코드에는 Prettier와 rustfmt 규칙을 따릅니다.
+
 - AI 개발 자동화를 도입·수정·검토할 때는 [Diffs의 AI 개발 자동화 지침](docs/ai-automation.md)과 [체크리스트](docs/ai-automation-checklist.md)를 확인합니다.
 - Diffs의 구현과 비교해 미충족 항목만 보완하고, 프로젝트 고유 정책과 보호 조건을 유지합니다. 새 장애는 Diffs의 회귀 검증 항목에 반영합니다.
 - 자동 개발 Issue를 작성할 때는 [자동 개발 Issue 작성 기준](docs/ai-automation-issues.md)을 확인합니다.

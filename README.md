@@ -30,4 +30,4 @@ npm run tauri -- dev
 - `npm run dev -- --strictPort`로 5173 포트에 서버를 띄운 뒤 별도 터미널에서 `npm run test:browser`를 실행합니다. Chromium 경로가 `/usr/bin/chromium`과 다르면 `CHROMIUM`에 실행 파일 경로를 지정합니다.
 - `npm run format`과 `cargo fmt --manifest-path src-tauri/Cargo.toml`로 코드를 정리합니다.
 
-[작업 지침](AGENTS.md) · [CI 및 릴리스](docs/ci-release.md) · [개발 자동화](docs/ai-automation.md)
+[작업 지침](AGENTS.md) · [CI 및 릴리스](docs/ci-release.md) · [AI 개발 설정과 승인 방법](docs/ai-development.md)

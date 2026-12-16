@@ -1,0 +1,62 @@
+{
+  "version": 2,
+  "repository": "han41858/diffs",
+  "base": "dev",
+  "preview": {
+    "artifact": "diffs-web-preview"
+  },
+  "allow": [
+    "src/",
+    "src-tauri/src/",
+    "src-tauri/tests/",
+    "tests/",
+    "README.md",
+    "docs/development-spec.md"
+  ],
+  "protect": [
+    ".github/",
+    "AGENTS.md",
+    "tests/ci.mjs",
+    "tests/tree.test.mjs",
+    "src-tauri/build.rs",
+    "src-tauri/capabilities/",
+    "src-tauri/tauri.conf.json"
+  ],
+  "image": "node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8",
+  "format": {
+    "name": "format",
+    "command": "node .github/scripts/format-candidate.mjs \"$@\"",
+    "timeoutSeconds": 30
+  },
+  "checks": [
+    {
+      "name": "tree",
+      "command": "node --test tests/tree.test.mjs",
+      "timeoutSeconds": 60
+    }
+  ],
+  "ci": {
+    "workflow": "ci.yml",
+    "jobs": [
+      "화면 빌드 및 브라우저 테스트",
+      "Rust 테스트 및 macOS 앱 검사"
+    ]
+  },
+  "sequential": true,
+  "closeParent": false,
+  "limits": {
+    "turns": 12,
+    "reviewTurns": 10,
+    "outputTokens": 8192,
+    "inputBytes": 350000,
+    "edits": 40,
+    "idleTimeout": 90000,
+    "requestTimeout": 300000,
+    "requests": 55,
+    "repairs": 4,
+    "stageRepairs": 2,
+    "refreshes": 2,
+    "attempts": 10,
+    "minutes": 65
+  }
+}
