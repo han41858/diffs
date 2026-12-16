@@ -57,6 +57,39 @@ const policy = JSON.parse(read('.github/ai-development.json'));
 assert.equal(policy.repository, 'han41858/diffs');
 assert.equal(policy.base, 'dev');
 assert.equal(policy.ci.workflow, 'ci.yml');
+assert.deepEqual(policy.preview, { artifact: 'diffs-web-preview' });
+assert.deepEqual(policy.dependencies, {
+  body: true,
+  githubCompletion: true,
+  previousBases: ['main'],
+});
+assert.deepEqual(policy.edits.extensions, [
+  '.ts',
+  '.tsx',
+  '.css',
+  '.rs',
+  '.md',
+]);
+assert.deepEqual(policy.edits.extraFiles, ['tests/browser.mjs']);
+assert.deepEqual(policy.edits.existingOnly, ['tests/']);
+assert.deepEqual(policy.edits.patterns, {
+  'tests/': ['browser.mjs'],
+  'src-tauri/tests/': ['*.rs'],
+});
+assert.equal(policy.edits.excludeHidden, true);
+assert.equal(policy.edits.strictNames, true);
+assert.ok(policy.edits.excludePatterns.includes('*.config.*'));
+assert.deepEqual(policy.reviewReadOnly, ['tests/tree.test.mjs']);
+for (const path of [...policy.reviewReadOnly, ...policy.edits.extraFiles]) {
+  assert.ok(read(path).length > 0, path);
+}
+for (const path of [
+  'tests/ci.mjs',
+  'tests/format-candidate.test.mjs',
+  ...policy.reviewReadOnly,
+]) {
+  assert.ok(policy.protect.includes(path), path);
+}
 assert.deepEqual(
   [...policy.ci.jobs].sort(),
   expected.map(({ context }) => context).sort(),
@@ -129,6 +162,19 @@ for (const file of [
     const pin = action.uses.split('@')[1];
     assert.match(pin, /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
     pins.add(pin);
+    if (id === 'develop') {
+      const inputs = caller.on.workflow_dispatch.inputs;
+      assert.equal(inputs.resume.default, false);
+      for (const key of [
+        'development_note',
+        'review_head',
+        'manual_ci_attempt',
+        'confirm_sequence',
+      ]) {
+        assert.equal(inputs[key].type, 'string', key);
+        assert.ok(!inputs[key].required, key);
+      }
+    }
     if (id === 'complete') {
       assert.equal(
         job.concurrency.group,

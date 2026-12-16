@@ -1,6 +1,6 @@
 # Diffs AI 자동 개발
 
-[운영 기준](https://github.com/han41858/ai-native/blob/547c8ee603024f972183b7f7cae008816f001bbf/docs/ai-automation.md)과 [엔진 도입 지침](https://github.com/han41858/ai-dev-workflows/blob/ac5c3373cd5a9a0abf8b99fd2d89e4631f33fd0472cb7410737cd6a2d6f5ffb5/docs/adoption.md)을 바탕으로 [설정 v2](../.github/ai-development.json)를 사용합니다. 도입 기준은 `dev` 커밋 `e29a4bee35248a53053e2015dc06560c7288bc16`입니다.
+[운영 기준](https://github.com/han41858/ai-native/blob/547c8ee603024f972183b7f7cae008816f001bbf/docs/ai-automation.md)과 [엔진 도입 지침](https://github.com/han41858/ai-dev-workflows/blob/6759aa9e41eaaee2a6ddf537717f91c816c6a1c7766316063931e9fa5973159d/docs/adoption.md)을 바탕으로 [설정 v2](../.github/ai-development.json)를 사용합니다. 이번 갱신의 기준은 `dev` 커밋 `e1e82b478d9b4b2e28856caf7905ee563a6bba3f`입니다.
 
 ## 실행 전 관리자 설정
 
@@ -24,9 +24,25 @@
 - 긴급 중단은 `ai:stop`입니다. 원인과 누적 사용량을 확인한 뒤 중단 라벨을 제거하고 수동 실행에서 `issue`와 `resume=true`를 지정합니다. 서명된 상태가 없으면 기존 작업과 중복 여부를 확인한 뒤 권한자가 개발 라벨을 다시 부여합니다.
 - `ai:sequential`은 상위에만 붙이고 직접 하위마다 개별 승인합니다. 상위는 전체 요구사항을 사람이 확인하고 닫습니다.
 
+### 선행 작업 확인
+
+Issue 본문에 `선행 이슈: #12` 또는 `선행 PR: #4`를 한 줄에 하나씩 적습니다. 예시도 조건으로 읽으므로 실제 참조만 넣습니다. 같은 저장소의 참조만 사용하고 GitHub 차단 관계와 순차 하위 Issue 순서까지 모두 충족해야 합니다. 잘못된 형식이나 자기 참조, 확인할 수 없는 선행 작업은 개발을 막습니다.
+
+- 직접 지정한 PR은 머지 커밋이 현재 `dev` 이력에 있어야 합니다. PR #1~#3처럼 이전 기준인 `main`에 머지한 PR도 같은 조건으로 확인합니다. 새 작업은 계속 `dev`만 대상으로 합니다.
+- 선행 Issue에 엔진 기록이 없거나 지원하는 구형 완료 기록만 있으면 GitHub의 완료 종료 상태와 종료에 연결된 PR의 머지 및 이력을 확인합니다. 단순 언급이나 중단된 Issue는 인정하지 않습니다. 서명 검증 실패를 우회하거나 기존 작업을 재개·머지하는 권한으로 사용하지 않습니다.
+
+### 수동 재개 입력
+
+쓰기 권한자가 `dev`에서 **AI 자동 개발**을 실행할 때 `issue`와 `resume=true`를 지정합니다. 미확정 쓰기가 있으면 먼저 추가 입력 없이 재개해 대조합니다. 개발 메모와 함께 아래 세 요청 중 하나만 선택할 수 있습니다.
+
+- `development_note`는 개발 모델에 이번 실행만 전달할 최대 2,000자의 메모입니다. 비밀이나 개인정보를 제외합니다.
+- `review_head`에 현재 PR의 전체 HEAD SHA를 넣으면 실행 한도를 소진한 미승인 후보를 Issue당 한 번 더 독립 리뷰할 수 있습니다. 기준과 HEAD가 일치하는 서명된 검증 기록이 필요합니다.
+- `manual_ci_attempt`는 [실패한 필수 CI의 추가 수정](#필수-포맷-검사-실패-시)에 사용합니다.
+- `confirm_sequence`는 작업 시작 전 순서가 바뀐 다음 하위 Issue 하나의 순서를 재확정합니다. 상위가 #11이고 하위가 #17, #19, #20이면 `11/17,19,20`처럼 전체 순서를 입력합니다. 기존 선행 완료 증빙과 후속 작업 상태를 다시 확인합니다.
+
 ### 대기 실행이 교체된 경우
 
-GitHub는 같은 동시성 그룹에서 대기 중인 실행을 새 요청으로 교체할 수 있습니다. 머지는 기본 브랜치별로 직렬 처리합니다. `complete`가 취소되어도 서명된 `waiting_merge` 상태가 남으면 [엔진의 대조 단계](https://github.com/han41858/ai-dev-workflows/blob/ac5c3373cd5a9a0abf8b99fd2d89e4631f33fd0472cb7410737cd6a2d6f5ffb5/src/reconcile.ts#L68-L140)가 개발 라벨과 PR의 브랜치·HEAD를 확인하고 대기 시각 순으로 재실행을 요청합니다. 실행 중이거나 최근 3분 내 시작한 작업은 건너뜁니다.
+GitHub는 같은 동시성 그룹에서 대기 중인 실행을 새 요청으로 교체할 수 있습니다. 머지는 기본 브랜치별로 직렬 처리합니다. `complete`가 취소되어도 서명된 `waiting_merge` 상태가 남으면 [엔진의 대조 단계](https://github.com/han41858/ai-dev-workflows/blob/6759aa9e41eaaee2a6ddf537717f91c816c6a1c7766316063931e9fa5973159d/src/reconcile.ts#L68-L140)가 개발 라벨과 PR의 브랜치·HEAD를 확인하고 대기 시각 순으로 재실행을 요청합니다. 실행 중이거나 최근 3분 내 시작한 작업은 건너뜁니다.
 
 매시 17분·47분의 대조 결과를 확인하거나 기본 브랜치에서 **AI 후속 작업 대조**를 수동 실행합니다. 첫 승인 실행이 서명 전에 취소됐다면 자동 재시도하지 않습니다. 실행 요약에서 해당 Issue를 찾아 기존 작업과 사용량을 확인하고 개발 라벨을 다시 부여합니다. 중단·수동 보류 또는 재시도 한도 도달 시에는 먼저 원인을 확인합니다.
 
@@ -38,20 +54,29 @@ GitHub는 같은 동시성 그룹에서 대기 중인 실행을 새 요청으로
 | `ai-reconcile.yml` | AI 후속 작업 대조 | 누락된 실행 찾기. 매시 17분·47분과 수동 실행 |
 | `ai-compatibility.yml` | AI 개발 설정 검사 | 자동 개발 호환성. PR, 매주 월요일 UTC 03시 23분과 수동 실행 |
 
-모든 호출부는 같은 엔진 커밋에 고정합니다. 업데이트 시 검토한 엔진에서 `npm ci --ignore-scripts` 후 `node scripts/adopt.ts /path/to/diffs`와 `node scripts/adopt.ts /path/to/diffs --check`를 실행합니다. Diffs에서는 `npm ci` 후 `node tests/ci.mjs`와 `node --test tests/*.test.mjs`를 실행합니다.
+모든 호출부는 같은 엔진 커밋에 고정합니다. 정책을 갱신하기 전 신규 승인을 멈추고 진행 중인 작업을 완료하거나 인계합니다. 이전 정책 해시의 진행 상태를 새 정책으로 재개할 수 없습니다. 복귀 시 세 호출부와 정책 파일을 함께 복원합니다. 업데이트 시 검토한 엔진에서 `npm ci --ignore-scripts` 후 `node scripts/adopt.ts /path/to/diffs`와 `node scripts/adopt.ts /path/to/diffs --check`를 실행합니다. Diffs에서는 `npm ci` 후 `node tests/ci.mjs`와 `node --test tests/*.test.mjs`를 실행합니다.
 
-편집은 앱 소스와 테스트, README와 개발 명세로 제한합니다. 워크플로, 정책·검증 파일, 의존성, Tauri 권한과 빌드 설정은 별도 PR로 검토합니다. 게시 전 네트워크가 차단된 Node 24 컨테이너에서 허용된 확장자의 UTF-8 텍스트에 누락된 마지막 줄바꿈만 추가하고 폴더 트리 회귀 테스트를 실행합니다. 필수 검사에서 `npm run format:check`와 `src-tauri`의 `cargo fmt --all --check`로 포맷 위반을 차단합니다. 전체 웹 빌드·브라우저 테스트·Rust 테스트·macOS 컴파일 검사는 PR CI가 담당합니다.
+### 편집과 독립 리뷰
+
+- `src/`, `src-tauri/src/` 아래에서 허용하는 확장자는 `.ts`, `.tsx`, `.css`, `.rs`, `.md`입니다. 문서는 별도로 `README.md`와 `docs/development-spec.md`를 허용합니다. 숨김 경로, 도구 설정 패턴, 250자를 넘는 경로는 제외합니다.
+- `src-tauri/tests/` 바로 아래에는 Rust 테스트를 추가할 수 있습니다. `tests/`에서는 기존 `browser.mjs` 내용만 수정합니다. 새 파일과 삭제·이름 변경은 차단합니다.
+- 보호 파일 중 `tests/tree.test.mjs`만 독립 리뷰 모델이 후보 HEAD에서 요청해 읽을 수 있습니다. 개발 모델의 직접 조회와 두 모델의 편집은 차단합니다.
+
+ 워크플로, 정책·검증 파일, 의존성, Tauri 권한과 빌드 설정은 별도 PR로 검토합니다. 게시 전 네트워크가 차단된 Node 24 컨테이너에서 허용된 확장자의 UTF-8 텍스트에 누락된 마지막 줄바꿈만 추가하고 폴더 트리 회귀 테스트를 실행합니다. 필수 검사에서 `npm run format:check`와 `src-tauri`의 `cargo fmt --all --check`로 포맷 위반을 차단합니다. 전체 웹 빌드·브라우저 테스트·Rust 테스트·macOS 컴파일 검사는 PR CI가 담당합니다.
 
 ### 필수 포맷 검사 실패 시
 
 격리 이미지에는 Prettier와 rustfmt가 없습니다. UI는 브라우저 테스트와 대상 PR의 ZIP 업로드 후, Rust는 테스트와 macOS 컴파일 후에 포맷을 검사합니다. 포맷만 실패해도 필수 검사는 실패합니다. Actions에서 앞 단계의 결과와 업로드된 ZIP을 확인할 수 있습니다.
 
-고정된 [엔진의 CI 판정](https://github.com/han41858/ai-dev-workflows/blob/ac5c3373cd5a9a0abf8b99fd2d89e4631f33fd0472cb7410737cd6a2d6f5ffb5/src/pipeline.ts#L63-L82)은 실패를 `ci_failed`로 기록합니다. 모델에 CI 로그를 보내거나 자동 보완을 반복하지 않습니다. 같은 HEAD를 재개해도 포맷은 바뀌지 않습니다.
+고정된 [엔진의 CI 판정](https://github.com/han41858/ai-dev-workflows/blob/6759aa9e41eaaee2a6ddf537717f91c816c6a1c7766316063931e9fa5973159d/src/pipeline.ts#L64-L83)은 실패를 `ci_failed`로 기록합니다. 모델에 CI 로그를 보내거나 자동 보완을 반복하지 않습니다. 일반 재개는 같은 HEAD의 포맷을 바꾸지 않습니다.
 
 1. Actions의 **Prettier 수정 내용 출력** 또는 **rustfmt 검사**에서 차이를 확인합니다. Prettier는 실패한 러너의 작업 복사본에서만 수정 내용을 만듭니다.
-2. 코드 수정이 필요하면 Issue에 `ai:stop`을 붙이고 사람이 인계받습니다. PR 브랜치에서 `npm ci`, `npm run format`, `cargo fmt --manifest-path src-tauri/Cargo.toml --all`을 실행하고 `git diff`로 범위를 확인합니다.
-3. 수정한 HEAD는 기존 자동 리뷰의 승인 대상에서 벗어납니다. 새 커밋을 직접 검토하고 두 필수 검사를 확인한 뒤 수동으로 머지와 Issue 종료를 처리합니다.
+2. 현재 HEAD의 최신 실패 실행 ID와 시도를 `manual_ci_attempt=123456/2` 형식으로 지정하면 기준이 최신이고 요청 한도가 남아 있을 때 Issue당 한 번 추가 수정을 요청할 수 있습니다. 모델은 실패한 Job과 단계 이름을 받습니다. `development_note`에 민감 정보를 뺀 수정 요약을 적습니다. 실패 Job이 없으면 메모가 필수입니다. 새 HEAD는 격리 검사와 독립 리뷰, CI를 다시 거칩니다.
+3. 직접 수정해야 하면 Issue에 `ai:stop`을 붙이고 사람이 인계받습니다. PR 브랜치에서 `npm ci`, `npm run format`, `cargo fmt --manifest-path src-tauri/Cargo.toml --all`을 실행하고 `git diff`로 범위를 확인합니다.
+4. 사람이 수정한 HEAD는 기존 자동 리뷰의 승인 대상에서 벗어납니다. 새 커밋을 직접 검토하고 두 필수 검사를 확인한 뒤 수동으로 머지와 Issue 종료를 처리합니다.
 
 ## 실행 한도
 
-요청·보완·재시도·처리 시간 상한은 설정의 `limits`에서 관리합니다. Issue 댓글과 실행 요약에서 현재 단계, 승인, 모델 사용량과 중단 사유를 확인합니다. 상태 서명을 수정하거나 예산을 초기화하지 않습니다. [복구 절차](https://github.com/han41858/ai-dev-workflows/blob/ac5c3373cd5a9a0abf8b99fd2d89e4631f33fd0472cb7410737cd6a2d6f5ffb5/docs/operations.md)를 따릅니다.
+요청·보완·재시도·처리 시간 상한은 설정의 `limits`에서 관리합니다. Issue 댓글과 실행 요약에서 현재 단계, 승인, 모델 사용량과 중단 사유를 확인합니다. 상태 서명을 수정하거나 예산을 초기화하지 않습니다. [복구 절차](https://github.com/han41858/ai-dev-workflows/blob/6759aa9e41eaaee2a6ddf537717f91c816c6a1c7766316063931e9fa5973159d/docs/operations.md)를 따릅니다.
+
+GitHub REST 조회에서 응답을 받기 전 연결이 끊기거나 시간 초과가 발생하면 본문 없는 GET에 한해 새 연결로 한 번 재시도합니다. 두 시도는 30초를 공유합니다. 취소된 요청, HTTP 오류 응답, GraphQL 및 쓰기 요청에는 적용하지 않습니다. 장애 확인 시 `github_request` 로그의 `elapsedMs`와 재시도 횟수를 확인합니다.
