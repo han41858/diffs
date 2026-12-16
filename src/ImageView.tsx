@@ -44,7 +44,9 @@ function Preview({ source, path }: { source: Source; path: string }) {
             onLoad={() => setReady(true)}
             onError={() => {
               URL.revokeObjectURL(image.url);
-              setError('이미지를 디코딩할 수 없습니다. 손상 여부를 확인하세요.');
+              setError(
+                '이미지를 디코딩할 수 없습니다. 손상 여부를 확인하세요.',
+              );
             }}
           />
           {ready && (

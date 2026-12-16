@@ -73,7 +73,10 @@ fn reports_collisions_and_skips_links() {
 #[test]
 #[cfg(any(
     target_os = "macos",
-    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
 ))]
 fn image_reads_only_bounded_regular_files_under_the_root() {
     use diffs::read_image;

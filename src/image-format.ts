@@ -37,7 +37,7 @@ export function inspectImage(bytes: ArrayBuffer, path: string) {
     )
       return invalid();
     let imageData = false;
-    for (let i = 33; i + 12 <= end; ) {
+    for (let i = 33; i + 12 <= end;) {
       const length = data.getUint32(i);
       const next = i + 12 + length;
       if (next > end) return invalid();
@@ -61,7 +61,7 @@ export function inspectImage(bytes: ArrayBuffer, path: string) {
     )
       return invalid();
     let size: Size | undefined;
-    for (let i = 2; i + 4 <= end; ) {
+    for (let i = 2; i + 4 <= end;) {
       if (u8(i++) !== 0xff) return invalid();
       while (i < end && u8(i) === 0xff) i++;
       if (i + 3 > end) return invalid();
@@ -91,7 +91,7 @@ export function inspectImage(bytes: ArrayBuffer, path: string) {
       return invalid();
     let canvas: Size | undefined;
     let size: Size | undefined;
-    for (let i = 12; i < end; ) {
+    for (let i = 12; i < end;) {
       if (i + 8 > end) return invalid();
       const length = data.getUint32(i + 4, true);
       const p = i + 8;
@@ -133,6 +133,8 @@ export function inspectImage(bytes: ArrayBuffer, path: string) {
   const { width, height } = size;
   if (!width || !height) return invalid();
   if (width > 8192 || height > 8192 || width * height > 24_000_000)
-    throw Error('이미지는 한 변 8192픽셀, 전체 2400만 픽셀까지 열 수 있습니다.');
+    throw Error(
+      '이미지는 한 변 8192픽셀, 전체 2400만 픽셀까지 열 수 있습니다.',
+    );
   return { type, ...size };
 }

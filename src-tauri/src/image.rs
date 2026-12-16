@@ -21,7 +21,10 @@ pub fn read_image(root: &Path, key: &str) -> Result<Vec<u8>, String> {
 
 #[cfg(any(
     target_os = "macos",
-    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
 ))]
 mod platform {
     use std::{
@@ -106,7 +109,10 @@ mod platform {
 
 #[cfg(not(any(
     target_os = "macos",
-    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
 )))]
 mod platform {
     use std::path::Path;
