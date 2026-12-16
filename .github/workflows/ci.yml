@@ -27,8 +27,6 @@ jobs:
       - name: 의존성 설치
         timeout-minutes: 4
         run: npm ci
-      - name: Prettier 검사
-        run: npm run format:check
       - name: 필수 검사와 룰셋 대조
         run: node tests/ci.mjs
       - name: 폴더 트리와 후보 포맷 회귀 검사
@@ -75,6 +73,14 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 7
+      - name: Prettier 검사
+        id: prettier
+        run: npm run format:check
+      - name: Prettier 수정 내용 출력
+        if: failure() && steps.prettier.outcome == 'failure'
+        run: |
+          npm run format
+          git diff --no-color -- src tests index.html .github/scripts
 
   desktop:
     name: Rust 테스트 및 macOS 앱 검사
@@ -87,8 +93,6 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: rustfmt 검사
-        run: cargo fmt --all --check
       - name: Rust 의존성 준비
         timeout-minutes: 5
         run: |
@@ -97,3 +101,5 @@ jobs:
         run: cargo test --locked --no-default-features
       - name: Tauri 명령과 macOS 연동 코드 검사
         run: cargo check --locked
+      - name: rustfmt 검사
+        run: cargo fmt --all --check

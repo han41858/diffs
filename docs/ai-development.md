@@ -42,4 +42,16 @@ GitHub는 같은 동시성 그룹에서 대기 중인 실행을 새 요청으로
 
 편집은 앱 소스와 테스트, README와 개발 명세로 제한합니다. 워크플로, 정책·검증 파일, 의존성, Tauri 권한과 빌드 설정은 별도 PR로 검토합니다. 게시 전 네트워크가 차단된 Node 24 컨테이너에서 허용된 확장자의 UTF-8 텍스트에 누락된 마지막 줄바꿈만 추가하고 폴더 트리 회귀 테스트를 실행합니다. 필수 검사에서 `npm run format:check`와 `src-tauri`의 `cargo fmt --all --check`로 포맷 위반을 차단합니다. 전체 웹 빌드·브라우저 테스트·Rust 테스트·macOS 컴파일 검사는 PR CI가 담당합니다.
 
+### 필수 포맷 검사 실패 시
+
+격리 이미지에는 Prettier와 rustfmt가 없습니다. UI는 브라우저 테스트와 대상 PR의 ZIP 업로드 후, Rust는 테스트와 macOS 컴파일 후에 포맷을 검사합니다. 포맷만 실패해도 필수 검사는 실패합니다. Actions에서 앞 단계의 결과와 업로드된 ZIP을 확인할 수 있습니다.
+
+고정된 [엔진의 CI 판정](https://github.com/han41858/ai-dev-workflows/blob/ac5c3373cd5a9a0abf8b99fd2d89e4631f33fd0472cb7410737cd6a2d6f5ffb5/src/pipeline.ts#L63-L82)은 실패를 `ci_failed`로 기록합니다. 모델에 CI 로그를 보내거나 자동 보완을 반복하지 않습니다. 같은 HEAD를 재개해도 포맷은 바뀌지 않습니다.
+
+1. Actions의 **Prettier 수정 내용 출력** 또는 **rustfmt 검사**에서 차이를 확인합니다. Prettier는 실패한 러너의 작업 복사본에서만 수정 내용을 만듭니다.
+2. 코드 수정이 필요하면 Issue에 `ai:stop`을 붙이고 사람이 인계받습니다. PR 브랜치에서 `npm ci`, `npm run format`, `cargo fmt --manifest-path src-tauri/Cargo.toml --all`을 실행하고 `git diff`로 범위를 확인합니다.
+3. 수정한 HEAD는 기존 자동 리뷰의 승인 대상에서 벗어납니다. 새 커밋을 직접 검토하고 두 필수 검사를 확인한 뒤 수동으로 머지와 Issue 종료를 처리합니다.
+
+## 실행 한도
+
 요청·보완·재시도·처리 시간 상한은 설정의 `limits`에서 관리합니다. Issue 댓글과 실행 요약에서 현재 단계, 승인, 모델 사용량과 중단 사유를 확인합니다. 상태 서명을 수정하거나 예산을 초기화하지 않습니다. [복구 절차](https://github.com/han41858/ai-dev-workflows/blob/ac5c3373cd5a9a0abf8b99fd2d89e4631f33fd0472cb7410737cd6a2d6f5ffb5/docs/operations.md)를 따릅니다.

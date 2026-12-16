@@ -73,17 +73,21 @@ assert.ok(
 );
 assert.deepEqual(dev.bypass_actors, []);
 const steps = workflow.jobs.ui.steps;
-for (const [job, command] of [
-  ['ui', 'npm run format:check'],
-  ['desktop', 'cargo fmt --all --check'],
+// A formatting failure must leave build, test and preview results available.
+const prettier = steps.at(-2);
+const diagnosis = steps.at(-1);
+const rustfmt = workflow.jobs.desktop.steps.at(-1);
+for (const [step, command] of [
+  [prettier, 'npm run format:check'],
+  [rustfmt, 'cargo fmt --all --check'],
 ]) {
-  assert.ok(
-    workflow.jobs[job].steps.some(
-      (step) => step.run === command && !step.if && !step['continue-on-error'],
-    ),
-    command,
-  );
+  assert.equal(step.run, command);
+  assert.equal(step.if, undefined);
+  assert.ok(!step['continue-on-error']);
 }
+assert.equal(prettier.id, 'prettier');
+assert.equal(diagnosis.if, "failure() && steps.prettier.outcome == 'failure'");
+assert.match(diagnosis.run, /npm run format\s+git diff/);
 const upload = steps.find((step) =>
   step.uses?.startsWith('actions/upload-artifact@'),
 );
