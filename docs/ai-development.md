@@ -4,7 +4,7 @@
 
 ## 실행 전 관리자 설정
 
-1. [dev 룰셋](../.github/rulesets/dev.json)과 기존 GitHub 룰셋을 대조해 삭제 방지, PR 필수, 최신 기준 반영, [필수 검사 두 개](ci-release.md#필수-검사), squash 허용, 우회 대상 없음을 확인합니다. `gh api repos/han41858/diffs/rules/branches/dev`로 실제 규칙을 확인합니다. JSON 병합만으로 GitHub 설정이 바뀌지 않습니다.
+1. [dev 룰셋](../.github/rulesets/dev.json)과 기존 GitHub 룰셋을 대조해 삭제 방지, 강제 푸시 방지, PR 필수, 최신 기준 반영, [필수 검사 두 개](ci-release.md#필수-검사), squash 허용, 우회 대상 없음을 확인합니다. `gh api repos/han41858/diffs/rules/branches/dev`로 실제 규칙을 확인합니다. JSON 병합만으로 GitHub 설정이 바뀌지 않습니다.
 2. Settings → Environments에서 `ai-development`를 만들고 Deployment branches and tags를 Selected branches and tags로 설정합니다. 브랜치 `dev` 하나만 허용하고 태그는 허용하지 않습니다. 아래 값은 이 환경에만 설정합니다. Actions에서 고정한 외부 Action과 Docker 사용을 허용합니다.
 3. [공통 라벨 6개](ai-automation.md#공통-라벨-규격)와 자동 개발 호환성 검사 성공을 확인합니다. 모델에 Issue 제목·본문, 루트 지침, 허용 경로의 코드와 diff가 전달될 수 있으므로 비밀이나 개인정보가 포함된 작업은 승인하지 않습니다.
 

@@ -18,13 +18,12 @@ for (const [branch, config] of Object.entries({ main, dev })) {
     include: ['refs/heads/' + branch],
     exclude: [],
   });
-  assert.ok(config.rules.some((rule) => rule.type === 'deletion'));
-}
-for (const type of ['non_fast_forward', 'pull_request']) {
-  assert.ok(
-    main.rules.some((rule) => rule.type === type),
-    type,
-  );
+  for (const type of ['deletion', 'non_fast_forward', 'pull_request']) {
+    assert.ok(
+      config.rules.some((rule) => rule.type === type),
+      branch + ' ' + type,
+    );
+  }
 }
 const checks = main.rules.find(
   (rule) => rule.type === 'required_status_checks',

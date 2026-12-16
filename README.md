@@ -28,6 +28,7 @@ npm run tauri -- dev
 - `npm test`로 Rust 비교 엔진을 검증합니다. 데스크톱 라이브러리는 필요하지 않습니다.
 - `npm run build`로 TypeScript를 검사하고 웹 자산을 빌드합니다.
 - `npm run dev -- --strictPort`로 5173 포트에 서버를 띄운 뒤 별도 터미널에서 `npm run test:browser`를 실행합니다. Chromium 경로가 `/usr/bin/chromium`과 다르면 `CHROMIUM`에 실행 파일 경로를 지정합니다.
-- `npm run format`과 `cargo fmt --manifest-path src-tauri/Cargo.toml`로 코드를 정리합니다.
+- `node --test tests/*.test.mjs`로 폴더 트리와 후보 포맷 회귀 검사를 실행합니다. `node tests/ci.mjs`로 워크플로, 룰셋, 문서의 일치를 확인합니다.
+- `npm run format`과 `cargo fmt --manifest-path src-tauri/Cargo.toml`로 코드를 정리합니다. `npm run format:check`로 Prettier 위반을 확인합니다.
 
 [작업 지침](AGENTS.md) · [CI 및 릴리스](docs/ci-release.md) · [AI 개발 설정과 승인 방법](docs/ai-development.md)

@@ -35,7 +35,7 @@ GitHub의 기능 이름은 원어로 적어 한글 표현과 구분합니다.
 | `desktop` | Rust 테스트 및 macOS 앱 검사 | rustfmt, 비교 엔진 테스트, macOS에서 Tauri 기본 기능을 포함한 컴파일 검사 |
 
 - [main 룰셋](../.github/rulesets/main.json)은 PR과 최신 기준 브랜치 반영, 두 검사 통과를 요구합니다. 브랜치 삭제와 강제 푸시를 막으며 필수 승인 수는 0입니다.
-- [dev 룰셋](../.github/rulesets/dev.json)은 기본 브랜치의 삭제를 막고 PR, 최신 기준 반영 및 위 두 검사를 요구합니다. [AI 개발 정책](ai-development.md)도 같은 검사 이름을 사용합니다.
+- [dev 룰셋](../.github/rulesets/dev.json)은 기본 브랜치의 삭제와 강제 푸시를 막고 PR, 최신 기준 반영 및 위 두 검사를 요구합니다. [AI 개발 정책](ai-development.md)도 같은 검사 이름을 사용합니다.
 - `npm ci` 이후 `node tests/ci.mjs`로 워크플로, 문서, 룰셋의 검사 이름과 실행 조건을 확인합니다. macOS 검사는 Finder 드롭이나 WKWebView 실행을 검증하지 않습니다.
 
 ### GitHub 적용
