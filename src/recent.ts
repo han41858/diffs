@@ -2,8 +2,8 @@ import { native, type Source } from './files';
 
 export type FolderSettings = {
   mode: string;
-  include: string;
-  exclude: string;
+  include: string[];
+  exclude: string[];
   lastFile: string;
 };
 
@@ -14,12 +14,24 @@ export type RecentComparison = {
 
 export const defaultSettings: FolderSettings = {
   mode: 'all',
-  include: '',
-  exclude: '',
+  include: [],
+  exclude: [],
   lastFile: '',
 };
 
 export const recentKey = 'diffs.recent-comparisons';
+
+function isStoredPatterns(value: unknown): value is string | string[] {
+  return (
+    typeof value === 'string' ||
+    (Array.isArray(value) &&
+      value.every((pattern) => typeof pattern === 'string'))
+  );
+}
+
+function restorePatterns(value: string | string[]): string[] {
+  return typeof value === 'string' ? [value] : value;
+}
 
 export function loadRecent(): { items: RecentComparison[]; warning: string } {
   try {
@@ -38,14 +50,25 @@ export function loadRecent(): { items: RecentComparison[]; warning: string } {
               source.files === undefined,
           ) &&
           item.pair[0].folder === item.pair[1].folder &&
-          Object.keys(defaultSettings).every(
-            (key) => typeof item.settings?.[key] === 'string',
-          ),
+          typeof item.settings?.mode === 'string' &&
+          typeof item.settings.lastFile === 'string' &&
+          isStoredPatterns(item.settings.include) &&
+          isStoredPatterns(item.settings.exclude),
       )
     ) {
       throw new Error('Invalid recent comparisons');
     }
-    return { items, warning: '' };
+    return {
+      items: items.map(({ pair, settings }) => ({
+        pair,
+        settings: {
+          ...settings,
+          include: restorePatterns(settings.include),
+          exclude: restorePatterns(settings.exclude),
+        },
+      })),
+      warning: '',
+    };
   } catch {
     return {
       items: [],

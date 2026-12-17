@@ -144,7 +144,8 @@ button.zone-trigger {
   min-width: 0;
 }
 button,
-input {
+input,
+.glob-editor textarea {
   border: 1px solid var(--line);
   border-radius: 7px;
   color: inherit;
@@ -159,7 +160,8 @@ button {
   gap: 6px;
 }
 button:focus-visible,
-input:focus-visible {
+input:focus-visible,
+.glob-editor textarea:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: 2px;
 }
@@ -271,16 +273,14 @@ button.row:hover {
   flex-wrap: wrap;
 }
 .folder-filters {
+  position: relative;
   display: flex;
   min-width: 0;
   gap: 10px;
 }
-.folder-filters input,
+.glob-filter > button,
 .status-filter > button {
   height: 36px;
-}
-.folder-filters input {
-  min-width: 0;
 }
 .status-filter {
   position: relative;
@@ -291,7 +291,8 @@ button.row:hover {
   justify-content: space-between;
   white-space: nowrap;
 }
-.status-menu {
+.status-menu,
+.glob-editor {
   position: absolute;
   z-index: 2;
   top: calc(100% + 4px);
@@ -303,6 +304,18 @@ button.row:hover {
   border-radius: 7px;
   background: white;
   box-shadow: 0 4px 12px #1d294026;
+}
+.glob-editor {
+  gap: 6px;
+  padding: 8px;
+}
+.glob-editor small {
+  color: var(--muted);
+}
+.glob-editor textarea {
+  min-width: 0;
+  max-height: 40vh;
+  resize: vertical;
 }
 .status-menu button {
   justify-content: start;
