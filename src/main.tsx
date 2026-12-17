@@ -283,8 +283,12 @@ function App() {
           setHover(-1);
           return;
         }
-        const x = p.position.x / devicePixelRatio,
-          y = p.position.y / devicePixelRatio;
+        // Wry 0.58 reports AppKit points on macOS, but physical pixels on Windows.
+        const scale = navigator.platform.startsWith('Mac')
+          ? 1
+          : devicePixelRatio;
+        const x = p.position.x / scale;
+        const y = p.position.y / scale;
         const i = Array.from(document.querySelectorAll('.zone')).findIndex(
           (el) => {
             const r = el.getBoundingClientRect();
