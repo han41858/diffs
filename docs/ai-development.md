@@ -1,6 +1,6 @@
 # Diffs AI 자동 개발
 
-[운영 기준](https://github.com/han41858/ai-native/blob/547c8ee603024f972183b7f7cae008816f001bbf/docs/ai-automation.md)과 [엔진 도입 지침](https://github.com/han41858/ai-dev-workflows/blob/7636bccad6e5dd6768481540ec4150d2ec94562bae103f306852e652d52e431e/docs/adoption.md)을 바탕으로 [설정 v2](../.github/ai-development.json)를 사용합니다. 이번 갱신의 기준은 `dev` 커밋 `e1e82b478d9b4b2e28856caf7905ee563a6bba3f`입니다.
+[운영 기준](https://github.com/han41858/ai-native/blob/7454fd63cd61c21d9d601faa9b4a5ee218b44821/docs/ai-automation.md)과 [엔진 도입 지침](https://github.com/han41858/ai-dev-workflows/blob/7636bccad6e5dd6768481540ec4150d2ec94562bae103f306852e652d52e431e/docs/adoption.md)을 바탕으로 [설정 v2](../.github/ai-development.json)를 사용합니다. 이번 갱신의 기준은 `dev` 커밋 `619a7004b95764152b351097bc5933ad76d7a411`입니다.
 
 ## 실행 전 관리자 설정
 
@@ -21,17 +21,26 @@
 
 ## Issue 승인과 복구
 
-- [작성 기준](ai-automation-issues.md)에 맞게 완료 조건과 검증 방법을 적습니다. 첫 실험은 작은 Issue에 `ai:manual-merge`와 `preview`를 먼저 추가한 뒤 쓰기 권한자가 `ai:develop`을 붙입니다. Codex 개발·Claude 리뷰가 시작됩니다. `ai:develop:claude`만 승인하면 역할이 바뀌며 둘 다 있으면 Codex 개발이 우선합니다.
+- [작성 기준](ai-automation-issues.md)에 맞게 완료 조건과 검증 방법을 적습니다. 수동 머지를 요청한 경우에만 `ai:manual-merge`를 먼저 추가합니다. 쓰기 권한자가 `ai:develop`을 붙입니다. Codex 개발·Claude 리뷰가 시작됩니다. `ai:develop:claude`만 승인하면 역할이 바뀌며 둘 다 있으면 Codex 개발이 우선합니다.
 - **개발 라벨은 독립 리뷰와 CI 통과 후 dev 자동 머지와 Issue 종료까지 승인합니다.** 작업 브랜치는 `ai/issue-<번호>`입니다. `main` 승격과 배포는 별도 승인 대상입니다.
 - 기본값은 프리뷰 생략입니다. 앱 확인이 필요하면 개발 승인 전에 Issue에 `preview`(양쪽), `preview:windows`, `preview:macos` 중 하나를 붙입니다. 플랫폼을 지정하면 [프리뷰 요청 연결](../.github/workflows/preview-labels.yml)이 공통 보류 라벨 `preview`를 추가합니다. 이 라벨이 있는지 확인한 뒤 개발을 승인합니다. PR에만 요청하면 머지가 보류되지 않습니다.
 - [빌드 대상과 보관 정책](ci-release.md#deployment와-프리뷰)에 따라 최신 HEAD의 `diffs-desktop-preview`를 7일간 공개합니다. Windows에서는 `Diffs-win-x64.exe`를 실행합니다. 현재 Windows용 앱에서는 안전한 이미지 읽기를 지원하지 않습니다. Apple Silicon Mac에서는 내부 `Diffs-mac-arm64.zip`도 풀고 `Diffs.app`을 실행합니다. macOS 프리뷰는 번들 무결성 확인용 임시 서명을 사용합니다. Apple Developer ID 서명과 공증이 없어 Gatekeeper가 실행을 제한할 수 있습니다. 출처와 HEAD를 확인하고 합성 파일로 테스트합니다.
 - 확인한 뒤 쓰기 권한자가 Issue에서 `preview`를 제거합니다. HEAD나 산출물이 바뀌면 새 링크를 다시 확인합니다. `ai:manual-merge`는 독립적으로 유지되며 담당자가 직접 머지하거나 라벨을 제거해 자동 머지를 재개합니다.
 - 긴급 중단은 `ai:stop`입니다. 원인과 누적 사용량을 확인한 뒤 중단 라벨을 제거하고 수동 실행에서 `issue`와 `resume=true`를 지정합니다. 서명된 상태가 없으면 기존 작업과 중복 여부를 확인한 뒤 권한자가 개발 라벨을 다시 부여합니다.
-- `ai:sequential`은 상위에만 붙이고 직접 하위마다 개별 승인합니다. 상위는 전체 요구사항을 사람이 확인하고 닫습니다.
+- 하위 작업은 [실행 순서 판단](ai-automation-issues.md#하위-issue의-실행-순서-정하기)을 거쳐 각각 승인합니다. 병렬 또는 부분 의존 작업의 상위에는 `ai:sequential`을 붙이지 않습니다. 전체 순차 실행에만 상위에 이 라벨을 사용합니다. 상위는 통합 검증 후 사람이 닫습니다.
+- [AI 자동 개발](../.github/workflows/ai-development.yml)은 Issue별로 개발하고 완료 단계는 대상 브랜치별로 직렬화합니다. [후속 작업 대조](../.github/workflows/ai-reconcile.yml)는 선행 조건이 충족된 대기 작업을 재확인합니다. 대기 중인 Issue를 재개하려고 승인 라벨을 반복해서 붙이지 않습니다.
 
 ### 선행 작업 확인
 
-Issue 본문에 `선행 이슈: #12` 또는 `선행 PR: #4`를 한 줄에 하나씩 적습니다. 예시도 조건으로 읽으므로 실제 참조만 넣습니다. 같은 저장소의 참조만 사용하고 GitHub 차단 관계와 순차 하위 Issue 순서까지 모두 충족해야 합니다. 잘못된 형식이나 자기 참조, 확인할 수 없는 선행 작업은 개발을 막습니다.
+본문에 같은 저장소의 선행 작업을 한 줄에 하나씩 적습니다. 예시도 조건으로 읽으므로 실제 참조만 넣습니다. GitHub 차단 관계와 본문에서 인식한 조건, 순차 실행을 지정한 경우 하위 Issue 순서까지 모두 충족해야 합니다.
+
+| Issue 본문의 한 줄 | 엔진 동작 |
+| --- | --- |
+| `선행 이슈: #12` 또는 `선행 PR: #4` | 선행 작업으로 등록하고 완료 여부를 확인합니다. |
+| `- 선행 이슈: #12`, `## 선행 PR: #4`, `**선행 이슈: #12**` | 앞에 붙은 기호 때문에 해당 줄을 오류 없이 무시합니다. 이 줄만으로는 개발을 차단하지 않습니다. |
+| `선행 이슈: 12` | 선언으로 인식하지만 번호 형식이 잘못되어 개발을 차단합니다. |
+
+자기 참조나 완료 여부를 확인할 수 없는 선행 작업도 개발을 막습니다. 승인 전에 Issue 본문 원문과 GitHub 차단 관계를 대조해 빠진 조건이 없는지 확인합니다.
 
 - 직접 지정한 PR은 머지 커밋이 현재 `dev` 이력에 있어야 합니다. PR #1~#3처럼 이전 기준인 `main`에 머지한 PR도 같은 조건으로 확인합니다. 새 작업은 계속 `dev`만 대상으로 합니다.
 - 선행 Issue에 엔진 기록이 없거나 지원하는 구형 완료 기록만 있으면 GitHub의 완료 종료 상태와 종료에 연결된 PR의 머지 및 이력을 확인합니다. 단순 언급이나 중단된 Issue는 인정하지 않습니다. 서명 검증 실패를 우회하거나 기존 작업을 재개·머지하는 권한으로 사용하지 않습니다.
