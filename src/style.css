@@ -8,7 +8,6 @@
   --accent: var(--blue);
   --ink: var(--blue-ink);
   --wash: #edf4ff;
-  --edge: #98b9ff;
 }
 
 .zone:nth-child(2),
@@ -17,13 +16,13 @@
   --accent: var(--orange);
   --ink: var(--orange-ink);
   --wash: #fff3e6;
-  --edge: #f5b77c;
 }
 
 * {
   box-sizing: border-box;
 }
 body {
+  margin: 0;
   font:
     14px system-ui,
     sans-serif;
@@ -38,7 +37,6 @@ main,
 }
 header,
 .tools,
-.actions,
 button,
 small,
 .paths {
@@ -67,84 +65,90 @@ small {
 .spacer {
   flex: 1;
 }
-article {
-  width: min(900px, 94vw);
-  margin: auto;
-  text-align: center;
-  padding: 40px 0;
-}
-h1 {
-  font-size: 32px;
-  letter-spacing: -1.4px;
-  margin: 0;
-}
 p {
   color: var(--muted);
   text-align: center;
   overflow-wrap: anywhere;
 }
 .zones {
-  position: relative;
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 28px;
-  margin: 42px 0 28px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  flex: 1;
+  min-height: 14rem;
+  gap: 1px;
+  background: var(--line);
 }
 .zone {
-  background: white;
-  border: 1.5px dashed var(--edge);
-  border-radius: 17px;
-  padding: 66px 18px 48px;
-  position: relative;
+  display: grid;
   min-width: 0;
 }
-.zone label {
-  font-weight: 650;
+button.zone-trigger {
+  grid-area: 1 / 1;
+  flex-direction: column;
+  min-width: 0;
+  border: 0;
+  border-radius: 0;
+  padding: 12px;
+  color: var(--muted);
+  font-size: inherit;
 }
-.zone label,
-.clear {
-  position: absolute;
-  top: 18px;
-  left: 20px;
-  font-size: 13px;
+.zone-trigger:focus-visible {
+  outline-offset: -3px;
+}
+.zone.hover .zone-trigger {
+  background: var(--wash);
+}
+.zone.chosen .zone-trigger {
   color: var(--ink);
 }
-.clear {
-  left: auto;
-  right: 16px;
-  top: 10px;
-}
-.symbol,
-.swap {
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-}
-.symbol {
-  background: var(--wash);
-  color: var(--accent);
-  width: 72px;
-  height: 72px;
-  margin: 0 auto 20px;
-}
-.symbol svg {
-  width: 34px;
-  height: 34px;
-  stroke-width: 1.6;
-}
 .zone strong,
-.paths strong {
+.zone b,
+.paths strong,
+.recent li span {
   display: block;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .zone strong {
-  font-size: 17px;
+  font-weight: 500;
 }
-.actions {
+.zone-options {
+  grid-area: 1 / 1;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
   justify-content: center;
-  margin-top: 30px;
+  align-self: end;
+  justify-self: center;
+  gap: 5px;
+  padding: 8px;
+}
+.recent {
+  border-top: 1px solid var(--line);
+  background: white;
+}
+.recent summary {
+  padding: 12px 22px;
+  cursor: pointer;
+}
+.recent ul {
+  display: grid;
+  gap: 6px;
+  max-height: 28vh;
+  margin: 0;
+  padding: 0 22px 12px;
+  overflow: auto;
+}
+.recent li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+}
+.recent li button:first-child {
+  justify-content: start;
+  min-width: 0;
 }
 button,
 select,
@@ -171,35 +175,9 @@ input:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: 2px;
 }
-.zone button {
-  color: var(--ink);
-  border-color: var(--edge);
-}
-.zone.hover,
-.zone.chosen {
-  border-style: solid;
-}
-.zone.hover {
-  box-shadow: 0 0 0 4px var(--wash);
-}
-button:not(.row):hover,
-.zone.hover,
-.zone.chosen {
+button:not(.row, .zone-trigger):hover {
   border-color: var(--accent);
   background: var(--wash);
-}
-.actions svg {
-  width: 16px;
-  height: 16px;
-}
-.swap {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  width: 42px;
-  height: 42px;
-  box-shadow: 0 3px 8px #1d29401f;
 }
 [role='alert'] {
   color: #ad392a;
@@ -293,17 +271,6 @@ button.row:hover {
   box-shadow:
     inset 3px 0 var(--blue),
     inset -3px 0 var(--orange);
-}
-@media (max-width: 700px) {
-  .zones {
-    grid-template-columns: 1fr;
-  }
-  .tools {
-    flex-wrap: wrap;
-  }
-  .zone {
-    padding: 38px 10px 24px;
-  }
 }
 .tools {
   flex-wrap: wrap;

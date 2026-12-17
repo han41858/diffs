@@ -17,7 +17,6 @@ import {
   FolderOpen,
   ShieldCheck,
   ArrowLeft,
-  ArrowLeftRight,
   X,
 } from 'lucide-react';
 import match from 'picomatch';
@@ -34,6 +33,13 @@ import {
 import ImageView from './ImageView';
 import { imageType } from './image-format';
 import { buildTree, filterTree, visibleRows, type Entry } from './tree';
+import {
+  defaultSettings,
+  loadRecent,
+  recentKey,
+  remember,
+  type FolderSettings,
+} from './recent';
 import './style.css';
 const Text = lazy(() => import('./Text'));
 type Pair = [Source | null, Source | null];
@@ -64,10 +70,14 @@ function pad(n: number) {
 function Listing({
   rows,
   active,
+  settings,
+  configure,
   show,
 }: {
   rows: Row[];
   active: boolean;
+  settings: FolderSettings;
+  configure: (settings: FolderSettings) => void;
   show: (row: Row) => void;
 }) {
   const list = useRef<HTMLElement>(null);
@@ -84,10 +94,8 @@ function Listing({
     }
     show(row);
   }
-  const [mode, setMode] = useState('all');
-  const [include, setInclude] = useState('');
-  const [exclude, setExclude] = useState('');
-  const [selected, select] = useState('');
+  const { mode, include, exclude, lastFile } = settings;
+  const [selected, select] = useState(lastFile);
   const tree = useMemo(() => buildTree(rows), [rows]);
   const [open, setOpen] = useState(new Set<string>());
   const [collapsed, setCollapsed] = useState(new Set<string>());
@@ -142,7 +150,7 @@ function Listing({
         <select
           aria-label="상태"
           value={mode}
-          onChange={(e) => setMode(e.target.value)}
+          onChange={(e) => configure({ ...settings, mode: e.target.value })}
         >
           {Object.entries(modes).map(([id, label]) => (
             <option key={id} value={id}>
@@ -153,12 +161,12 @@ function Listing({
         <input
           placeholder="Include  **/*.ts"
           value={include}
-          onChange={(e) => setInclude(e.target.value)}
+          onChange={(e) => configure({ ...settings, include: e.target.value })}
         />
         <input
           placeholder="Exclude  **/dist/**"
           value={exclude}
-          onChange={(e) => setExclude(e.target.value)}
+          onChange={(e) => configure({ ...settings, exclude: e.target.value })}
         />
         <span className="spacer" />
         {folders.length > 0 && (
@@ -260,7 +268,15 @@ function Listing({
 }
 
 function App() {
-  const [pair, setPair] = useState<Pair>([null, null]);
+  const [{ pair, initialSettings }, setInput] = useState<{
+    pair: Pair;
+    initialSettings: FolderSettings;
+  }>({ pair: [null, null], initialSettings: defaultSettings });
+  const [settings, configure] = useState(defaultSettings);
+  const [picker, setPicker] = useState(-1);
+  const [initialRecent] = useState(loadRecent);
+  const [recent, setRecent] = useState(initialRecent.items);
+  const [recentWarning, setRecentWarning] = useState(initialRecent.warning);
   const [rows, setRows] = useState<Row[] | null>(null);
   const [text, setText] = useState<[string, string] | null>(null);
   const [image, setImage] = useState<Pair | null>(null);
@@ -272,9 +288,28 @@ function App() {
   const generation = useRef(0);
   const home = !rows && !detail;
   function setSide(i: number, s: Source | null) {
+    setPicker(-1);
     fail('');
-    setPair((old) => (i === 0 ? [s, old[1]] : [old[0], s]));
+    setInput(({ pair: old }) => ({
+      pair: i === 0 ? [s, old[1]] : [old[0], s],
+      initialSettings: defaultSettings,
+    }));
   }
+  useEffect(() => {
+    if (!native || recent === initialRecent.items) return;
+    try {
+      localStorage.setItem(recentKey, JSON.stringify(recent));
+      setRecentWarning('');
+    } catch {
+      setRecentWarning('최근 비교 기록을 저장할 수 없습니다.');
+    }
+  }, [initialRecent, recent]);
+  useEffect(() => {
+    const [a, b] = pair;
+    if (rows && a && b) {
+      setRecent((items) => remember(items, { pair: [a, b], settings }));
+    }
+  }, [pair, rows, settings]);
   useEffect(() => {
     if (!native || !home) return;
     const listen = getCurrentWebview().onDragDropEvent(
@@ -323,6 +358,13 @@ function App() {
         if (id === generation.current) {
           setKey(path);
           setText(values);
+          if (path) {
+            configure((old) => ({ ...old, lastFile: path }));
+          } else {
+            setRecent((items) =>
+              remember(items, { pair: [a, b], settings: defaultSettings }),
+            );
+          }
         }
       }
     } catch (e) {
@@ -358,8 +400,9 @@ function App() {
         );
       }
     }
+    configure(initialSettings);
     void run(a, b);
-  }, [pair]);
+  }, [pair, initialSettings]);
   function back() {
     generation.current++;
     setBusy(false);
@@ -369,10 +412,17 @@ function App() {
     setKey('');
     if (!detail || !rows) {
       setRows(null);
-      setPair([null, null]);
+      setInput({ pair: [null, null], initialSettings: defaultSettings });
+      setPicker(-1);
       setHover(-1);
     }
   }
+  const feedback = (
+    <>
+      {busy && <p role="status">비교 중…</p>}
+      {error && <p role="alert">{error}</p>}
+    </>
+  );
   return (
     <main>
       <header>
@@ -391,83 +441,150 @@ function App() {
         )}
       </header>
       {home ? (
-        <article>
-          <h1>무엇을 비교할까요?</h1>
-          <p>두 파일이나 두 폴더를 선택하면 바로 비교합니다.</p>
+        <>
           <div className="zones">
-            {pair.map((s, i) => (
-              <section
-                className={
-                  'zone ' + (hover === i ? 'hover ' : '') + (s ? 'chosen' : '')
-                }
-                key={i}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setHover(i);
-                }}
-                onDragLeave={() => setHover(-1)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setHover(-1);
-                  if (native) return;
-                  if (e.dataTransfer.items[0]?.webkitGetAsEntry()?.isDirectory)
-                    return fail('브라우저에서는 폴더 버튼으로 선택하세요.');
-                  try {
-                    setSide(
-                      i,
-                      fromFiles(Array.from(e.dataTransfer.files), false),
-                    );
-                  } catch (err) {
-                    fail(String(err));
+            {pair.map((s, i) => {
+              const side = i ? '오른쪽' : '왼쪽';
+              const name = native ? s?.path.split(/[/\\]/).pop() : s?.path;
+              return (
+                <section
+                  className={
+                    'zone ' +
+                    (hover === i ? 'hover ' : '') +
+                    (s ? 'chosen' : '')
                   }
-                }}
-              >
-                <label>{i ? '오른쪽' : '왼쪽'}</label>
-                {s && (
+                  key={i}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape' && picker === i) {
+                      setPicker(-1);
+                      e.currentTarget.querySelector('button')?.focus();
+                    }
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    if (!native) setHover(i);
+                  }}
+                  onDragLeave={(e) => {
+                    if (!native && !e.currentTarget.contains(e.relatedTarget)) {
+                      setHover((current) => (current === i ? -1 : current));
+                    }
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (native) return;
+                    setHover(-1);
+                    if (
+                      e.dataTransfer.items[0]?.webkitGetAsEntry()?.isDirectory
+                    )
+                      return fail('브라우저에서는 폴더 버튼으로 선택하세요.');
+                    try {
+                      setSide(
+                        i,
+                        fromFiles(Array.from(e.dataTransfer.files), false),
+                      );
+                    } catch (err) {
+                      fail(String(err));
+                    }
+                  }}
+                >
                   <button
-                    className="clear"
-                    aria-label="선택 해제"
-                    onClick={() => setSide(i, null)}
+                    className="zone-trigger"
+                    aria-label={
+                      s
+                        ? `${side} 비교 항목 교체: ${s.path}`
+                        : `${side} 비교 항목 선택`
+                    }
+                    aria-expanded={picker === i}
+                    onClick={() => setPicker(picker === i ? -1 : i)}
                   >
-                    <X size={15} />
+                    {s ? (
+                      <>
+                        {name && name !== s.path && <b>{name}</b>}
+                        <strong title={s.path}>{s.path}</strong>
+                      </>
+                    ) : (
+                      <span>파일 또는 폴더를 끌어놓거나 클릭하세요</span>
+                    )}
                   </button>
-                )}
-                <div className="symbol">
-                  {s && !s.folder ? <FileText /> : <FolderOpen />}
-                </div>
-                <strong title={s?.path}>
-                  {s?.path ||
-                    (native
-                      ? '파일 또는 폴더를 놓으세요'
-                      : '파일을 여기에 놓으세요')}
-                </strong>
-                <div className="actions">
-                  {[false, true].map((folder) => (
-                    <button
-                      key={String(folder)}
-                      onClick={() =>
-                        pick(folder, (v) => setSide(i, v)).catch((e) =>
-                          fail(String(e)),
-                        )
-                      }
-                    >
-                      {folder ? <Folder /> : <FileText />}
-                      {folder ? '폴더' : '파일'} {s ? '교체' : '선택'}
-                    </button>
-                  ))}
-                </div>
-              </section>
-            ))}
-            <button
-              className="swap"
-              aria-label="좌우 바꾸기"
-              onClick={() => setPair([pair[1], pair[0]])}
-            >
-              <ArrowLeftRight size={17} />
-            </button>
+                  {picker === i && (
+                    <div className="zone-options">
+                      {[false, true].map((folder) => (
+                        <button
+                          key={String(folder)}
+                          onClick={(e) => {
+                            e.currentTarget
+                              .closest('.zone')
+                              ?.querySelector('button')
+                              ?.focus();
+                            setPicker(-1);
+                            pick(folder, (v) => setSide(i, v)).catch((err) =>
+                              fail(String(err)),
+                            );
+                          }}
+                        >
+                          {folder ? '폴더' : '파일'} {s ? '교체' : '선택'}
+                        </button>
+                      ))}
+                      {s && (
+                        <button
+                          aria-label="선택 해제"
+                          onClick={(e) => {
+                            e.currentTarget
+                              .closest('.zone')
+                              ?.querySelector('button')
+                              ?.focus();
+                            setSide(i, null);
+                          }}
+                        >
+                          <X size={15} />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </section>
+              );
+            })}
           </div>
-          <p>텍스트는 UTF-8 형식으로 파일당 5 MiB까지 열 수 있습니다.</p>
-        </article>
+          {feedback}
+          <details className="recent">
+            <summary>최근 비교</summary>
+            {recentWarning && <p role="alert">{recentWarning}</p>}
+            {recent.length ? (
+              <ul>
+                {recent.map((entry, i) => {
+                  const [a, b] = entry.pair;
+                  const label = `${a.folder ? '폴더' : '텍스트'}: ${a.path} ↔ ${b.path}`;
+                  return (
+                    <li key={i}>
+                      <button
+                        title={label}
+                        onClick={() => {
+                          setPicker(-1);
+                          setInput({
+                            pair: [...entry.pair],
+                            initialSettings: entry.settings,
+                          });
+                        }}
+                      >
+                        <span>{label}</span>
+                      </button>
+                      <button
+                        aria-label="최근 비교 제거"
+                        onClick={() =>
+                          setRecent((items) => items.filter((v) => v !== entry))
+                        }
+                      >
+                        <X size={15} />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p>최근 비교가 없습니다.</p>
+            )}
+          </details>
+        </>
       ) : (
         <div className="paths">
           {pair.map((s, i) => (
@@ -478,13 +595,14 @@ function App() {
           ))}
         </div>
       )}
-      {busy && <p role="status">비교 중…</p>}
-      {error && <p role="alert">{error}</p>}
+      {!home && feedback}
       {rows && (
         <div className="folder" hidden={detail}>
           <Listing
             rows={rows}
             active={!detail}
+            settings={settings}
+            configure={configure}
             show={(r) => {
               if (r.error) return fail(r.error);
               if (imageType(r.path) && (r.left || r.right)) {
@@ -492,6 +610,7 @@ function App() {
                 setBusy(false);
                 fail('');
                 setKey(r.path);
+                configure((old) => ({ ...old, lastFile: r.path }));
                 setImage([r.left ? pair[0] : null, r.right ? pair[1] : null]);
                 return;
               }
