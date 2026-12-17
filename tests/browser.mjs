@@ -379,9 +379,10 @@ try {
       { name, bytes: [...(await readFile(join(dir, path)))] },
     );
     try {
-      await page.locator('.zone').nth(index).dispatchEvent('drop', {
-        dataTransfer,
-      });
+      await page
+        .locator('.zone')
+        .nth(index)
+        .dispatchEvent('drop', { dataTransfer });
     } finally {
       await dataTransfer.dispose();
     }
@@ -416,7 +417,10 @@ try {
 
   await choose(0, 'a/config.ts', false);
   await drop(1, 'other.WeBp', 'b/images/pair.WeBp');
-  await page.getByRole('alert').filter({ hasText: '이미지와 텍스트' }).waitFor();
+  await page
+    .getByRole('alert')
+    .filter({ hasText: '이미지와 텍스트' })
+    .waitFor();
   assert.equal(await preview.count(), 0);
   await choose(0, 'b/images/photo.JpEg', false);
   await preview.locator('input:enabled').waitFor();
