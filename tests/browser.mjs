@@ -32,18 +32,23 @@ try {
   }
   await mkdir(join(dir, 'a', 'only'));
   await writeFile(join(dir, 'a', 'only', 'extra.txt'), 'only');
-  async function image(type, width, height) {
+  async function image(type, width, height, pixel) {
     const url = await page.evaluate(
-      ({ type, width, height }) => {
+      ({ type, width, height, pixel }) => {
         const canvas = document.createElement('canvas');
         canvas.width = width;
         canvas.height = height;
         const context = canvas.getContext('2d');
         context.fillStyle = '#3f7dff';
         context.fillRect(0, 0, width, height);
+        if (pixel) {
+          const { x, y, rgba } = pixel;
+          const sample = new ImageData(new Uint8ClampedArray(rgba), 1, 1);
+          context.putImageData(sample, x, y);
+        }
         return canvas.toDataURL(type);
       },
-      { type, width, height },
+      { type, width, height, pixel },
     );
     assert.ok(url.startsWith(`data:${type};base64,`));
     return Buffer.from(url.split(',')[1], 'base64');
@@ -65,6 +70,28 @@ try {
     join(dir, 'b/images/pair.WeBp'),
     await image('image/webp', 3, 2),
   );
+  const wide = await image('image/png', 960, 240);
+  const x = 701;
+  const y = 103;
+  const clear = { x: 7, y: 9, rgba: [0, 0, 0, 0] };
+  const alphaBase = await image('image/png', 960, 240, clear);
+  for (const [name, a, b] of [
+    ['same.png', alphaBase, alphaBase],
+    [
+      'pixel.png',
+      wide,
+      await image('image/png', 960, 240, { x, y, rgba: [255, 0, 0, 255] }),
+    ],
+    [
+      'alpha.png',
+      alphaBase,
+      await image('image/png', 960, 240, { ...clear, rgba: [63, 125, 255, 128] }),
+    ],
+    ['size.png', wide, await image('image/png', 480, 360)],
+  ]) {
+    await writeFile(join(dir, 'a/images', name), a);
+    await writeFile(join(dir, 'b/images', name), b);
+  }
   await writeFile(join(dir, 'a/images/broken.png'), png.subarray(0, 33));
   const huge = Buffer.from(png);
   huge.writeUInt32BE(8193, 16);
@@ -188,10 +215,100 @@ try {
     [true, true],
   );
 
+  const highlight = preview.getByRole('checkbox', { name: '픽셀 차이 강조' });
+  const overlays = preview.locator('.image-mask, .image-extra');
+  async function openPair(name) {
+    await fileRow(name).dblclick();
+    await preview.locator('input:enabled').waitFor();
+    assert.equal(await highlight.isChecked(), true);
+  }
+
+  await page.locator('select').selectOption('all');
+  await openPair('same.png');
+  assert.equal(await overlays.count(), 0);
+  await folderBack.click();
+
+  async function assertPixel(side, x, y) {
+    const mask = side.locator('.image-mask');
+    assert.equal(await mask.count(), 1);
+    assert.deepEqual(
+      await mask.evaluate(
+        async (img, { x, y }) => {
+          await img.decode();
+          const canvas = document.createElement('canvas');
+          canvas.width = img.naturalWidth;
+          canvas.height = img.naturalHeight;
+          const context = canvas.getContext('2d');
+          context.drawImage(img, 0, 0);
+          const { data } = context.getImageData(
+            0,
+            0,
+            canvas.width,
+            canvas.height,
+          );
+          let count = 0;
+          for (let i = 3; i < data.length; i += 4) {
+            if (data[i]) count++;
+          }
+          const offset = (y * canvas.width + x) * 4;
+          return {
+            width: canvas.width,
+            height: canvas.height,
+            rgba: Array.from(data.slice(offset, offset + 4)),
+            count,
+          };
+        },
+        { x, y },
+      ),
+      { width: 960, height: 240, rgba: [255, 0, 255, 102], count: 1 },
+    );
+  }
+  await openPair('pixel.png');
+  assert.ok((await leftImage.boundingBox()).width < 960);
+  await assertPixel(left, x, y);
+  await assertPixel(right, x, y);
+  await highlight.uncheck();
+  assert.equal(await overlays.count(), 0);
+  assert.equal(await leftImage.isVisible(), true);
+  assert.equal(await rightImage.isVisible(), true);
+  await highlight.check();
+  await assertPixel(left, x, y);
+  await assertPixel(right, x, y);
+  await folderBack.click();
+
+  await openPair('alpha.png');
+  await assertPixel(left, clear.x, clear.y);
+  await assertPixel(right, clear.x, clear.y);
+  await folderBack.click();
+
+  await openPair('size.png');
+  assert.equal(await preview.locator('.image-mask').count(), 0);
+  const a = await leftImage.boundingBox();
+  const b = await rightImage.boundingBox();
+  const aExtra = await left.locator('.image-extra').boundingBox();
+  const bExtra = await right.locator('.image-extra').boundingBox();
+  const near = (actual, expected) =>
+    assert.ok(Math.abs(actual - expected) < 0.05, `${actual} ≈ ${expected}`);
+  near(a.y, b.y);
+  near(a.width, 2 * b.width);
+  near(b.height, 1.5 * a.height);
+  near(a.width / 4, a.height);
+  near(aExtra.x, a.x + b.width);
+  near(aExtra.y, a.y);
+  near(aExtra.width, b.width);
+  near(aExtra.height, a.height);
+  near(bExtra.x, b.x);
+  near(bExtra.y, b.y + a.height);
+  near(bExtra.width, b.width);
+  near(bExtra.height, b.height - a.height);
+  await folderBack.click();
+
   await fileRow('left/shared.PNG').dblclick();
   await left.getByText('원본: 2 × 3 px', { exact: true }).waitFor();
   await right.getByText('파일 없음', { exact: true }).waitFor();
   assert.equal(await right.getByRole('img').count(), 0);
+  assert.equal(await highlight.count(), 0);
+  assert.equal(await overlays.count(), 0);
   await folderBack.click();
   await fileRow('right/shared.PNG').press('Enter');
   await right.getByText('원본: 2 × 3 px', { exact: true }).waitFor();
