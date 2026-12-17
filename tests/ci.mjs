@@ -57,7 +57,7 @@ const policy = JSON.parse(read('.github/ai-development.json'));
 assert.equal(policy.repository, 'han41858/diffs');
 assert.equal(policy.base, 'dev');
 assert.equal(policy.ci.workflow, 'ci.yml');
-assert.deepEqual(policy.preview, { artifact: 'diffs-web-preview' });
+assert.deepEqual(policy.preview, { artifact: 'diffs-macos-preview' });
 assert.deepEqual(policy.dependencies, {
   body: true,
   githubCompletion: true,
@@ -120,27 +120,39 @@ for (const [step, command] of [
 assert.equal(prettier.id, 'prettier');
 assert.equal(diagnosis.if, "failure() && steps.prettier.outcome == 'failure'");
 assert.match(diagnosis.run, /npm run format\s+git diff/);
-const upload = steps.find((step) =>
+const desktop = workflow.jobs.desktop;
+assert.equal(desktop['runs-on'], 'macos-15');
+assert.ok(
+  !steps.some((step) => step.uses?.startsWith('actions/upload-artifact@')),
+);
+const upload = desktop.steps.find((step) =>
   step.uses?.startsWith('actions/upload-artifact@'),
 );
 assert.equal(upload.with.name, policy.preview.artifact);
-const checkout = steps.find(
+const checkout = desktop.steps.find(
   (step) => step.with?.ref === '${{ github.event.pull_request.head.sha }}',
 );
 assert.equal(checkout.with['persist-credentials'], false);
-assert.equal(upload.with.path, checkout.with.path + '/dist/');
+assert.equal(upload.with.path, checkout.with.path + '/Diffs-macOS-arm64.zip');
 assert.equal(upload.if, checkout.if);
 assert.equal(upload.with['retention-days'], 7);
-const build = steps.find(
+const build = desktop.steps.find(
   (step) => step['working-directory'] === checkout.with.path,
 );
 assert.equal(build.if, checkout.if);
+assert.match(build.run, /tauri -- build --ci --bundles app/);
+assert.match(build.run, /ditto -c -k --keepParent/);
+assert.match(build.run, /ditto -x -k/);
+assert.ok(desktop.steps.indexOf(build) < desktop.steps.indexOf(upload));
+assert.equal(upload.with['if-no-files-found'], 'error');
+assert.ok(docs.includes(policy.preview.artifact));
+assert.ok(docs.includes('Diffs.app'));
 assert.equal(
   upload.if,
   [
     "github.event_name == 'pull_request'",
     'github.event.pull_request.head.repo.full_name == github.repository',
-    "startsWith(github.head_ref, 'ai/issue-')",
+    "(startsWith(github.head_ref, 'ai/issue-') || startsWith(github.head_ref, 'preview/'))",
   ].join(' && '),
 );
 
