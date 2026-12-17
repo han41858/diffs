@@ -1,3 +1,4 @@
+import { testNativeDrops } from './native-drop.mjs';
 import { chromium } from 'playwright-core';
 import { mkdtemp, writeFile, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -9,6 +10,7 @@ const browser = await chromium.launch({
 });
 const dir = await mkdtemp(join(tmpdir(), 'diffs-'));
 try {
+  await testNativeDrops(browser);
   const page = await browser.newPage();
   page.setDefaultTimeout(12000);
   const errors = [];
