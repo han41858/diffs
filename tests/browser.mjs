@@ -85,6 +85,144 @@ async function testUnreadableRecent(browser) {
   }
 }
 
+async function testNativeDropPairs(browser, images) {
+  const page = await browser.newPage({ deviceScaleFactor: 2 });
+  try {
+    page.setDefaultTimeout(12000);
+    await page.addInitScript((images) => {
+      const callbacks = new Map();
+      const listeners = new Map();
+      let nextId = 0;
+      Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
+      window.isTauri = true;
+      window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+      window.__TAURI_INTERNALS__ = {
+        metadata: {
+          currentWindow: { label: 'main' },
+          currentWebview: { label: 'main' },
+        },
+        transformCallback(callback) {
+          const id = ++nextId;
+          callbacks.set(id, callback);
+          return id;
+        },
+        unregisterCallback(id) {
+          callbacks.delete(id);
+        },
+        async invoke(command, args) {
+          switch (command) {
+            case 'plugin:event|listen':
+              listeners.set(args.event, args.handler);
+              return args.handler;
+            case 'plugin:event|unlisten':
+              if (listeners.get(args.event) === args.eventId) {
+                listeners.delete(args.event);
+              }
+              return;
+            case 'plugin:dialog|open':
+              return '/sample/kept-folder';
+            case 'directory':
+              if (args.path === '/sample/missing.txt') {
+                throw Error('경로를 확인할 수 없습니다.');
+              }
+              return args.path.endsWith('-folder');
+            case 'compare':
+              return [];
+            case 'read_text':
+              return args.path;
+            case 'read_image_file':
+              return Uint8Array.from(images[args.path]).buffer;
+            default:
+              throw Error(`예상하지 않은 Tauri 명령: ${command}`);
+          }
+        },
+      };
+      window.hasNativeDropListener = () => listeners.has('tauri://drag-leave');
+      window.emitNativeDrop = (index, paths) => {
+        const event = 'tauri://drag-drop';
+        const id = listeners.get(event);
+        const rect = document
+          .querySelectorAll('.zone')
+          [index].getBoundingClientRect();
+        callbacks.get(id)({
+          event,
+          id,
+          payload: {
+            paths,
+            position: { x: rect.right - 8, y: rect.top + 8 },
+          },
+        });
+      };
+    }, images);
+    await page.goto(url);
+    const zones = page.locator('.zone');
+    const back = page.getByRole('button', { name: '뒤로 가기', exact: true });
+    const folders = ['/sample/z-folder', '/sample/a-folder'];
+    const texts = ['/sample/z.txt', '/sample/a.txt'];
+    const pictures = ['/sample/z.png', '/sample/a.png'];
+    const paths = page.locator('.paths strong');
+    const preview = page.getByRole('region', { name: '이미지 비교' });
+    async function drop(index, paths) {
+      await zones.nth(index).waitFor();
+      await page.waitForFunction(() => window.hasNativeDropListener());
+      await page.evaluate(
+        ({ index, paths }) => window.emitNativeDrop(index, paths),
+        { index, paths },
+      );
+    }
+
+    for (const index of [0, 1]) {
+      await drop(index, folders);
+      await page.locator('.folder .list').waitFor();
+      assert.deepEqual(await paths.allTextContents(), folders);
+      await back.click();
+
+      await drop(index, texts);
+      await page.getByText('Text Compare', { exact: true }).waitFor();
+      assert.deepEqual(await paths.allTextContents(), texts);
+      await back.click();
+
+      await drop(index, pictures);
+      await preview.locator('input:enabled').waitFor();
+      assert.deepEqual(await paths.allTextContents(), pictures);
+      assert.deepEqual(
+        await preview
+          .locator('img')
+          .evaluateAll((imgs) => imgs.map((img) => img.alt)),
+        pictures,
+      );
+      assert.equal(await preview.getByRole('checkbox').isChecked(), true);
+      assert.equal(await preview.locator('.image-mask').count(), 2);
+      await back.click();
+    }
+
+    await zones
+      .nth(0)
+      .getByRole('button', { name: '왼쪽 비교 항목 선택' })
+      .click();
+    await page.getByRole('button', { name: '폴더 선택', exact: true }).click();
+    await drop(1, ['/sample/kept.txt']);
+    const alert = page.getByRole('alert');
+    await alert.filter({ hasText: '폴더와 파일' }).waitFor();
+    for (const [index, paths, reason] of [
+      [0, [folders[0], texts[0]], '폴더와 파일'],
+      [1, [pictures[0], texts[0]], '이미지와 텍스트'],
+      [0, [...texts, '/sample/third.txt'], '최대 두 항목'],
+      [1, [texts[0], '/sample/missing.txt'], '경로를 확인할 수 없습니다'],
+    ]) {
+      await drop(index, paths);
+      await alert.filter({ hasText: reason }).waitFor();
+      assert.deepEqual(await zones.locator('strong').allTextContents(), [
+        '/sample/kept-folder',
+        '/sample/kept.txt',
+      ]);
+    }
+    console.log('Synthetic Tauri drop pair test passed');
+  } finally {
+    await page.close();
+  }
+}
+
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
 });
@@ -563,15 +701,20 @@ try {
   await recent.getByText('최근 비교가 없습니다.').waitFor();
   await summary.click();
 
-  async function drop(index, name, path) {
-    const dataTransfer = await page.evaluateHandle(
-      ({ name, bytes }) => {
-        const data = new DataTransfer();
-        data.items.add(new File([new Uint8Array(bytes)], name));
-        return data;
-      },
-      { name, bytes: [...(await readFile(join(dir, path)))] },
+  async function drop(index, name, path, ...additional) {
+    const files = await Promise.all(
+      [[name, path], ...additional].map(async ([name, path]) => ({
+        name,
+        bytes: [...(await readFile(join(dir, path)))],
+      })),
     );
+    const dataTransfer = await page.evaluateHandle((files) => {
+      const data = new DataTransfer();
+      for (const { name, bytes } of files) {
+        data.items.add(new File([new Uint8Array(bytes)], name));
+      }
+      return data;
+    }, files);
     try {
       async function dispatch(type) {
         await zone(index).evaluate(
@@ -668,8 +811,70 @@ try {
     .click();
   await page.getByText('1 / 2', { exact: true }).waitFor();
   await returnHome(true);
+  await page.setViewportSize(wideViewport);
+  for (const index of [0, 1]) {
+    await drop(index, 'z-config.ts', 'a/config.ts', [
+      'a-config.ts',
+      'b/config.ts',
+    ]);
+    await page.getByText('1 / 2', { exact: true }).waitFor();
+    assert.deepEqual(await page.locator('.paths strong').allTextContents(), [
+      'z-config.ts',
+      'a-config.ts',
+    ]);
+    await returnHome();
+
+    await drop(index, 'z.png', 'a/images/pixel.png', [
+      'a.png',
+      'b/images/pixel.png',
+    ]);
+    await left.getByRole('img', { name: 'z.png', exact: true }).waitFor();
+    await right.getByRole('img', { name: 'a.png', exact: true }).waitFor();
+    await preview.locator('input:enabled').waitFor();
+    assert.equal(await highlight.isChecked(), true);
+    await assertPixel(left, x, y);
+    await assertPixel(right, x, y);
+    await returnHome();
+  }
+  await page.setViewportSize(originalViewport);
+
+  await choose(0, 'a');
+  await drop(1, 'kept.ts', 'b/config.ts');
+  await page.getByRole('alert').filter({ hasText: '폴더와 파일' }).waitFor();
+  await drop(1, 'z.png', 'a/images/pixel.png', ['a.ts', 'b/config.ts']);
+  await page
+    .getByRole('alert')
+    .filter({ hasText: '이미지와 텍스트' })
+    .waitFor();
+  assert.deepEqual(await page.locator('.zone strong').allTextContents(), [
+    'a',
+    'kept.ts',
+  ]);
+  await drop(
+    0,
+    'z.ts',
+    'a/config.ts',
+    ['a.ts', 'b/config.ts'],
+    ['third.ts', 'b/config.ts'],
+  );
+  await page.getByRole('alert').filter({ hasText: '최대 두 항목' }).waitFor();
+  assert.deepEqual(await page.locator('.zone strong').allTextContents(), [
+    'a',
+    'kept.ts',
+  ]);
+
   assert.deepEqual(errors, []);
   console.log('Folder, text, and image comparison smoke test passed');
+  await testNativeDropPairs(browser, {
+    '/sample/z.png': [...png],
+    '/sample/a.png': [
+      ...(await image('image/png', 2, 3, {
+        x: 0,
+        y: 0,
+        rgba: [255, 0, 0, 255],
+      })),
+    ],
+  });
 } finally {
   await browser.close();
   await rm(dir, { recursive: true, force: true });

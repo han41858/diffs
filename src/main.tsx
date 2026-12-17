@@ -43,6 +43,21 @@ import {
 import './style.css';
 const Text = lazy(() => import('./Text'));
 type Pair = [Source | null, Source | null];
+
+function pairError(a: Source, b: Source) {
+  if (a.folder !== b.folder) {
+    return '폴더와 파일은 함께 비교할 수 없습니다. 파일끼리 또는 폴더끼리 선택하세요.';
+  }
+  if (!a.folder && Boolean(imageType(a.path)) !== Boolean(imageType(b.path))) {
+    return '이미지와 텍스트는 함께 비교할 수 없습니다. PNG, JPEG, WebP 정지 이미지 두 개 또는 텍스트 두 개를 선택하세요.';
+  }
+  return '';
+}
+
+function checkDropLimit(count: number) {
+  if (count > 2) throw Error('한 번에 최대 두 항목만 놓을 수 있습니다.');
+}
+
 const modes = {
   all: '◫  전체',
   diff: '±  차이만',
@@ -310,14 +325,25 @@ function App() {
   const [hover, setHover] = useState(-1);
   const generation = useRef(0);
   const home = !rows && !detail;
-  function setSide(i: number, s: Source | null) {
+  const setSide = useCallback((i: number, s: Source | null) => {
     setPicker(-1);
     fail('');
     setInput(({ pair: old }) => ({
       pair: i === 0 ? [s, old[1]] : [old[0], s],
       initialSettings: defaultSettings,
     }));
-  }
+  }, []);
+  const applyDrop = useCallback(
+    (i: number, [first, second]: Source[]) => {
+      if (!first) throw Error('놓은 항목을 확인할 수 없습니다.');
+      if (!second) return setSide(i, first);
+      const error = pairError(first, second);
+      if (error) throw Error(error);
+      setPicker(-1);
+      setInput({ pair: [first, second], initialSettings: defaultSettings });
+    },
+    [setSide],
+  );
   useEffect(() => {
     if (!native || initialRecent.warning || recent === initialRecent.items)
       return;
@@ -336,6 +362,8 @@ function App() {
   }, [pair, rows, settings]);
   useEffect(() => {
     if (!native || !home) return;
+    let active = true;
+    let dropRevision = 0;
     const listen = getCurrentWebview().onDragDropEvent(
       async ({ payload: p }) => {
         if (p.type === 'leave') {
@@ -356,19 +384,22 @@ function App() {
         );
         setHover(p.type === 'drop' ? -1 : i);
         if (p.type === 'drop' && i >= 0) {
-          if (p.paths.length !== 1) return fail('한 번에 하나만 놓으세요.');
+          const revision = ++dropRevision;
           try {
-            setSide(i, await fromPath(p.paths[0]));
+            checkDropLimit(p.paths.length);
+            const sources = await Promise.all(p.paths.map(fromPath));
+            if (active && revision === dropRevision) applyDrop(i, sources);
           } catch (e) {
-            fail(String(e));
+            if (active && revision === dropRevision) fail(String(e));
           }
         }
       },
     );
     return () => {
+      active = false;
       listen.then((stop) => stop());
     };
-  }, [home]);
+  }, [applyDrop, home]);
   async function run(a: Source, b: Source, path = '') {
     const id = ++generation.current;
     setBusy(true);
@@ -407,22 +438,11 @@ function App() {
     fail('');
     const [a, b] = pair;
     if (!a || !b) return;
-    if (a.folder !== b.folder)
-      return fail(
-        '파일끼리 또는 폴더끼리 비교할 수 있습니다. 한쪽을 교체하세요.',
-      );
-    if (!a.folder) {
-      const leftType = imageType(a.path);
-      const rightType = imageType(b.path);
-      if (leftType && rightType) {
-        setImage([a, b]);
-        return;
-      }
-      if (leftType || rightType) {
-        return fail(
-          '이미지와 텍스트는 함께 비교할 수 없습니다. PNG, JPEG, WebP 정지 이미지 두 개 또는 텍스트 두 개를 선택하세요.',
-        );
-      }
+    const error = pairError(a, b);
+    if (error) return fail(error);
+    if (!a.folder && imageType(a.path)) {
+      setImage([a, b]);
+      return;
     }
     configure(initialSettings);
     void run(a, b);
@@ -526,14 +546,22 @@ function App() {
                     e.preventDefault();
                     if (native) return;
                     setHover(-1);
-                    if (
-                      e.dataTransfer.items[0]?.webkitGetAsEntry()?.isDirectory
-                    )
-                      return fail('브라우저에서는 폴더 버튼으로 선택하세요.');
                     try {
-                      setSide(
+                      const files = Array.from(e.dataTransfer.files);
+                      const items = Array.from(e.dataTransfer.items).filter(
+                        (item) => item.kind === 'file',
+                      );
+                      checkDropLimit(Math.max(files.length, items.length));
+                      if (
+                        items.some(
+                          (item) => item.webkitGetAsEntry?.()?.isDirectory,
+                        )
+                      ) {
+                        throw Error('브라우저에서는 폴더 버튼으로 선택하세요.');
+                      }
+                      applyDrop(
                         i,
-                        fromFiles(Array.from(e.dataTransfer.files), false),
+                        files.map((file) => fromFiles([file], false)),
                       );
                     } catch (err) {
                       fail(String(err));
