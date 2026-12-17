@@ -258,7 +258,29 @@ for (const file of [
     if (id === 'reconcile') {
       assert.deepEqual(caller.on.schedule, [{ cron: '17,47 * * * *' }]);
       assert.ok('workflow_dispatch' in caller.on);
-      assert.equal(job.permissions.actions, 'write');
+      assert.ok(workflow.name && docs.includes('`' + workflow.name + '`'));
+      assert.deepEqual(caller.on.workflow_run, {
+        workflows: [workflow.name],
+        types: ['completed'],
+      });
+      // This privileged job may only use the event as a wake-up signal.
+      assert.equal(
+        job.if.replace(/\s+/g, ' ').trim(),
+        "github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && " +
+          "(github.event_name != 'workflow_run' || " +
+          "(github.event.workflow_run.event == 'pull_request' && " +
+          'github.event.workflow_run.head_repository.full_name == github.repository && ' +
+          "startsWith(github.event.workflow_run.head_branch, 'ai/issue-')))",
+      );
+      assert.deepEqual(caller.permissions, {});
+      assert.deepEqual(job.permissions, {
+        actions: 'write',
+        issues: 'write',
+        'pull-requests': 'read',
+        contents: 'read',
+      });
+      assert.deepEqual(job.steps, [action]);
+      assert.deepEqual(action.with, { stage: 'reconcile' });
     }
     if (id === 'compatibility') {
       assert.equal(job.environment, undefined);
