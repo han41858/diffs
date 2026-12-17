@@ -67,7 +67,8 @@
 | `ci` | 필수 CI 대기 또는 확인 |
 | `ci_repair` | CI 실패 보완 |
 | `base_refresh` | 기준 브랜치 갱신과 재검증 |
-| `merge` | 머지 |
+| `preview` | `waiting_merge`에서 결과물 생성 대기(`building_preview`) 또는 사람 확인 대기(`waiting_preview`) |
+| `merge` | 머지 차례 또는 수동 머지 대기(`manual_merge`), 머지 처리 |
 | `completion` | 머지 후 Issue 완료 확인 |
 
 ## 값 규칙
