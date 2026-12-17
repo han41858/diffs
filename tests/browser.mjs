@@ -104,19 +104,55 @@ try {
   for (let i = 0; i < 30; i++) {
     await writeFile(join(dir, `a/images/filler-${i}.txt`), 'only');
   }
-  async function choose(index, path, folder = true) {
+  const zones = page.locator('.zone');
+  const recent = page.locator('details.recent');
+  const recentSummary = recent.locator('summary');
+  const prompt = '파일 또는 폴더를 끌어놓거나 클릭하세요';
+  await zones.first().waitFor();
+  const [leftZone, rightZone] = await Promise.all([
+    zones.nth(0).boundingBox(),
+    zones.nth(1).boundingBox(),
+  ]);
+  assert.ok(leftZone && rightZone);
+  assert.equal(leftZone.width, rightZone.width);
+  assert.equal(leftZone.y, rightZone.y);
+  assert.equal(leftZone.height, rightZone.height);
+  assert.equal(rightZone.x - leftZone.x - leftZone.width, 1);
+  for (const zone of await zones.all()) {
+    assert.equal(await zone.locator('.zone-trigger').innerText(), prompt);
+  }
+  assert.equal(await recent.getAttribute('open'), null);
+  await recentSummary.click();
+  await recent.getByText('최근 비교가 없습니다.').waitFor();
+  await recentSummary.click();
+
+  async function choose(index, path, folder = true, keyboard = false) {
+    const zone = zones.nth(index);
+    const trigger = zone.locator('.zone-trigger');
+    if (keyboard) await trigger.press('Enter');
+    else await trigger.click({ position: { x: 8, y: 8 } });
+    const option = zone.getByRole('button', {
+      name: folder ? '폴더 선택' : '파일 선택',
+    });
     const event = page.waitForEvent('filechooser');
-    await page
-      .locator('.zone')
-      .nth(index)
-      .getByRole('button', { name: folder ? /폴더/ : /파일/ })
-      .click();
+    if (keyboard) {
+      await trigger.press('Tab');
+      if (folder) await page.keyboard.press('Tab');
+      await page.keyboard.press('Enter');
+    } else {
+      await option.click();
+    }
     await (await event).setFiles(join(dir, path));
   }
-  await choose(0, 'a');
-  await choose(1, 'b/binary', false);
-  await page.getByText(/파일끼리/).waitFor();
-  await choose(1, 'b');
+  await choose(0, 'a', true, true);
+  await zones.nth(0).getByText('a', { exact: true }).first().waitFor();
+  assert.equal(await zones.nth(0).locator('.source-path').innerText(), 'a');
+  assert.equal(await zones.nth(1).locator('.zone-trigger').innerText(), prompt);
+  await drop(1, 'binary', 'b/binary');
+  await page.getByRole('alert').filter({ hasText: '파일끼리' }).waitFor();
+  assert.equal(await zones.nth(0).locator('strong').innerText(), 'a');
+  assert.equal(await zones.nth(1).locator('strong').innerText(), 'binary');
+  await choose(1, 'b', true, true);
   const dist = page.locator('button[title="dist"]');
   const nested = page.locator('button[title="dist/nested"]');
   const leaf = page.locator('button[title="dist/nested/out.ts"]');
@@ -368,6 +404,18 @@ try {
   await folderBack.click();
   const newComparison = page.getByRole('button', { name: '새 비교' });
   await newComparison.click();
+  assert.equal(await recent.getAttribute('open'), null);
+  await recentSummary.click();
+  const recentFolder = recent.getByRole('button', { name: 'a ↔ b', exact: true });
+  await recentFolder.click();
+  await dist.waitFor();
+  await newComparison.click();
+  assert.equal(await recent.getAttribute('open'), null);
+  await recentSummary.click();
+  await recent.getByRole('button', { name: '기록 제거: a ↔ b' }).click();
+  await recent.getByText('최근 비교가 없습니다.').waitFor();
+  assert.match(await readFile(join(dir, 'a', 'config.ts'), 'utf8'), /timeout: 30/);
+  await recentSummary.click();
 
   async function drop(index, name, path) {
     const dataTransfer = await page.evaluateHandle(
@@ -378,11 +426,43 @@ try {
       },
       { name, bytes: [...(await readFile(join(dir, path)))] },
     );
+    async function dispatch(side, type) {
+      const rect = await zones.nth(side).boundingBox();
+      assert.ok(rect);
+      const x = rect.x + 8;
+      const y = rect.y + rect.height - 8;
+      const targetSide = await page.evaluate(
+        ({ x, y, type, dataTransfer }) => {
+          const target = document.elementFromPoint(x, y);
+          const zone = target?.closest('.zone');
+          if (!zone) return -1;
+          target.dispatchEvent(
+            new DragEvent(type, {
+              bubbles: true,
+              cancelable: true,
+              clientX: x,
+              clientY: y,
+              dataTransfer,
+            }),
+          );
+          return Array.from(document.querySelectorAll('.zone')).indexOf(zone);
+        },
+        { x, y, type, dataTransfer },
+      );
+      assert.equal(targetSide, side);
+    }
+    const highlighted = page.locator('.zone.hover');
     try {
-      await page
-        .locator('.zone')
-        .nth(index)
-        .dispatchEvent('drop', { dataTransfer });
+      await dispatch(1 - index, 'dragover');
+      await zones.nth(1 - index).and(highlighted).waitFor();
+      assert.equal(await highlighted.count(), 1);
+      await dispatch(1 - index, 'dragleave');
+      await highlighted.waitFor({ state: 'detached' });
+      await dispatch(index, 'dragover');
+      await zones.nth(index).and(highlighted).waitFor();
+      assert.equal(await highlighted.count(), 1);
+      await dispatch(index, 'drop');
+      await highlighted.waitFor({ state: 'detached' });
     } finally {
       await dataTransfer.dispose();
     }
@@ -434,8 +514,10 @@ try {
   await left.getByRole('alert').filter({ hasText: '손상' }).waitFor();
   assert.equal(await highlight.isDisabled(), true);
   await newComparison.click();
-  await choose(0, 'a/config.ts', false);
-  await choose(1, 'b/config.ts', false);
+  await drop(0, 'left-config.ts', 'a/config.ts');
+  assert.equal(await zones.nth(0).locator('strong').innerText(), 'left-config.ts');
+  assert.equal(await zones.nth(1).locator('.zone-trigger').innerText(), prompt);
+  await drop(1, 'right-config.ts', 'b/config.ts');
   await page.getByText('1 / 2', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log('Folder, text, and image comparison smoke test passed');
