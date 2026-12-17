@@ -217,6 +217,9 @@ try {
   assert.ok(Math.abs(firstZone.width - secondZone.width) < 1);
   assert.equal(secondZone.x - firstZone.x - firstZone.width, 1);
 
+  await trigger(0).click();
+  await page.locator('header').click();
+  assert.equal(await trigger(0).getAttribute('aria-expanded'), 'false');
   await choose(0, 'a', true, true);
   await zone(0).getByText('a', { exact: true }).waitFor();
   assert.equal(await zone(1).getByText(prompt, { exact: true }).count(), 1);
@@ -244,6 +247,17 @@ try {
   await page.getByText('1 / 1', { exact: true }).waitFor();
   await page.getByText('폴더 목록').click();
   assert.equal(await nested.getAttribute('aria-expanded'), 'true');
+  const newComparison = page.getByRole('button', { name: '새 비교' });
+  const folderRecent = recent.getByRole('button', { name: '폴더: a ↔ b' });
+  await newComparison.click();
+  await summary.click();
+  await folderRecent.click();
+  await leaf.waitFor();
+  assert.equal(await leaf.getAttribute('aria-pressed'), 'true');
+  assert.equal(
+    await page.locator('button[title="images"]').getAttribute('aria-expanded'),
+    'false',
+  );
   await nested.press('ArrowLeft');
   assert.equal(await leaf.count(), 0);
   await page.getByText('모두 펼치기').click();
@@ -474,12 +488,10 @@ try {
   await fileRow('huge.png').dblclick();
   await left.getByRole('alert').filter({ hasText: '8192픽셀' }).waitFor();
   await folderBack.click();
-  const newComparison = page.getByRole('button', { name: '새 비교' });
   await newComparison.click();
 
   assert.equal(await recent.getAttribute('open'), null);
   await summary.click();
-  const folderRecent = recent.getByRole('button', { name: '폴더: a ↔ b' });
   await folderRecent.click();
   await fileRow('huge.png').waitFor();
   assert.equal(await include.inputValue(), 'images/**');

@@ -97,7 +97,28 @@ function Listing({
   const { mode, include, exclude, lastFile } = settings;
   const [selected, select] = useState(lastFile);
   const tree = useMemo(() => buildTree(rows), [rows]);
-  const [open, setOpen] = useState(new Set<string>());
+  const [open, setOpen] = useState(() => {
+    const parents = new Set<string>();
+    if (
+      lastFile &&
+      rows.some(
+        (row) => row.path === lastFile && !row.left_dir && !row.right_dir,
+      )
+    ) {
+      for (
+        let i = lastFile.indexOf('/');
+        i !== -1;
+        i = lastFile.indexOf('/', i + 1)
+      ) {
+        parents.add(lastFile.slice(0, i));
+      }
+    }
+    return parents;
+  });
+  const selectedRow = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    selectedRow.current?.scrollIntoView({ block: 'nearest' });
+  }, []);
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const filtering = mode !== 'all' || !!include || !!exclude;
   useEffect(() => {
@@ -203,6 +224,7 @@ function Listing({
                 key={r.path}
                 title={r.error || r.path}
                 aria-expanded={expandable ? opened : undefined}
+                ref={selected === r.path ? selectedRow : undefined}
                 aria-pressed={selected === r.path}
                 onClick={(e) => {
                   select(r.path);
@@ -425,7 +447,16 @@ function App() {
     </>
   );
   return (
-    <main>
+    <main
+      onClick={(event) => {
+        if (
+          picker !== -1 &&
+          event.target instanceof Element &&
+          !event.target.closest('.zone')
+        )
+          setPicker(-1);
+      }}
+    >
       <header>
         <img src="/mark.svg" width="30" alt="" />
         Diffs
