@@ -29,6 +29,10 @@ async function testUnreadableRecent(browser) {
             unregisterListener() {},
           };
           window.__TAURI_INTERNALS__ = {
+            metadata: {
+              currentWindow: { label: 'main' },
+              currentWebview: { label: 'main' },
+            },
             transformCallback: () => 0,
             unregisterCallback() {},
             async invoke(command) {

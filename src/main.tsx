@@ -466,7 +466,13 @@ function App() {
                     if (!native) setHover(i);
                   }}
                   onDragLeave={(e) => {
-                    if (!native && !e.currentTarget.contains(e.relatedTarget)) {
+                    if (
+                      !native &&
+                      !(
+                        e.relatedTarget instanceof Node &&
+                        e.currentTarget.contains(e.relatedTarget)
+                      )
+                    ) {
                       setHover((current) => (current === i ? -1 : current));
                     }
                   }}
