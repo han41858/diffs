@@ -68,6 +68,9 @@ const modes = {
   error: '!  오류',
 };
 const glyph = { changed: '≠', left: '■□', right: '□■', same: '=', error: '!' };
+function opposite<T extends string>(value: T) {
+  return value === 'left' ? 'right' : value === 'right' ? 'left' : value;
+}
 function date(ms: number) {
   const d = new Date(ms);
   return (
@@ -86,12 +89,14 @@ function Listing({
   rows,
   active,
   settings,
-  configure,
+  swapped,
+  configure: saveSettings,
   show,
 }: {
   rows: Row[];
   active: boolean;
   settings: FolderSettings;
+  swapped: boolean;
   configure: (settings: FolderSettings) => void;
   show: (row: Row) => void;
 }) {
@@ -109,7 +114,12 @@ function Listing({
     }
     show(row);
   }
-  const { mode, include, exclude, lastFile } = settings;
+  // Store the filter in input order so a swap does not reset the tree.
+  const { mode: filterMode, include, exclude, lastFile } = settings;
+  const mode = swapped ? opposite(filterMode) : filterMode;
+  function configure(next: FolderSettings) {
+    saveSettings({ ...next, mode: swapped ? opposite(next.mode) : next.mode });
+  }
   const [selected, select] = useState(lastFile);
   const tree = useMemo(() => buildTree(rows), [rows]);
   const [open, setOpen] = useState(() => {
@@ -135,10 +145,10 @@ function Listing({
     selectedRow.current?.scrollIntoView({ block: 'nearest' });
   }, []);
   const [collapsed, setCollapsed] = useState(new Set<string>());
-  const filtering = mode !== 'all' || !!include || !!exclude;
+  const filtering = filterMode !== 'all' || !!include || !!exclude;
   useEffect(() => {
     setCollapsed(new Set());
-  }, [mode, include, exclude]);
+  }, [filterMode, include, exclude]);
   function expanded(node: Entry) {
     return filtering ? !collapsed.has(node.path) : open.has(node.path);
   }
@@ -160,17 +170,17 @@ function Listing({
       return filterTree(
         tree,
         (r) =>
-          (mode === 'all' ||
-            (mode === 'diff'
+          (filterMode === 'all' ||
+            (filterMode === 'diff'
               ? ['left', 'right', 'changed'].includes(r.status)
-              : r.status === mode)) &&
+              : r.status === filterMode)) &&
           yes(r.path) &&
           !no(r.path),
       );
     } catch {
       return null;
     }
-  }, [mode, tree, include, exclude, filtering]);
+  }, [filterMode, tree, include, exclude, filtering]);
   const visible = visibleRows(filtered ?? [], expanded);
   const folders = useMemo(
     () => rows.filter((r) => r.left_dir || r.right_dir).map((r) => r.path),
@@ -233,9 +243,10 @@ function Listing({
             const opened = expandable && expanded(r);
             const Arrow = opened ? ChevronDown : ChevronRight;
             const Icon = opened ? FolderOpen : Folder;
+            const status = swapped ? opposite(r.status) : r.status;
             return (
               <button
-                className={'row ' + r.status + (r.folder ? ' directory' : '')}
+                className={'row ' + status + (r.folder ? ' directory' : '')}
                 key={r.path}
                 title={r.error || r.path}
                 aria-expanded={expandable ? opened : undefined}
@@ -265,8 +276,9 @@ function Listing({
                 }}
               >
                 {(['left', 'right'] as const).map((side) => {
-                  const f = r[side];
-                  const dir = side === 'left' ? r.left_dir : r.right_dir;
+                  const inputSide = swapped ? opposite(side) : side;
+                  const f = r[inputSide];
+                  const dir = inputSide === 'left' ? r.left_dir : r.right_dir;
                   return (
                     <div className={side} key={side}>
                       {(dir ||
@@ -294,7 +306,7 @@ function Listing({
                     </div>
                   );
                 })}
-                <b title={r.error || modes[r.status]}>{glyph[r.status]}</b>
+                <b title={r.error || modes[status]}>{glyph[status]}</b>
               </button>
             );
           })
@@ -318,6 +330,7 @@ function App() {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [text, setText] = useState<[string, string] | null>(null);
   const [image, setImage] = useState<Pair | null>(null);
+  const [swapped, setSwapped] = useState(false);
   const detail = !!(text || image);
   const [key, setKey] = useState('');
   const [error, fail] = useState('');
@@ -455,6 +468,7 @@ function App() {
     setImage(null);
     setKey('');
     if (!detail || !rows) {
+      setSwapped(false);
       setRows(null);
       setInput({ pair: [null, null], initialSettings: defaultSettings });
       setPicker(-1);
@@ -512,6 +526,14 @@ function App() {
           </button>
         )}
         Diffs
+        {!home && (
+          <>
+            <span className="spacer" />
+            <button type="button" onClick={() => setSwapped((value) => !value)}>
+              좌우 바꾸기
+            </button>
+          </>
+        )}
       </header>
       {home ? (
         <>
@@ -669,12 +691,14 @@ function App() {
         </>
       ) : (
         <div className="paths">
-          {pair.map((s, i) => (
-            <strong key={i} title={s!.path}>
-              {s!.path}
-              {key && '/' + key}
-            </strong>
-          ))}
+          {(swapped ? [pair[1], pair[0]] : pair).map((source, i) => {
+            const path = key ? `${source!.path}/${key}` : source!.path;
+            return (
+              <strong key={i} title={path}>
+                {path}
+              </strong>
+            );
+          })}
         </div>
       )}
       {!home && feedback}
@@ -684,6 +708,7 @@ function App() {
             rows={rows}
             active={!detail}
             settings={settings}
+            swapped={swapped}
             configure={configure}
             show={(r) => {
               if (r.error) return fail(r.error);
@@ -703,10 +728,12 @@ function App() {
           />
         </div>
       )}
-      {image && <ImageView key={key} path={key} sources={image} />}
+      {image && (
+        <ImageView key={key} path={key} sources={image} swapped={swapped} />
+      )}
       {text && (
         <Suspense fallback={<p>편집기 준비 중…</p>}>
-          <Text values={text} />
+          <Text values={text} swapped={swapped} />
         </Suspense>
       )}
     </main>

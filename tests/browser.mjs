@@ -1,6 +1,13 @@
 import { testNativeDrops } from './native-drop.mjs';
 import { chromium } from 'playwright-core';
-import { mkdtemp, readFile, writeFile, mkdir, rm } from 'node:fs/promises';
+import {
+  mkdtemp,
+  readFile,
+  writeFile,
+  mkdir,
+  rm,
+  utimes,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -240,7 +247,10 @@ try {
   await page.goto(url);
   for (const side of ['a', 'b']) {
     await mkdir(join(dir, side, 'dist', 'nested'), { recursive: true });
-    await writeFile(join(dir, side, 'dist/nested/out.ts'), side);
+    const out = join(dir, side, 'dist/nested/out.ts');
+    await writeFile(out, side === 'a' ? 'base\n' : 'base\nadded\n');
+    const modified = side === 'a' ? 1700000000 : 1710000000;
+    await utimes(out, modified, modified);
     await writeFile(join(dir, side, side), 'only');
     await writeFile(join(dir, side, 'binary'), Buffer.from([0, 42]));
     await writeFile(
@@ -329,6 +339,19 @@ try {
   const recent = page.locator('details.recent');
   const summary = recent.locator('summary');
   const back = page.getByRole('button', { name: '뒤로 가기', exact: true });
+  const swap = page.getByRole('button', { name: '좌우 바꾸기', exact: true });
+  async function assertPaths(leftPath, rightPath) {
+    assert.deepEqual(await page.locator('.paths strong').allTextContents(), [
+      leftPath,
+      rightPath,
+    ]);
+  }
+  async function assertTextDirection(added) {
+    const insert = page.locator('.editor .line-insert');
+    const remove = page.locator('.editor .line-delete');
+    await (added ? insert : remove).first().waitFor({ state: 'attached' });
+    assert.equal(await (added ? remove : insert).count(), 0);
+  }
   async function returnHome(keyboard = false) {
     if (keyboard) await page.keyboard.press('Escape');
     else await back.click();
@@ -418,6 +441,23 @@ try {
     assert.equal(await nested.getAttribute('aria-expanded'), 'true');
     assert.equal(await leaf.getAttribute('aria-pressed'), 'true');
   }
+  const cells = leaf.locator(':scope > div');
+  const metadata = await cells.allTextContents();
+  await swap.click();
+  await assertPaths('b', 'a');
+  assert.deepEqual(await cells.allTextContents(), [metadata[1], metadata[0]]);
+  assert.equal(await leaf.getAttribute('aria-pressed'), 'true');
+  await leaf.press('Enter');
+  await assertTextDirection(false);
+  await assertPaths('b/dist/nested/out.ts', 'a/dist/nested/out.ts');
+  await swap.click();
+  await assertTextDirection(true);
+  await assertPaths('a/dist/nested/out.ts', 'b/dist/nested/out.ts');
+  await back.click();
+  await leaf.waitFor();
+  await assertPaths('a', 'b');
+  assert.deepEqual(await cells.allTextContents(), metadata);
+  assert.equal(await leaf.getAttribute('aria-pressed'), 'true');
   const folderRecent = recent.getByRole('button', { name: '폴더: a ↔ b' });
   await returnHome();
   await summary.click();
@@ -653,6 +693,25 @@ try {
   near(bExtra.y, b.y + a.height);
   near(bExtra.width, b.width);
   near(bExtra.height, b.height - a.height);
+  const extra = preview.locator('.image-extra');
+  const extraStyles = await extra.evaluateAll((els) =>
+    els.map((el) => el.getAttribute('style')),
+  );
+  for (const swapped of [true, false]) {
+    await swap.click();
+    await left
+      .getByText(`원본: ${swapped ? '480 × 360' : '960 × 240'} px`)
+      .waitFor();
+    await right
+      .getByText(`원본: ${swapped ? '960 × 240' : '480 × 360'} px`)
+      .waitFor();
+    assert.deepEqual(
+      await extra.evaluateAll((els) =>
+        els.map((el) => el.getAttribute('style')),
+      ),
+      swapped ? [extraStyles[1], extraStyles[0]] : extraStyles,
+    );
+  }
   await back.click();
 
   const nestedImage = fileRow('left/shared.PNG');
@@ -682,6 +741,55 @@ try {
   await left.getByRole('alert').filter({ hasText: '손상' }).waitFor();
   await right.getByText('파일 없음', { exact: true }).waitFor();
   await back.click();
+  const status = page.getByLabel('상태');
+  await include.fill('images/**/shared.PNG');
+  for (const [mode, folder, original, reversed] of [
+    ['left', 'left', left, right],
+    ['right', 'right', right, left],
+  ]) {
+    const other = mode === 'left' ? 'right' : 'left';
+    const target = fileRow(`${folder}/shared.PNG`);
+    await status.selectOption(mode);
+    await target.waitFor();
+    const visible = await page
+      .locator('button.row')
+      .evaluateAll((rows) => rows.map((row) => row.title));
+    await swap.click();
+    assert.equal(await status.inputValue(), other);
+    assert.equal(await include.inputValue(), 'images/**/shared.PNG');
+    assert.equal(await exclude.inputValue(), '**/dist/**');
+    assert.deepEqual(
+      await page
+        .locator('button.row')
+        .evaluateAll((rows) => rows.map((row) => row.title)),
+      visible,
+    );
+    assert.equal(
+      await target.locator('b').innerText(),
+      other === 'left' ? '■□' : '□■',
+    );
+    await target.press('Enter');
+    await assertPaths(
+      `b/images/${folder}/shared.PNG`,
+      `a/images/${folder}/shared.PNG`,
+    );
+    await reversed.getByRole('img').waitFor();
+    await original.getByText('파일 없음').waitFor();
+    await swap.click();
+    await original.getByRole('img').waitFor();
+    await reversed.getByText('파일 없음').waitFor();
+    await back.click();
+    await target.waitFor();
+    await assertPaths('a', 'b');
+    assert.equal(await status.inputValue(), mode);
+    assert.equal(
+      await target.locator('b').innerText(),
+      mode === 'left' ? '■□' : '□■',
+    );
+    assert.equal(await target.getAttribute('aria-pressed'), 'true');
+  }
+  await status.selectOption('all');
+  await include.fill('images/**');
   await fileRow('huge.png').dblclick();
   await left.getByRole('alert').filter({ hasText: '8192픽셀' }).waitFor();
   await back.click();
@@ -776,6 +884,21 @@ try {
   assert.equal(await overlays.count(), 0);
   assert.equal(await leftImage.isVisible(), true);
   assert.equal(await rightImage.isVisible(), true);
+  await swap.click();
+  await assertPaths('changed.PnG', 'pixel.png');
+  await left.getByRole('img', { name: 'changed.PnG', exact: true }).waitFor();
+  await right.getByRole('img', { name: 'pixel.png', exact: true }).waitFor();
+  assert.equal(await highlight.isChecked(), false);
+  assert.equal(await overlays.count(), 0);
+  await highlight.check();
+  await assertPixel(left, x, y);
+  await assertPixel(right, x, y);
+  await swap.click();
+  await assertPaths('pixel.png', 'changed.PnG');
+  await left.getByRole('img', { name: 'pixel.png', exact: true }).waitFor();
+  await right.getByRole('img', { name: 'changed.PnG', exact: true }).waitFor();
+  await assertPixel(left, x, y);
+  await assertPixel(right, x, y);
   await returnHome(true);
   await preview.waitFor({ state: 'detached' });
   await page.setViewportSize(originalViewport);
@@ -799,6 +922,20 @@ try {
   await left.getByRole('alert').filter({ hasText: '손상' }).waitFor();
   assert.equal(await highlight.isDisabled(), true);
   await returnHome();
+  await drop(0, 'base.ts', 'a/dist/nested/out.ts', [
+    'added.ts',
+    'b/dist/nested/out.ts',
+  ]);
+  await assertTextDirection(true);
+  await assertPaths('base.ts', 'added.ts');
+  await swap.click();
+  await assertTextDirection(false);
+  await assertPaths('added.ts', 'base.ts');
+  await swap.click();
+  await assertTextDirection(true);
+  await assertPaths('base.ts', 'added.ts');
+  await returnHome();
+
   await drop(0, 'left-config.ts', 'a/config.ts');
   await zone(0).getByText('left-config.ts', { exact: true }).waitFor();
   assert.equal(await zone(1).getByText(prompt, { exact: true }).count(), 1);
