@@ -85,7 +85,10 @@ try {
     [
       'alpha.png',
       alphaBase,
-      await image('image/png', 960, 240, { ...clear, rgba: [63, 125, 255, 128] }),
+      await image('image/png', 960, 240, {
+        ...clear,
+        rgba: [63, 125, 255, 128],
+      }),
     ],
     ['size.png', wide, await image('image/png', 480, 360)],
   ]) {
@@ -279,7 +282,8 @@ try {
   assert.ok((await leftImage.boundingBox()).width < 960 / 5);
   await page.waitForFunction(() =>
     [...document.querySelectorAll('canvas.image-mask')].every(
-      (canvas) => canvas.width === Math.ceil(canvas.getBoundingClientRect().width),
+      (canvas) =>
+        canvas.width === Math.ceil(canvas.getBoundingClientRect().width),
     ),
   );
   const emphasized = [

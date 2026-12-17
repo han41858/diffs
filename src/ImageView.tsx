@@ -58,7 +58,9 @@ function useImage(source: Source | null, path: string) {
 }
 
 function useDiff(left?: HTMLImageElement, right?: HTMLImageElement) {
-  const [result, setResult] = useState<{ diff?: ImageDiff; error?: string }>({});
+  const [result, setResult] = useState<{ diff?: ImageDiff; error?: string }>(
+    {},
+  );
   useEffect(() => {
     setResult({});
     if (!left || !right) return;
@@ -114,7 +116,10 @@ function DiffMask({ diff, frame }: { diff: ImageDiff; frame: Size }) {
         ref={ref}
         className="image-mask"
         aria-hidden="true"
-        style={place({ x: 0, y: 0, width: diff.width, height: diff.height }, frame)}
+        style={place(
+          { x: 0, y: 0, width: diff.width, height: diff.height },
+          frame,
+        )}
       />
       {error && <p role="alert">{error}</p>}
     </>
