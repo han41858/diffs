@@ -117,8 +117,8 @@ function Listing({
   // Store the filter in input order so a swap does not reset the tree.
   const { mode: filterMode, include, exclude, lastFile } = settings;
   const mode = swapped ? opposite(filterMode) : filterMode;
-  function configure(next: FolderSettings) {
-    saveSettings({ ...next, mode: swapped ? opposite(next.mode) : next.mode });
+  function configureMode(next: FolderSettings['mode']) {
+    saveSettings({ ...settings, mode: swapped ? opposite(next) : next });
   }
   const [selected, select] = useState(lastFile);
   const tree = useMemo(() => buildTree(rows), [rows]);
@@ -196,7 +196,7 @@ function Listing({
         <select
           aria-label="상태"
           value={mode}
-          onChange={(e) => configure({ ...settings, mode: e.target.value })}
+          onChange={(e) => configureMode(e.target.value)}
         >
           {Object.entries(modes).map(([id, label]) => (
             <option key={id} value={id}>
@@ -207,12 +207,16 @@ function Listing({
         <input
           placeholder="Include  **/*.ts"
           value={include}
-          onChange={(e) => configure({ ...settings, include: e.target.value })}
+          onChange={(e) =>
+            saveSettings({ ...settings, include: e.target.value })
+          }
         />
         <input
           placeholder="Exclude  **/dist/**"
           value={exclude}
-          onChange={(e) => configure({ ...settings, exclude: e.target.value })}
+          onChange={(e) =>
+            saveSettings({ ...settings, exclude: e.target.value })
+          }
         />
         <span className="spacer" />
         {folders.length > 0 && (

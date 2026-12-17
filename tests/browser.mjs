@@ -768,6 +768,19 @@ try {
       await target.locator('b').innerText(),
       other === 'left' ? '■□' : '□■',
     );
+    for (const [input, pattern] of [
+      [include, 'images/*/shared.PNG'],
+      [exclude, '**/*.txt'],
+    ]) {
+      await input.fill(pattern);
+      assert.equal(await status.inputValue(), other);
+      assert.deepEqual(
+        await page
+          .locator('button.row')
+          .evaluateAll((rows) => rows.map((row) => row.title)),
+        visible,
+      );
+    }
     await target.press('Enter');
     await assertPaths(
       `b/images/${folder}/shared.PNG`,
@@ -787,6 +800,10 @@ try {
       mode === 'left' ? '■□' : '□■',
     );
     assert.equal(await target.getAttribute('aria-pressed'), 'true');
+    assert.equal(await include.inputValue(), 'images/*/shared.PNG');
+    assert.equal(await exclude.inputValue(), '**/*.txt');
+    await include.fill('images/**/shared.PNG');
+    await exclude.fill('**/dist/**');
   }
   await status.selectOption('all');
   await include.fill('images/**');
