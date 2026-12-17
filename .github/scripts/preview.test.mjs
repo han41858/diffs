@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { targets, plan } from './preview.mjs';
+import { delivery, targets, plan } from './preview.mjs';
 
 const repo = { full_name: 'han41858/diffs' };
 const pr = {
@@ -173,4 +173,37 @@ test('리뷰 대기가 끝나면 재실행 방법을 오류로 표시한다', as
     /필수 검사 전체/,
   );
   assert.equal(waits, 20);
+});
+
+test('일반 PR 단일 플랫폼은 DMG 또는 EXE를 직접 제공한다', () => {
+  const manual = { pull_request: { head: { ref: 'preview/mac' } } };
+  for (const [os, file] of [
+    ['macos', 'Diffs-mac-arm64.dmg'],
+    ['windows', 'Diffs-win-x64.exe'],
+  ]) {
+    const result = delivery(manual, [os]);
+    assert.equal(result.direct, true);
+    assert.equal(result.matrix[0].file, file);
+    assert.equal(delivery(event, [os]).direct, false);
+  }
+  assert.equal(delivery(manual, []).direct, false);
+  const both = delivery(manual, ['windows', 'macos']);
+  assert.equal(both.direct, false);
+  assert.deepEqual(
+    both.matrix.map((row) => row.file),
+    ['Diffs-win-x64.exe', 'Diffs-mac-arm64.dmg'],
+  );
+  assert.deepEqual(delivery(event, ['windows', 'macos']), both);
+});
+
+test('정식 릴리스는 기존 macOS ZIP을 유지한다', () => {
+  const release = delivery({ release: { published_at: 'now' } }, [
+    'windows',
+    'macos',
+  ]);
+  assert.equal(release.direct, false);
+  assert.deepEqual(
+    release.matrix.map((row) => row.file),
+    ['Diffs-win-x64.exe', 'Diffs-mac-arm64.zip'],
+  );
 });

@@ -181,7 +181,23 @@ assert.match(
 );
 const restore = pack.steps.find((step) => step.run?.includes('ditto -x -k'));
 assert.equal(restore.if, "matrix.os == 'macos'");
+assert.match(builds[0].run, /codesign --verify[\s\S]+hdiutil create/);
 assert.ok(restore.run.includes(platforms.macos.file));
+assert.match(
+  restore.run,
+  /hdiutil attach -readonly -nobrowse[\s\S]+hdiutil detach/,
+);
+assert.equal(planner.outputs.direct, '${{ steps.plan.outputs.direct }}');
+const directUpload = pack.steps.at(-2);
+assert.equal(directUpload.if, "needs.preview_plan.outputs.direct == 'true'");
+assert.match(directUpload.uses, /^actions\/upload-artifact@[a-f0-9]{40}$/);
+assert.equal(directUpload.with.archive, false);
+assert.equal(directUpload.with.path, 'packages/${{ matrix.file }}');
+assert.equal(directUpload.with.name, '${{ matrix.file }}');
+assert.equal(directUpload.with['retention-days'], 7);
+assert.equal(directUpload.with['if-no-files-found'], 'error');
+assert.equal(publish.if, "needs.preview_plan.outputs.direct == 'false'");
+assert.equal(pack.steps.at(-1).if, publish.if);
 assert.match(restore.run, /-verify_arch arm64/);
 assert.match(
   restore.run,

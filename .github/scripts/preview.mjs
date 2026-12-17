@@ -4,8 +4,22 @@ import { pathToFileURL } from 'node:url';
 
 export const platforms = {
   windows: { runner: 'windows-2025', file: 'Diffs-win-x64.exe' },
-  macos: { runner: 'xcode-27', file: 'Diffs-mac-arm64.zip' },
+  macos: { runner: 'xcode-27', file: 'Diffs-mac-arm64.dmg' },
 };
+
+const aiBranch = /^ai\/issue-([1-9]\d*)$/;
+
+export function delivery(event, selected) {
+  // The automated review flow locates one artifact by its fixed name.
+  const pr = event.pull_request;
+  const direct = !!pr && !aiBranch.test(pr.head.ref) && selected.length === 1;
+  const matrix = selected.map((os) => ({
+    os,
+    ...platforms[os],
+    ...(!pr && os === 'macos' ? { file: 'Diffs-mac-arm64.zip' } : {}),
+  }));
+  return { matrix, direct };
+}
 
 export function targets(labels) {
   const selected = Object.keys(platforms).filter((os) =>
@@ -60,7 +74,7 @@ export async function plan(event, api, { retries = 20, wait = delay } = {}) {
   const pr = event.pull_request;
   if (!pr || pr.draft || pr.head.repo?.full_name !== event.repository.full_name)
     return [];
-  const ai = /^ai\/issue-([1-9]\d*)$/.exec(pr.head.ref);
+  const ai = aiBranch.exec(pr.head.ref);
   for (let attempt = 0; ; attempt++) {
     const current = await api('/pulls/' + pr.number);
     if (
@@ -113,9 +127,9 @@ if (
     return response.json();
   };
   const selected = await plan(event, api);
-  const matrix = selected.map((os) => ({ os, ...platforms[os] }));
+  const { matrix, direct } = delivery(event, selected);
   appendFileSync(
     process.env.GITHUB_OUTPUT,
-    'matrix=' + JSON.stringify(matrix) + '\n',
+    'matrix=' + JSON.stringify(matrix) + '\ndirect=' + direct + '\n',
   );
 }
