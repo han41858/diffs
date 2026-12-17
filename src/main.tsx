@@ -7,6 +7,7 @@ import {
   useRef,
   useMemo,
   useCallback,
+  useId,
 } from 'react';
 import { createRoot } from 'react-dom/client';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -85,6 +86,196 @@ function pad(n: number) {
   return String(n).padStart(2, '0');
 }
 
+const modeEntries = Object.entries(modes);
+
+function StatusFilter({
+  mode,
+  onChange,
+}: {
+  mode: string;
+  onChange: (mode: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const menuId = useId();
+  const label = modeEntries.find(([id]) => id === mode)?.[1] ?? modes.all;
+
+  useLayoutEffect(() => {
+    const items = menu.current?.querySelectorAll('button');
+    if (!items) return;
+    const selected = Array.from(items).find(
+      (item) => item.getAttribute('aria-checked') === 'true',
+    );
+    (selected ?? items[0])?.focus();
+  }, [open]);
+
+  function close() {
+    trigger.current?.focus();
+    setOpen(false);
+  }
+
+  return (
+    <div
+      className="status-filter"
+      onBlur={(event) => {
+        if (
+          event.relatedTarget === trigger.current ||
+          !event.currentTarget.contains(event.relatedTarget)
+        ) {
+          setOpen(false);
+        }
+      }}
+      onMouseDown={(event) => {
+        // Keep focus in the open menu until the click is handled.
+        if (open) event.preventDefault();
+      }}
+      onKeyDown={(event) => {
+        if (!open || event.key !== 'Escape' || event.nativeEvent.isComposing)
+          return;
+        event.preventDefault();
+        close();
+      }}
+    >
+      <button
+        type="button"
+        ref={trigger}
+        aria-label={`상태: ${label}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        onClick={() => {
+          if (open) close();
+          else setOpen(true);
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+          event.preventDefault();
+          setOpen(true);
+        }}
+      >
+        {label}
+        <ChevronDown size={14} aria-hidden="true" />
+      </button>
+      {open && (
+        <div
+          className="status-menu"
+          id={menuId}
+          ref={menu}
+          role="menu"
+          aria-label="상태"
+        >
+          {modeEntries.map(([id, name], index) => (
+            <button
+              key={id}
+              type="button"
+              role="menuitemradio"
+              aria-checked={id === mode}
+              tabIndex={-1}
+              onClick={() => {
+                if (id !== mode) onChange(id);
+                close();
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')
+                  return;
+                event.preventDefault();
+                const step = event.key === 'ArrowDown' ? 1 : -1;
+                const count = modeEntries.length;
+                const next = (index + step + count) % count;
+                menu.current?.querySelectorAll('button')[next]?.focus();
+              }}
+            >
+              {name}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function GlobFilter({
+  label,
+  patterns,
+  onChange,
+}: {
+  label: string;
+  patterns: string[];
+  onChange: (patterns: string[]) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const editorId = useId();
+
+  useLayoutEffect(() => {
+    if (open) editor.current?.focus({ preventScroll: true });
+  }, [open]);
+
+  function close() {
+    trigger.current?.focus({ preventScroll: true });
+    setOpen(false);
+  }
+
+  return (
+    <div
+      className="glob-filter"
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      }}
+      onKeyDown={(event) => {
+        if (
+          !open ||
+          event.key !== 'Escape' ||
+          event.defaultPrevented ||
+          event.repeat ||
+          event.nativeEvent.isComposing
+        )
+          return;
+        event.preventDefault();
+        close();
+      }}
+    >
+      <button
+        type="button"
+        ref={trigger}
+        aria-expanded={open}
+        aria-controls={open ? editorId : undefined}
+        onMouseDown={(event) => {
+          if (open) event.preventDefault();
+        }}
+        onClick={() => {
+          if (open) close();
+          else setOpen(true);
+        }}
+      >
+        {label}
+        <ChevronDown size={14} aria-hidden="true" />
+      </button>
+      {open && (
+        <div className="glob-editor" id={editorId}>
+          <small id={`${editorId}-hint`}>
+            한 줄에 glob 패턴 하나씩 입력하세요.
+          </small>
+          <textarea
+            ref={editor}
+            aria-label={`${label} 패턴`}
+            aria-describedby={`${editorId}-hint`}
+            rows={5}
+            value={patterns.join('\n')}
+            onChange={(event) => onChange(event.target.value.split('\n'))}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function nonBlankPatterns(patterns: string[]) {
+  return patterns.filter((pattern) => pattern.trim() !== '');
+}
+
 function Listing({
   rows,
   active,
@@ -145,7 +336,10 @@ function Listing({
     selectedRow.current?.scrollIntoView({ block: 'nearest' });
   }, []);
   const [collapsed, setCollapsed] = useState(new Set<string>());
-  const filtering = filterMode !== 'all' || !!include || !!exclude;
+  const includes = useMemo(() => nonBlankPatterns(include), [include]);
+  const excludes = useMemo(() => nonBlankPatterns(exclude), [exclude]);
+  const filtering =
+    filterMode !== 'all' || includes.length > 0 || excludes.length > 0;
   useEffect(() => {
     setCollapsed(new Set());
   }, [filterMode, include, exclude]);
@@ -165,8 +359,8 @@ function Listing({
     if (!filtering) return tree;
     try {
       const options = { dot: true, strictBrackets: true, nonegate: true };
-      const yes = include ? match(include, options) : () => true;
-      const no = exclude ? match(exclude, options) : () => false;
+      const included = includes.map((pattern) => match(pattern, options));
+      const excluded = excludes.map((pattern) => match(pattern, options));
       return filterTree(
         tree,
         (r) =>
@@ -174,13 +368,13 @@ function Listing({
             (filterMode === 'diff'
               ? ['left', 'right', 'changed'].includes(r.status)
               : r.status === filterMode)) &&
-          yes(r.path) &&
-          !no(r.path),
+          (!included.length || included.some((test) => test(r.path))) &&
+          !excluded.some((test) => test(r.path)),
       );
     } catch {
       return null;
     }
-  }, [filterMode, tree, include, exclude, filtering]);
+  }, [filterMode, tree, includes, excludes, filtering]);
   const visible = visibleRows(filtered ?? [], expanded);
   const folders = useMemo(
     () => rows.filter((r) => r.left_dir || r.right_dir).map((r) => r.path),
@@ -193,31 +387,19 @@ function Listing({
   return (
     <>
       <div className="tools">
-        <select
-          aria-label="상태"
-          value={mode}
-          onChange={(e) => configureMode(e.target.value)}
-        >
-          {Object.entries(modes).map(([id, label]) => (
-            <option key={id} value={id}>
-              {label}
-            </option>
-          ))}
-        </select>
-        <input
-          placeholder="Include  **/*.ts"
-          value={include}
-          onChange={(e) =>
-            saveSettings({ ...settings, include: e.target.value })
-          }
-        />
-        <input
-          placeholder="Exclude  **/dist/**"
-          value={exclude}
-          onChange={(e) =>
-            saveSettings({ ...settings, exclude: e.target.value })
-          }
-        />
+        <div className="folder-filters">
+          <StatusFilter mode={mode} onChange={configureMode} />
+          <GlobFilter
+            label="Include"
+            patterns={include}
+            onChange={(include) => saveSettings({ ...settings, include })}
+          />
+          <GlobFilter
+            label="Exclude"
+            patterns={exclude}
+            onChange={(exclude) => saveSettings({ ...settings, exclude })}
+          />
+        </div>
         <span className="spacer" />
         {folders.length > 0 && (
           <>
