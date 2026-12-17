@@ -6,6 +6,7 @@ import {
   useLayoutEffect,
   useRef,
   useMemo,
+  useCallback,
 } from 'react';
 import { createRoot } from 'react-dom/client';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -15,7 +16,6 @@ import {
   FileText,
   Folder,
   FolderOpen,
-  ShieldCheck,
   ArrowLeft,
   X,
 } from 'lucide-react';
@@ -296,6 +296,7 @@ function App() {
   }>({ pair: [null, null], initialSettings: defaultSettings });
   const [settings, configure] = useState(defaultSettings);
   const [picker, setPicker] = useState(-1);
+  const pickerTrigger = useRef<HTMLButtonElement>(null);
   const [initialRecent] = useState(loadRecent);
   const [recent, setRecent] = useState(initialRecent.items);
   const [recentWarning, setRecentWarning] = useState(initialRecent.warning);
@@ -426,7 +427,7 @@ function App() {
     configure(initialSettings);
     void run(a, b);
   }, [pair, initialSettings]);
-  function back() {
+  const back = useCallback(() => {
     generation.current++;
     setBusy(false);
     fail('');
@@ -439,7 +440,29 @@ function App() {
       setPicker(-1);
       setHover(-1);
     }
-  }
+  }, [detail, rows]);
+  useEffect(() => {
+    function handleEscape(event: KeyboardEvent) {
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        event.repeat ||
+        event.isComposing
+      )
+        return;
+      if (home) {
+        if (picker === -1) return;
+        event.preventDefault();
+        pickerTrigger.current?.focus();
+        setPicker(-1);
+        return;
+      }
+      event.preventDefault();
+      back();
+    }
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [back, home, picker]);
   const feedback = (
     <>
       {busy && <p role="status">비교 중…</p>}
@@ -458,19 +481,17 @@ function App() {
       }}
     >
       <header>
-        <img src="/mark.svg" width="30" alt="" />
-        Diffs
-        <span className="spacer" />
-        <small>
-          <ShieldCheck size={15} />
-          읽기 전용
-        </small>
         {!home && (
-          <button onClick={back}>
-            <ArrowLeft size={15} />
-            {detail && rows ? '폴더 목록' : '새 비교'}
+          <button
+            type="button"
+            aria-label="뒤로 가기"
+            title="뒤로 가기"
+            onClick={back}
+          >
+            <ArrowLeft size={15} aria-hidden="true" />
           </button>
         )}
+        Diffs
       </header>
       {home ? (
         <>
@@ -486,12 +507,6 @@ function App() {
                     (s ? 'chosen' : '')
                   }
                   key={i}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape' && picker === i) {
-                      setPicker(-1);
-                      e.currentTarget.querySelector('button')?.focus();
-                    }
-                  }}
                   onDragOver={(e) => {
                     e.preventDefault();
                     if (!native) setHover(i);
@@ -527,6 +542,7 @@ function App() {
                 >
                   <button
                     className="zone-trigger"
+                    ref={picker === i ? pickerTrigger : undefined}
                     aria-label={
                       s
                         ? `${side} 비교 항목 교체: ${s.path}`
