@@ -180,6 +180,7 @@ assert.match(builds[0].run, /ditto -c -k --keepParent/);
 assert.match(builds[0].run, /ditto -x -k/);
 assert.match(builds[1].run, /tauri -- build --ci --no-bundle/);
 assert.match(builds[1].run, /diffs.exe/);
+assert.ok(builds[1].run.includes(platforms.windows.file));
 const upload = publish.steps.at(-1);
 assert.ok(upload.with.name.includes(policy.preview.artifact));
 assert.equal(upload.with['retention-days'], 7);

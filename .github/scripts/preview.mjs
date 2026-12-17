@@ -2,8 +2,8 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 export const platforms = {
-  windows: { runner: 'windows-2025', file: 'Diffs-Windows-x64.exe' },
-  macos: { runner: 'xcode-27', file: 'Diffs-macOS-Apple-Silicon.zip' },
+  windows: { runner: 'windows-2025', file: 'Diffs-win-x64.exe' },
+  macos: { runner: 'xcode-27', file: 'Diffs-mac-arm64.zip' },
 };
 
 export function targets(labels) {

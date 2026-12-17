@@ -160,8 +160,8 @@ jobs:
           test -x "$app/Contents/MacOS/$executable"
           lipo "$app/Contents/MacOS/$executable" -verify_arch arm64
           mkdir -p ../packages
-          ditto -c -k --keepParent "$app" ../packages/Diffs-macOS-Apple-Silicon.zip
-          ditto -x -k ../packages/Diffs-macOS-Apple-Silicon.zip "$RUNNER_TEMP/preview-check"
+          ditto -c -k --keepParent "$app" ../packages/Diffs-mac-arm64.zip
+          ditto -x -k ../packages/Diffs-mac-arm64.zip "$RUNNER_TEMP/preview-check"
           test -x "$RUNNER_TEMP/preview-check/Diffs.app/Contents/MacOS/$executable"
       - name: Windows 실행 파일 빌드
         if: matrix.os == 'windows' && steps.cache.outputs.cache-hit != 'true'
@@ -174,7 +174,7 @@ jobs:
           npm run tauri -- build --ci --no-bundle -- --locked
           test -s src-tauri/target/release/diffs.exe
           mkdir -p ../packages
-          cp src-tauri/target/release/diffs.exe ../packages/Diffs-Windows-x64.exe
+          cp src-tauri/target/release/diffs.exe ../packages/Diffs-win-x64.exe
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: package-${{ matrix.os }}
