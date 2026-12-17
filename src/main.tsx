@@ -7,6 +7,7 @@ import {
   useRef,
   useMemo,
   useCallback,
+  useId,
 } from 'react';
 import { createRoot } from 'react-dom/client';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -80,6 +81,115 @@ function date(ms: number) {
 }
 function pad(n: number) {
   return String(n).padStart(2, '0');
+}
+
+const modeEntries = Object.entries(modes);
+
+function StatusFilter({
+  mode,
+  onChange,
+}: {
+  mode: string;
+  onChange: (mode: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const menuId = useId();
+  const label = modeEntries.find(([id]) => id === mode)?.[1] ?? modes.all;
+
+  useLayoutEffect(() => {
+    const items = menu.current?.querySelectorAll('button');
+    if (!items) return;
+    const selected = Array.from(items).find(
+      (item) => item.getAttribute('aria-checked') === 'true',
+    );
+    (selected ?? items[0])?.focus();
+  }, [open]);
+
+  function close() {
+    trigger.current?.focus();
+    setOpen(false);
+  }
+
+  return (
+    <div
+      className="status-filter"
+      onBlur={(event) => {
+        if (
+          event.relatedTarget === trigger.current ||
+          !event.currentTarget.contains(event.relatedTarget)
+        ) {
+          setOpen(false);
+        }
+      }}
+      onMouseDown={(event) => {
+        // Keep focus in the open menu until the click is handled.
+        if (open) event.preventDefault();
+      }}
+      onKeyDown={(event) => {
+        if (!open || event.key !== 'Escape' || event.nativeEvent.isComposing)
+          return;
+        event.preventDefault();
+        close();
+      }}
+    >
+      <button
+        type="button"
+        ref={trigger}
+        aria-label={`상태: ${label}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        onClick={() => {
+          if (open) close();
+          else setOpen(true);
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+          event.preventDefault();
+          setOpen(true);
+        }}
+      >
+        {label}
+        <ChevronDown size={14} aria-hidden="true" />
+      </button>
+      {open && (
+        <div
+          className="status-menu"
+          id={menuId}
+          ref={menu}
+          role="menu"
+          aria-label="상태"
+        >
+          {modeEntries.map(([id, name], index) => (
+            <button
+              key={id}
+              type="button"
+              role="menuitemradio"
+              aria-checked={id === mode}
+              tabIndex={-1}
+              onClick={() => {
+                if (id !== mode) onChange(id);
+                close();
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')
+                  return;
+                event.preventDefault();
+                const step = event.key === 'ArrowDown' ? 1 : -1;
+                const count = modeEntries.length;
+                const next = (index + step + count) % count;
+                menu.current?.querySelectorAll('button')[next]?.focus();
+              }}
+            >
+              {name}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function Listing({
@@ -183,27 +293,26 @@ function Listing({
   return (
     <>
       <div className="tools">
-        <select
-          aria-label="상태"
-          value={mode}
-          onChange={(e) => configure({ ...settings, mode: e.target.value })}
-        >
-          {Object.entries(modes).map(([id, label]) => (
-            <option key={id} value={id}>
-              {label}
-            </option>
-          ))}
-        </select>
-        <input
-          placeholder="Include  **/*.ts"
-          value={include}
-          onChange={(e) => configure({ ...settings, include: e.target.value })}
-        />
-        <input
-          placeholder="Exclude  **/dist/**"
-          value={exclude}
-          onChange={(e) => configure({ ...settings, exclude: e.target.value })}
-        />
+        <div className="folder-filters">
+          <StatusFilter
+            mode={mode}
+            onChange={(mode) => configure({ ...settings, mode })}
+          />
+          <input
+            placeholder="Include  **/*.ts"
+            value={include}
+            onChange={(e) =>
+              configure({ ...settings, include: e.target.value })
+            }
+          />
+          <input
+            placeholder="Exclude  **/dist/**"
+            value={exclude}
+            onChange={(e) =>
+              configure({ ...settings, exclude: e.target.value })
+            }
+          />
+        </div>
         <span className="spacer" />
         {folders.length > 0 && (
           <>

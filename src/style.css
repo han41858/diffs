@@ -144,7 +144,6 @@ button.zone-trigger {
   min-width: 0;
 }
 button,
-select,
 input {
   border: 1px solid var(--line);
   border-radius: 7px;
@@ -154,16 +153,12 @@ input {
   font-size: 13px;
   padding: 8px 12px;
 }
-button,
-select {
-  cursor: pointer;
-}
 button {
+  cursor: pointer;
   justify-content: center;
   gap: 6px;
 }
 button:focus-visible,
-select:focus-visible,
 input:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: 2px;
@@ -239,9 +234,16 @@ button:not(.row, .zone-trigger):hover {
 .row.right b {
   color: var(--ink);
 }
-.changed b {
-  color: #6241a2;
+.row.changed b {
+  justify-self: center;
+  min-width: 26px;
+  border-radius: 4px;
+  background: #fff3e6;
+  color: var(--orange-ink);
   font-size: 17px;
+}
+.row.same b {
+  color: #646b76;
 }
 .error b {
   color: #ad392a;
@@ -267,6 +269,54 @@ button.row:hover {
 }
 .tools {
   flex-wrap: wrap;
+}
+.folder-filters {
+  display: flex;
+  min-width: 0;
+  gap: 10px;
+}
+.folder-filters input,
+.status-filter > button {
+  height: 36px;
+}
+.folder-filters input {
+  min-width: 0;
+}
+.status-filter {
+  position: relative;
+  flex: none;
+}
+.status-filter > button {
+  min-width: 126px;
+  justify-content: space-between;
+  white-space: nowrap;
+}
+.status-menu {
+  position: absolute;
+  z-index: 2;
+  top: calc(100% + 4px);
+  left: 0;
+  display: grid;
+  min-width: 100%;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: white;
+  box-shadow: 0 4px 12px #1d294026;
+}
+.status-menu button {
+  justify-content: start;
+  border-color: transparent;
+  white-space: nowrap;
+}
+.status-menu button[aria-checked='true'] {
+  color: var(--ink);
+  font-weight: 700;
+}
+.status-menu button:focus {
+  border-color: var(--accent);
+  background: var(--wash);
+  outline: none;
 }
 .entry {
   display: flex;

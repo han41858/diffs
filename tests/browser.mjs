@@ -418,8 +418,47 @@ try {
     assert.equal(await nested.getAttribute('aria-expanded'), 'true');
     assert.equal(await leaf.getAttribute('aria-pressed'), 'true');
   }
+  const status = page.getByRole('button', { name: /^상태:/ });
+  const statusMenu = page.getByRole('menu', { name: '상태', exact: true });
+  const statusItem = (name) =>
+    statusMenu.getByRole('menuitemradio', { name, exact: true });
+  const focused = (locator) =>
+    locator.evaluate((el) => el === document.activeElement);
+  async function assertStatus(label) {
+    assert.equal(await status.innerText(), label);
+    assert.equal(await status.getAttribute('aria-expanded'), 'false');
+  }
+
+  async function chooseStatus(label) {
+    await status.click();
+    await statusItem(label).click();
+    await assertStatus(label);
+  }
+
+  await assertStatus('◫ 전체');
+  await status.press('Enter');
+  assert.equal(await status.getAttribute('aria-expanded'), 'true');
+  assert.equal(await statusItem('◫ 전체').getAttribute('aria-checked'), 'true');
+  assert.ok(await focused(statusItem('◫ 전체')));
+  await page.keyboard.press('ArrowUp');
+  assert.ok(await focused(statusItem('! 오류')));
+  await page.keyboard.press('ArrowDown');
+  assert.ok(await focused(statusItem('◫ 전체')));
+  await page.keyboard.press('ArrowDown');
+  assert.ok(await focused(statusItem('± 차이만')));
+  assert.equal(
+    await statusItem('± 차이만').getAttribute('aria-checked'),
+    'false',
+  );
+  await page.keyboard.press('Escape');
+  assert.equal(await statusMenu.count(), 0);
+  await assertStatus('◫ 전체');
+  assert.ok(await focused(status));
+  assert.equal(await back.count(), 1);
+  assert.equal(await page.locator('button[title="binary"]').count(), 1);
+
   const folderRecent = recent.getByRole('button', { name: '폴더: a ↔ b' });
-  await returnHome();
+  await returnHome(true);
   await summary.click();
   await folderRecent.click();
   await leaf.waitFor();
@@ -443,7 +482,56 @@ try {
   await page.locator('button[title="binary"]').dblclick();
   await page.getByText(/바이너리/).waitFor();
   assert.equal(await page.locator('button.row').count(), 7);
-  await page.locator('select').selectOption('diff');
+  const include = page.getByPlaceholder(/Include/);
+  const exclude = page.getByPlaceholder(/Exclude/);
+  const statusBox = await status.boundingBox();
+  for (const input of [include, exclude]) {
+    const box = await input.boundingBox();
+    assert.equal(box.y, statusBox.y);
+    assert.equal(box.height, statusBox.height);
+  }
+
+  async function assertGlyph(path, expected) {
+    const mark = page.locator(`button[title="${path}"] > b`);
+    assert.deepEqual(
+      await mark.evaluate((el) => {
+        const { color, backgroundColor } = getComputedStyle(el);
+        return [el.textContent, color, backgroundColor];
+      }),
+      expected,
+    );
+  }
+  await assertGlyph('config.ts', [
+    '≠',
+    'rgb(152, 73, 7)',
+    'rgb(255, 243, 230)',
+  ]);
+  await assertGlyph('binary', ['=', 'rgb(100, 107, 118)', 'rgba(0, 0, 0, 0)']);
+
+  const rowPath = (path) => page.locator(`button[title="${path}"]`);
+  for (const [label, shown, hidden] of [
+    ['≠ 내용 다름', 'config.ts', 'binary'],
+    ['■□ 왼쪽에만', 'a', 'b'],
+    ['□■ 오른쪽에만', 'b', 'a'],
+    ['= 동일', 'binary', 'config.ts'],
+  ]) {
+    await chooseStatus(label);
+    assert.equal(await rowPath(shown).count(), 1);
+    assert.equal(await rowPath(hidden).count(), 0);
+  }
+  await chooseStatus('! 오류');
+  assert.equal(await page.locator('button.row').count(), 0);
+  await chooseStatus('◫ 전체');
+  await status.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  assert.ok(await focused(statusItem('± 차이만')));
+  await page.keyboard.press('Enter');
+  await assertStatus('± 차이만');
+  assert.ok(await focused(status));
+  assert.equal(await rowPath('config.ts').count(), 1);
+  assert.equal(await rowPath('a').count(), 1);
+  assert.equal(await rowPath('b').count(), 1);
+  assert.equal(await rowPath('binary').count(), 0);
   await page.getByPlaceholder(/Include/).fill('[');
   await page.getByText(/잘못된 glob/).waitFor();
   await page.getByPlaceholder(/Include/).fill('**/*.ts');
@@ -466,8 +554,6 @@ try {
   const left = preview.getByRole('region', { name: '왼쪽', exact: true });
   const right = preview.getByRole('region', { name: '오른쪽', exact: true });
   const fileRow = (path) => page.locator(`button[title="images/${path}"]`);
-  const include = page.getByPlaceholder(/Include/);
-  const exclude = page.getByPlaceholder(/Exclude/);
   await include.fill('images/**');
   await exclude.fill('**/dist/**');
   const paired = fileRow('pair.WeBp');
@@ -504,7 +590,7 @@ try {
     assert.equal(await paired.getAttribute('aria-pressed'), 'true');
     assert.equal(await include.inputValue(), 'images/**');
     assert.equal(await exclude.inputValue(), '**/dist/**');
-    assert.equal(await page.getByLabel('상태').inputValue(), 'diff');
+    await assertStatus('± 차이만');
     assert.equal(await fileRow('left').getAttribute('aria-expanded'), 'true');
     assert.equal(await fileRow('right').getAttribute('aria-expanded'), 'false');
     assert.equal(await list.evaluate((el) => el.scrollTop), scroll);
@@ -539,7 +625,7 @@ try {
     assert.equal(await highlight.isChecked(), true);
   }
 
-  await page.locator('select').selectOption('all');
+  await chooseStatus('◫ 전체');
   await openPair('same.png');
   assert.equal(await overlays.count(), 0);
   await back.click();
