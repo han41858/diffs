@@ -314,7 +314,10 @@ function App() {
   useEffect(() => {
     if (!native || recent === initialRecent.items) return;
     try {
-      localStorage.setItem(recentKey, JSON.stringify(recent.map((r) => r.paths)));
+      localStorage.setItem(
+        recentKey,
+        JSON.stringify(recent.map((r) => r.paths)),
+      );
       setRecentWarning('');
     } catch {
       setRecentWarning('최근 비교를 저장할 수 없습니다.');
@@ -344,7 +347,10 @@ function App() {
     try {
       const sources =
         entry.sources ??
-        (await Promise.all([fromPath(entry.paths[0]), fromPath(entry.paths[1])]));
+        (await Promise.all([
+          fromPath(entry.paths[0]),
+          fromPath(entry.paths[1]),
+        ]));
       if (id === recentRequest.current) setPair([...sources]);
     } catch (e) {
       if (id === recentRequest.current) fail(String(e));
@@ -508,8 +514,10 @@ function App() {
               onDragLeave={(e) => {
                 if (
                   !native &&
-                  !(e.relatedTarget instanceof Node &&
-                    e.currentTarget.contains(e.relatedTarget))
+                  !(
+                    e.relatedTarget instanceof Node &&
+                    e.currentTarget.contains(e.relatedTarget)
+                  )
                 ) {
                   setHover((side) => (side === i ? -1 : side));
                 }
@@ -520,9 +528,14 @@ function App() {
                 setHover(-1);
                 setChooser(null);
                 if (e.dataTransfer.items[0]?.webkitGetAsEntry()?.isDirectory)
-                  return fail('브라우저에서는 영역을 클릭해 폴더를 선택하세요.');
+                  return fail(
+                    '브라우저에서는 영역을 클릭해 폴더를 선택하세요.',
+                  );
                 try {
-                  setSide(i, fromFiles(Array.from(e.dataTransfer.files), false));
+                  setSide(
+                    i,
+                    fromFiles(Array.from(e.dataTransfer.files), false),
+                  );
                 } catch (err) {
                   fail(String(err));
                 }
@@ -617,7 +630,9 @@ function App() {
                       aria-label={`기록 제거: ${label}`}
                       onClick={() => {
                         recentRequest.current++;
-                        setRecent((old) => old.filter((r) => r.id !== entry.id));
+                        setRecent((old) =>
+                          old.filter((r) => r.id !== entry.id),
+                        );
                       }}
                     >
                       제거

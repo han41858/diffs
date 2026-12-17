@@ -406,7 +406,10 @@ try {
   await newComparison.click();
   assert.equal(await recent.getAttribute('open'), null);
   await recentSummary.click();
-  const recentFolder = recent.getByRole('button', { name: 'a ↔ b', exact: true });
+  const recentFolder = recent.getByRole('button', {
+    name: 'a ↔ b',
+    exact: true,
+  });
   await recentFolder.click();
   await dist.waitFor();
   await newComparison.click();
@@ -414,7 +417,10 @@ try {
   await recentSummary.click();
   await recent.getByRole('button', { name: '기록 제거: a ↔ b' }).click();
   await recent.getByText('최근 비교가 없습니다.').waitFor();
-  assert.match(await readFile(join(dir, 'a', 'config.ts'), 'utf8'), /timeout: 30/);
+  assert.match(
+    await readFile(join(dir, 'a', 'config.ts'), 'utf8'),
+    /timeout: 30/,
+  );
   await recentSummary.click();
 
   async function drop(index, name, path) {
@@ -515,7 +521,10 @@ try {
   assert.equal(await highlight.isDisabled(), true);
   await newComparison.click();
   await drop(0, 'left-config.ts', 'a/config.ts');
-  assert.equal(await zones.nth(0).locator('strong').innerText(), 'left-config.ts');
+  assert.equal(
+    await zones.nth(0).locator('strong').innerText(),
+    'left-config.ts',
+  );
   assert.equal(await zones.nth(1).locator('.zone-trigger').innerText(), prompt);
   await drop(1, 'right-config.ts', 'b/config.ts');
   await page.getByText('1 / 2', { exact: true }).waitFor();
