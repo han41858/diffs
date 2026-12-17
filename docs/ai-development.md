@@ -73,11 +73,25 @@ GitHub는 같은 동시성 그룹에서 대기 중인 실행을 새 요청으로
 - `src-tauri/tests/` 바로 아래에는 Rust 테스트를 추가할 수 있습니다. `tests/`에서는 기존 `browser.mjs` 내용만 수정합니다. 새 파일과 삭제·이름 변경은 차단합니다.
 - 보호 파일 중 `tests/tree.test.mjs`만 독립 리뷰 모델이 후보 HEAD에서 요청해 읽을 수 있습니다. 개발 모델의 직접 조회와 두 모델의 편집은 차단합니다.
 
-워크플로, 정책·검증 파일, 의존성, Tauri 권한과 빌드 설정은 별도 PR로 검토합니다. 게시 전 네트워크가 차단된 Node 24 컨테이너에서 허용된 확장자의 UTF-8 텍스트에 누락된 마지막 줄바꿈만 추가하고 폴더 트리 회귀 테스트를 실행합니다. 필수 검사에서 `npm run format:check`와 `src-tauri`의 `cargo fmt --all --check`로 포맷 위반을 차단합니다. 전체 웹 빌드·브라우저 테스트·Rust 테스트·macOS 컴파일 검사는 PR CI가 담당합니다.
+워크플로, 정책·검증 파일, 의존성, Tauri 권한과 빌드 설정은 별도 PR로 검토합니다. 게시 전 네트워크가 차단된 Node 24 컨테이너에서 변경된 `src/`의 TypeScript·TSX·CSS와 `tests/browser.mjs`에 [후보 포맷 스크립트](../.github/scripts/format-candidate.mjs)로 Prettier를 적용합니다. Rust와 README, 개발 명세에는 누락된 마지막 줄바꿈만 추가합니다. 공통 엔진은 변경 범위를 다시 확인하고 폴더 트리 회귀 테스트를 거친 결과를 커밋합니다. 필수 검사에서 `npm run format:check`와 `src-tauri`의 `cargo fmt --all --check`로 포맷 위반을 차단합니다. 전체 웹 빌드·브라우저 테스트·Rust 테스트·macOS 컴파일 검사는 PR CI가 담당합니다.
+
+### 오프라인 Prettier 갱신
+
+격리 환경에서는 네트워크와 설치 스크립트를 사용하지 않습니다. `.github/vendor/prettier.tgz`는 라이선스와 고지를 포함한 npm 원본입니다. 실행 전 `package-lock.json`의 SHA-512와 대조하고 임시 폴더에서 버전을 확인한 뒤 저장소의 `prettier.config.mjs`를 적용합니다.
+
+Prettier를 변경할 때는 잠금 파일과 함께 패키지를 갱신합니다. 잠금 파일의 다운로드 주소가 공식 npm 레지스트리인지 검토한 뒤 저장소 루트에서 실행합니다.
+
+```sh
+url=$(node -p "require('./package-lock.json').packages['node_modules/prettier'].resolved")
+curl --fail --location "$url" --output .github/vendor/prettier.tgz
+npm ci
+node --test tests/format-candidate.test.mjs
+npm run format:check
+```
 
 ### 필수 포맷 검사 실패 시
 
-격리 이미지에는 Prettier와 rustfmt가 없습니다. UI는 브라우저 테스트 후, Rust는 테스트와 macOS 컴파일 후에 포맷을 검사합니다. 포맷만 실패해도 필수 검사는 실패하고 프리뷰 빌드는 생략합니다.
+격리 환경에서 Prettier를 불러오거나 포맷하는 데 실패하면 게시 전에 중단합니다. rustfmt는 격리 이미지에 없어 CI에서 검사합니다. UI는 브라우저 테스트 후, Rust는 테스트와 macOS 컴파일 후에 포맷을 검사합니다. 포맷만 실패해도 필수 검사는 실패하고 프리뷰 빌드는 생략합니다.
 
 고정된 [엔진의 CI 판정](https://github.com/han41858/ai-dev-workflows/blob/7636bccad6e5dd6768481540ec4150d2ec94562bae103f306852e652d52e431e/src/pipeline.ts#L64-L83)은 실패를 `ci_failed`로 기록합니다. 모델에 CI 로그를 보내거나 자동 보완을 반복하지 않습니다. 일반 재개는 같은 HEAD의 포맷을 바꾸지 않습니다.
 
