@@ -5,12 +5,93 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 
+const url = process.env.TEST_URL || 'http://localhost:5173';
+
+async function testUnreadableRecent(browser) {
+  const key = 'diffs.recent-comparisons';
+  const validEntry = {
+    pair: [
+      { path: '/stored/left', folder: true },
+      { path: '/stored/right', folder: true },
+    ],
+    settings: { mode: 'all', include: '', exclude: '', lastFile: '' },
+  };
+  for (const stored of ['{', JSON.stringify([validEntry, { version: 2 }])]) {
+    const page = await browser.newPage();
+    try {
+      page.setDefaultTimeout(12000);
+      await page.addInitScript(
+        ({ key, stored }) => {
+          localStorage.setItem(key, stored);
+          const paths = ['/sample/left', '/sample/right'];
+          window.isTauri = true;
+          window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+            unregisterListener() {},
+          };
+          window.__TAURI_INTERNALS__ = {
+            metadata: {
+              currentWindow: { label: 'main' },
+              currentWebview: { label: 'main' },
+            },
+            transformCallback: () => 0,
+            unregisterCallback() {},
+            async invoke(command) {
+              switch (command) {
+                case 'plugin:event|listen':
+                  return 0;
+                case 'plugin:event|unlisten':
+                  return;
+                case 'plugin:dialog|open':
+                  return paths.shift();
+                case 'directory':
+                  return true;
+                case 'compare':
+                  return [];
+                default:
+                  throw new Error(`예상하지 않은 Tauri 명령: ${command}`);
+              }
+            },
+          };
+        },
+        { key, stored },
+      );
+      await page.goto(url);
+      const recent = page.locator('details.recent');
+      const summary = recent.locator('summary');
+      const warning = recent.getByRole('alert');
+      await summary.click();
+      await warning.filter({ hasText: '이번 실행에서만' }).waitFor();
+      for (const side of ['왼쪽', '오른쪽']) {
+        await page
+          .getByRole('button', { name: `${side} 비교 항목 선택` })
+          .click();
+        await page
+          .getByRole('button', { name: '폴더 선택', exact: true })
+          .click();
+      }
+      await page.getByRole('button', { name: '새 비교' }).click();
+      await summary.click();
+      await recent
+        .getByRole('button', { name: '폴더: /sample/left ↔ /sample/right' })
+        .waitFor();
+      assert.equal(
+        await page.evaluate((key) => localStorage.getItem(key), key),
+        stored,
+      );
+      await warning.filter({ hasText: '이번 실행에서만' }).waitFor();
+    } finally {
+      await page.close();
+    }
+  }
+}
+
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
 });
 const dir = await mkdtemp(join(tmpdir(), 'diffs-'));
 try {
   await testNativeDrops(browser);
+  await testUnreadableRecent(browser);
   const page = await browser.newPage();
   page.setDefaultTimeout(12000);
   const errors = [];
@@ -18,7 +99,7 @@ try {
     console.error(e);
     errors.push(e);
   });
-  await page.goto(process.env.TEST_URL || 'http://localhost:5173');
+  await page.goto(url);
   for (const side of ['a', 'b']) {
     await mkdir(join(dir, side, 'dist', 'nested'), { recursive: true });
     await writeFile(join(dir, side, 'dist/nested/out.ts'), side);
@@ -104,19 +185,49 @@ try {
   for (let i = 0; i < 30; i++) {
     await writeFile(join(dir, `a/images/filler-${i}.txt`), 'only');
   }
-  async function choose(index, path, folder = true) {
+  const zone = (index) => page.locator('.zone').nth(index);
+  const trigger = (index) => zone(index).locator('.zone-trigger');
+  const prompt = '파일 또는 폴더를 끌어놓거나 클릭하세요';
+  const recent = page.locator('details.recent');
+  const summary = recent.locator('summary');
+  async function choose(index, path, folder = true, keyboard = false) {
+    if (keyboard) await trigger(index).press('Enter');
+    else await trigger(index).click({ position: { x: 8, y: 8 } });
+    const option = zone(index).getByRole('button', {
+      name: folder ? /^폴더 / : /^파일 /,
+    });
     const event = page.waitForEvent('filechooser');
-    await page
-      .locator('.zone')
-      .nth(index)
-      .getByRole('button', { name: folder ? /폴더/ : /파일/ })
-      .click();
+    if (keyboard) {
+      await page.keyboard.press('Tab');
+      if (folder) await page.keyboard.press('Tab');
+      assert.ok(await option.evaluate((el) => el === document.activeElement));
+      await page.keyboard.press('Space');
+    } else {
+      await option.click();
+    }
     await (await event).setFiles(join(dir, path));
   }
-  await choose(0, 'a');
-  await choose(1, 'b/binary', false);
+
+  assert.equal(await page.getByText(prompt, { exact: true }).count(), 2);
+  assert.equal(await recent.getAttribute('open'), null);
+  const firstZone = await zone(0).boundingBox();
+  const secondZone = await zone(1).boundingBox();
+  assert.equal(firstZone.y, secondZone.y);
+  assert.equal(firstZone.height, secondZone.height);
+  assert.ok(Math.abs(firstZone.width - secondZone.width) < 1);
+  assert.equal(secondZone.x - firstZone.x - firstZone.width, 1);
+
+  await trigger(0).click();
+  await page.locator('header').click();
+  assert.equal(await trigger(0).getAttribute('aria-expanded'), 'false');
+  await choose(0, 'a', true, true);
+  await zone(0).getByText('a', { exact: true }).waitFor();
+  assert.equal(await zone(1).getByText(prompt, { exact: true }).count(), 1);
+  await drop(1, 'binary', 'b/binary');
   await page.getByText(/파일끼리/).waitFor();
-  await choose(1, 'b');
+  assert.equal(await zone(0).getByText('a', { exact: true }).count(), 1);
+  assert.equal(await zone(1).getByText('binary', { exact: true }).count(), 1);
+  await choose(1, 'b', true, true);
   const dist = page.locator('button[title="dist"]');
   const nested = page.locator('button[title="dist/nested"]');
   const leaf = page.locator('button[title="dist/nested/out.ts"]');
@@ -136,6 +247,17 @@ try {
   await page.getByText('1 / 1', { exact: true }).waitFor();
   await page.getByText('폴더 목록').click();
   assert.equal(await nested.getAttribute('aria-expanded'), 'true');
+  const newComparison = page.getByRole('button', { name: '새 비교' });
+  const folderRecent = recent.getByRole('button', { name: '폴더: a ↔ b' });
+  await newComparison.click();
+  await summary.click();
+  await folderRecent.click();
+  await leaf.waitFor();
+  assert.equal(await leaf.getAttribute('aria-pressed'), 'true');
+  assert.equal(
+    await page.locator('button[title="images"]').getAttribute('aria-expanded'),
+    'false',
+  );
   await nested.press('ArrowLeft');
   assert.equal(await leaf.count(), 0);
   await page.getByText('모두 펼치기').click();
@@ -366,8 +488,21 @@ try {
   await fileRow('huge.png').dblclick();
   await left.getByRole('alert').filter({ hasText: '8192픽셀' }).waitFor();
   await folderBack.click();
-  const newComparison = page.getByRole('button', { name: '새 비교' });
   await newComparison.click();
+
+  assert.equal(await recent.getAttribute('open'), null);
+  await summary.click();
+  await folderRecent.click();
+  await fileRow('huge.png').waitFor();
+  assert.equal(await include.inputValue(), 'images/**');
+  assert.equal(await exclude.inputValue(), '**/dist/**');
+  assert.equal(await fileRow('huge.png').getAttribute('aria-pressed'), 'true');
+  await newComparison.click();
+  assert.equal(await recent.getAttribute('open'), null);
+  await summary.click();
+  await recent.getByRole('button', { name: '최근 비교 제거' }).click();
+  await recent.getByText('최근 비교가 없습니다.').waitFor();
+  await summary.click();
 
   async function drop(index, name, path) {
     const dataTransfer = await page.evaluateHandle(
@@ -379,10 +514,40 @@ try {
       { name, bytes: [...(await readFile(join(dir, path)))] },
     );
     try {
-      await page
-        .locator('.zone')
-        .nth(index)
-        .dispatchEvent('drop', { dataTransfer });
+      async function dispatch(type) {
+        await zone(index).evaluate(
+          (el, { type, dataTransfer }) => {
+            const { right, top } = el.getBoundingClientRect();
+            const clientX = right - 8;
+            const clientY = top + 8;
+            const target = document.elementFromPoint(clientX, clientY);
+            if (!target || target.closest('.zone') !== el) {
+              throw new Error('영역 모서리의 드롭 대상이 올바르지 않습니다.');
+            }
+            target.dispatchEvent(
+              new DragEvent(type, {
+                bubbles: true,
+                cancelable: true,
+                clientX,
+                clientY,
+                dataTransfer,
+              }),
+            );
+          },
+          { type, dataTransfer },
+        );
+      }
+      await dispatch('dragover');
+      await page.locator('.zone.hover').waitFor();
+      assert.equal(
+        await zone(1 - index).evaluate((el) => el.matches('.hover')),
+        false,
+      );
+      await dispatch('dragleave');
+      await page.locator('.zone.hover').waitFor({ state: 'detached' });
+      await dispatch('dragover');
+      await dispatch('drop');
+      await page.locator('.zone.hover').waitFor({ state: 'detached' });
     } finally {
       await dataTransfer.dispose();
     }
@@ -434,8 +599,16 @@ try {
   await left.getByRole('alert').filter({ hasText: '손상' }).waitFor();
   assert.equal(await highlight.isDisabled(), true);
   await newComparison.click();
-  await choose(0, 'a/config.ts', false);
+  await drop(0, 'left-config.ts', 'a/config.ts');
+  await zone(0).getByText('left-config.ts', { exact: true }).waitFor();
+  assert.equal(await zone(1).getByText(prompt, { exact: true }).count(), 1);
   await choose(1, 'b/config.ts', false);
+  await page.getByText('1 / 2', { exact: true }).waitFor();
+  await newComparison.click();
+  await summary.click();
+  await recent
+    .getByRole('button', { name: '텍스트: left-config.ts ↔ config.ts' })
+    .click();
   await page.getByText('1 / 2', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log('Folder, text, and image comparison smoke test passed');
