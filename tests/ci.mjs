@@ -1,3 +1,4 @@
+import { platforms } from '../.github/scripts/preview.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
@@ -133,7 +134,12 @@ const {
   package: pack,
   publish,
 } = workflow.jobs;
-assert.equal(desktop['runs-on'], 'macos-15');
+assert.equal(desktop['runs-on'], 'xcode-27');
+assert.equal(platforms.macos.runner, desktop['runs-on']);
+assert.equal(
+  desktop.env.DEVELOPER_DIR,
+  '/Applications/Xcode_27.2.app/Contents/Developer',
+);
 assert.deepEqual(planner.needs, ['ui', 'desktop']);
 assert.match(planner.if, /!github.event.pull_request.draft/);
 assert.match(
@@ -167,6 +173,9 @@ const builds = pack.steps.filter(
   (step) => step['working-directory'] === checkout.with.path,
 );
 assert.equal(builds.length, 2);
+assert.equal(builds[0].env.DEVELOPER_DIR, desktop.env.DEVELOPER_DIR);
+assert.ok(builds[0].run.includes(platforms.macos.file));
+assert.match(builds[0].run, /-verify_arch arm64/);
 assert.match(builds[0].run, /ditto -c -k --keepParent/);
 assert.match(builds[0].run, /ditto -x -k/);
 assert.match(builds[1].run, /tauri -- build --ci --no-bundle/);

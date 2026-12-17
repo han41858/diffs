@@ -79,6 +79,7 @@ GitHub의 기능 이름은 원어로 적어 한글 표현과 구분합니다.
 
 플랫폼 라벨이 있으면 그 선택을 우선합니다. 정식 Release의 빌드는 프리뷰 캐시를 쓰지 않으며 Release 첨부나 외부 배포는 수행하지 않습니다.
 
+- macOS 검사와 패키징은 [GitHub의 `xcode-27` 러너](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md)에서 Xcode 27.2와 macOS 27.2 SDK를 사용합니다. Apple Silicon용 `arm64` 실행 파일을 확인하고 `Diffs-macOS-Apple-Silicon.zip`으로 제공합니다. SDK 버전은 앱의 최소 지원 버전이나 러너의 OS 패치 버전과 별개입니다.
 - `package`는 PR HEAD와 플랫폼이 같은 캐시가 있으면 재사용합니다. 없으면 PR HEAD를 직접 체크아웃해 빌드합니다. macOS는 `Diffs.app`의 실행 권한을 보존하기 위해 ditto로 압축하고 다시 풀어 확인합니다. Windows는 WebView2가 필요한 실행 파일을 제공합니다.
 - `publish`는 요청된 파일이 모두 있을 때만 같은 CI 실행에 `diffs-desktop-preview` ZIP 하나를 7일간 공개합니다. 플랫폼별 중간 산출물은 1일간 보관합니다. PR 패키징 오류는 두 필수 검사와 분리합니다. 요청한 프리뷰가 누락되면 Issue의 자동 머지 보류는 유지됩니다. Actions에서 원인을 해결하고 전체 검사를 다시 실행합니다.
 - [프리뷰 요청 연결](../.github/workflows/preview-labels.yml)은 자동 개발 Issue의 플랫폼 라벨을 공통 `preview` 보류와 연결합니다. 늦게 요청하면 같은 저장소의 준비된 AI PR에서 현재 HEAD에 직접 연결된 최신 성공 CI만 다시 요청합니다. 이 작업은 PR 코드를 실행하지 않습니다.

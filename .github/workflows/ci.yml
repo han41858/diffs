@@ -62,7 +62,9 @@ jobs:
 
   desktop:
     name: Rust 테스트 및 macOS 앱 검사
-    runs-on: macos-15
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     timeout-minutes: 20
     defaults:
       run:
@@ -71,6 +73,12 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Apple Silicon 및 macOS SDK 확인
+        run: |
+          sw_vers
+          xcodebuild -version
+          test "$(uname -m)" = arm64
+          test "$(xcrun --sdk macosx --show-sdk-version)" = 27.2
       - name: Rust 의존성 준비
         timeout-minutes: 5
         run: |
@@ -140,6 +148,8 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - name: macOS 앱 빌드 및 ZIP 검증
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
         if: matrix.os == 'macos' && steps.cache.outputs.cache-hit != 'true'
         working-directory: source
         run: |
@@ -150,8 +160,8 @@ jobs:
           test -x "$app/Contents/MacOS/$executable"
           lipo "$app/Contents/MacOS/$executable" -verify_arch arm64
           mkdir -p ../packages
-          ditto -c -k --keepParent "$app" ../packages/Diffs-macOS-arm64.zip
-          ditto -x -k ../packages/Diffs-macOS-arm64.zip "$RUNNER_TEMP/preview-check"
+          ditto -c -k --keepParent "$app" ../packages/Diffs-macOS-Apple-Silicon.zip
+          ditto -x -k ../packages/Diffs-macOS-Apple-Silicon.zip "$RUNNER_TEMP/preview-check"
           test -x "$RUNNER_TEMP/preview-check/Diffs.app/Contents/MacOS/$executable"
       - name: Windows 실행 파일 빌드
         if: matrix.os == 'windows' && steps.cache.outputs.cache-hit != 'true'

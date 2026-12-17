@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 
 export const platforms = {
   windows: { runner: 'windows-2025', file: 'Diffs-Windows-x64.exe' },
-  macos: { runner: 'macos-15', file: 'Diffs-macOS-arm64.zip' },
+  macos: { runner: 'xcode-27', file: 'Diffs-macOS-Apple-Silicon.zip' },
 };
 
 export function targets(labels) {
