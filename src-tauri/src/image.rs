@@ -1,5 +1,19 @@
 use std::path::Path;
 
+pub fn read_image_file(path: &Path) -> Result<Vec<u8>, String> {
+    let invalid = "지원하는 이미지의 절대 경로가 필요합니다.";
+    let root = path
+        .parent()
+        .filter(|root| root.is_absolute())
+        .ok_or(invalid)?;
+    // Keep the final component as supplied so the shared reader rejects trailing separators or dot components.
+    let key = path
+        .to_str()
+        .and_then(|value| value.rsplit(std::path::is_separator).next())
+        .ok_or(invalid)?;
+    read_image(root, key)
+}
+
 pub fn read_image(root: &Path, key: &str) -> Result<Vec<u8>, String> {
     if !root.is_absolute()
         || key

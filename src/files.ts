@@ -81,7 +81,11 @@ export async function readImage(
 ): Promise<ArrayBuffer> {
   const limit = 16 * 1024 * 1024;
   const tooLarge = '이미지는 파일당 16 MiB까지 열 수 있습니다.';
-  if (!source.files) return invoke('read_image', { root: source.path, key });
+  if (!source.files) {
+    return source.folder
+      ? invoke('read_image', { root: source.path, key })
+      : invoke('read_image_file', { path: source.path });
+  }
   const file = source.files.get(key);
   if (!file) throw Error('선택한 이미지 파일을 찾을 수 없습니다.');
   if (file.size > limit) throw Error(tooLarge);

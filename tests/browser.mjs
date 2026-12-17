@@ -1,6 +1,6 @@
 import { testNativeDrops } from './native-drop.mjs';
 import { chromium } from 'playwright-core';
-import { mkdtemp, writeFile, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -366,7 +366,70 @@ try {
   await fileRow('huge.png').dblclick();
   await left.getByRole('alert').filter({ hasText: '8192픽셀' }).waitFor();
   await folderBack.click();
-  await page.getByText('새 비교').click();
+  const newComparison = page.getByRole('button', { name: '새 비교' });
+  await newComparison.click();
+
+  async function drop(index, name, path) {
+    const dataTransfer = await page.evaluateHandle(
+      ({ name, bytes }) => {
+        const data = new DataTransfer();
+        data.items.add(new File([new Uint8Array(bytes)], name));
+        return data;
+      },
+      { name, bytes: [...(await readFile(join(dir, path)))] },
+    );
+    try {
+      await page.locator('.zone').nth(index).dispatchEvent('drop', {
+        dataTransfer,
+      });
+    } finally {
+      await dataTransfer.dispose();
+    }
+  }
+
+  await writeFile(join(dir, 'renamed.PNG'), alphaBase);
+  await choose(0, 'a/images/same.png', false);
+  await choose(1, 'renamed.PNG', false);
+  await preview.locator('input:enabled').waitFor();
+  await left.getByRole('img', { name: 'same.png', exact: true }).waitFor();
+  await right.getByRole('img', { name: 'renamed.PNG', exact: true }).waitFor();
+  assert.equal(await highlight.isChecked(), true);
+  assert.equal(await overlays.count(), 0);
+  await newComparison.click();
+
+  await page.setViewportSize(wideViewport);
+  await choose(0, 'a/images/pixel.png', false);
+  await drop(1, 'changed.PnG', 'b/images/pixel.png');
+  await preview.locator('input:enabled').waitFor();
+  assert.equal(await highlight.isChecked(), true);
+  await assertPixel(left, x, y);
+  await assertPixel(right, x, y);
+  await highlight.uncheck();
+  assert.equal(await overlays.count(), 0);
+  assert.equal(await leftImage.isVisible(), true);
+  assert.equal(await rightImage.isVisible(), true);
+  await newComparison.click();
+  await preview.waitFor({ state: 'detached' });
+  await page.locator('.zone').first().waitFor();
+  assert.equal(await page.locator('.zone.chosen').count(), 0);
+  await page.setViewportSize(originalViewport);
+
+  await choose(0, 'a/config.ts', false);
+  await drop(1, 'other.WeBp', 'b/images/pair.WeBp');
+  await page.getByRole('alert').filter({ hasText: '이미지와 텍스트' }).waitFor();
+  assert.equal(await preview.count(), 0);
+  await choose(0, 'b/images/photo.JpEg', false);
+  await preview.locator('input:enabled').waitFor();
+  await left.getByText('원본: 4 × 5 px', { exact: true }).waitFor();
+  await right.getByText('원본: 3 × 2 px', { exact: true }).waitFor();
+  assert.equal(await highlight.isChecked(), true);
+  await newComparison.click();
+
+  await choose(0, 'a/images/broken.png', false);
+  await choose(1, 'renamed.PNG', false);
+  await left.getByRole('alert').filter({ hasText: '손상' }).waitFor();
+  assert.equal(await highlight.isDisabled(), true);
+  await newComparison.click();
   await choose(0, 'a/config.ts', false);
   await choose(1, 'b/config.ts', false);
   await page.getByText('1 / 2', { exact: true }).waitFor();

@@ -263,14 +263,14 @@ function App() {
   const [pair, setPair] = useState<Pair>([null, null]);
   const [rows, setRows] = useState<Row[] | null>(null);
   const [text, setText] = useState<[string, string] | null>(null);
-  const [image, setImage] = useState<Row | null>(null);
+  const [image, setImage] = useState<Pair | null>(null);
   const detail = !!(text || image);
   const [key, setKey] = useState('');
   const [error, fail] = useState('');
   const [busy, setBusy] = useState(false);
   const [hover, setHover] = useState(-1);
   const generation = useRef(0);
-  const home = !rows && !text;
+  const home = !rows && !detail;
   function setSide(i: number, s: Source | null) {
     fail('');
     setPair((old) => (i === 0 ? [s, old[1]] : [old[0], s]));
@@ -337,6 +337,7 @@ function App() {
     setRows(null);
     setText(null);
     setImage(null);
+    setKey('');
     fail('');
     const [a, b] = pair;
     if (!a || !b) return;
@@ -344,21 +345,32 @@ function App() {
       return fail(
         '파일끼리 또는 폴더끼리 비교할 수 있습니다. 한쪽을 교체하세요.',
       );
+    if (!a.folder) {
+      const leftType = imageType(a.path);
+      const rightType = imageType(b.path);
+      if (leftType && rightType) {
+        setImage([a, b]);
+        return;
+      }
+      if (leftType || rightType) {
+        return fail(
+          '이미지와 텍스트는 함께 비교할 수 없습니다. PNG, JPEG, WebP 정지 이미지 두 개 또는 텍스트 두 개를 선택하세요.',
+        );
+      }
+    }
     void run(a, b);
   }, [pair]);
   function back() {
     generation.current++;
     setBusy(false);
     fail('');
-    if (detail && rows) {
-      setText(null);
-      setImage(null);
-      setKey('');
-    } else {
+    setText(null);
+    setImage(null);
+    setKey('');
+    if (!detail || !rows) {
       setRows(null);
-      setText(null);
       setPair([null, null]);
-      setKey('');
+      setHover(-1);
     }
   }
   return (
@@ -480,7 +492,7 @@ function App() {
                 setBusy(false);
                 fail('');
                 setKey(r.path);
-                setImage(r);
+                setImage([r.left ? pair[0] : null, r.right ? pair[1] : null]);
                 return;
               }
               if (!r.left || !r.right)
@@ -490,13 +502,7 @@ function App() {
           />
         </div>
       )}
-      {image && (
-        <ImageView
-          key={image.path}
-          path={image.path}
-          sources={[image.left ? pair[0] : null, image.right ? pair[1] : null]}
-        />
-      )}
+      {image && <ImageView key={key} path={key} sources={image} />}
       {text && (
         <Suspense fallback={<p>편집기 준비 중…</p>}>
           <Text values={text} />
