@@ -292,6 +292,237 @@ async function testNativeDropPairs(browser, images) {
   }
 }
 
+async function testFolderRefresh(browser) {
+  const roots = ['/sample/left', '/sample/right'];
+  const info = { size: 3, modified: 1700000000000 };
+  const file = (path, status = 'changed') => ({
+    path,
+    status,
+    left: status === 'right' ? undefined : info,
+    right: status === 'left' ? undefined : info,
+  });
+  const dir = (path) => ({
+    path,
+    status: 'same',
+    left_dir: true,
+    right_dir: true,
+  });
+  const unchanged = [
+    dir('src'),
+    dir('docs'),
+    dir('dist'),
+    dir('tmp'),
+    file('docs/guide.md'),
+    file('dist/build.ts'),
+    file('tmp/cache.md'),
+    file('src/ignore.txt'),
+    file('src/n.md'),
+    ...Array.from({ length: 40 }, (_, i) => file(`src/filler-${i}.ts`)),
+  ];
+  const initial = [
+    ...unchanged,
+    file('src/delete.ts'),
+    file('src/m.ts', 'same'),
+    file('src/z.ts', 'left'),
+  ];
+  const added = [...unchanged, file('src/a.ts'), file('src/b.md')];
+  for (const [platform, key] of [
+    ['MacIntel', 'Meta+r'],
+    ['Win32', 'Control+r'],
+  ]) {
+    const page = await browser.newPage();
+    try {
+      page.setDefaultTimeout(12000);
+      await page.addInitScript(
+        ({ platform, roots, initial }) => {
+          Object.defineProperty(navigator, 'platform', { value: platform });
+          const mock = { calls: [], pending: null, prevented: false };
+          window.folderRefreshMock = mock;
+          window.addEventListener(
+            'keydown',
+            (event) => {
+              if (event.key.toLowerCase() === 'r' || event.key === 'F5') {
+                setTimeout(() => {
+                  mock.prevented = event.defaultPrevented;
+                });
+              }
+            },
+            true,
+          );
+          const paths = [...roots];
+          window.isTauri = true;
+          window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+          window.__TAURI_INTERNALS__ = {
+            metadata: {
+              currentWindow: { label: 'main' },
+              currentWebview: { label: 'main' },
+            },
+            transformCallback: () => 0,
+            unregisterCallback() {},
+            async invoke(command, args) {
+              switch (command) {
+                case 'plugin:event|listen':
+                  return 0;
+                case 'plugin:event|unlisten':
+                  return;
+                case 'plugin:dialog|open':
+                  return paths.shift();
+                case 'directory':
+                  return true;
+                case 'compare':
+                  mock.calls.push([args.left, args.right]);
+                  if (mock.calls.length === 1) return initial;
+                  return new Promise((resolve, reject) => {
+                    mock.pending = { resolve, reject };
+                  });
+                default:
+                  throw Error(`예상하지 않은 Tauri 명령: ${command}`);
+              }
+            },
+          };
+        },
+        { platform, roots, initial },
+      );
+      await page.goto(url);
+      for (const side of ['왼쪽', '오른쪽']) {
+        await page
+          .getByRole('button', { name: `${side} 비교 항목 선택` })
+          .click();
+        await page
+          .getByRole('button', { name: '폴더 선택', exact: true })
+          .click();
+      }
+      const list = page.locator('.folder .list');
+      const row = (path) => list.locator(`button[data-row-path="${path}"]`);
+      const focusPath = () =>
+        page.evaluate(() => document.activeElement?.dataset.rowPath);
+      const refresh = page.getByRole('button', {
+        name: '새로 고침',
+        exact: true,
+      });
+      const progress = page.getByRole('status').filter({ hasText: '비교 중' });
+      const calls = () => page.evaluate(() => window.folderRefreshMock.calls);
+      async function shortcut(key) {
+        await page.evaluate(() => {
+          window.folderRefreshMock.prevented = false;
+        });
+        await page.keyboard.press(key);
+        await page.waitForFunction(() => window.folderRefreshMock.prevented);
+      }
+      async function respond(result) {
+        await page.waitForFunction(() => window.folderRefreshMock.pending);
+        await page.evaluate((result) => {
+          const mock = window.folderRefreshMock;
+          const { resolve, reject } = mock.pending;
+          mock.pending = null;
+          if (typeof result === 'string') reject(result);
+          else resolve(result);
+        }, result);
+        await progress.waitFor({ state: 'hidden' });
+      }
+
+      await row('src').click();
+      const target = row('src/m.ts');
+      await target.click();
+      const rowIndex = () =>
+        target.evaluate((element) =>
+          Array.from(element.parentElement.children).indexOf(element),
+        );
+      const oldIndex = await rowIndex();
+      await shortcut(key);
+      await progress.waitFor();
+      assert.equal(await target.locator('b').textContent(), '=');
+      assert.equal(await row('src/delete.ts').count(), 1);
+      assert.equal(await row('src/a.ts').count(), 0);
+      assert.equal(await focusPath(), 'src/m.ts');
+      await shortcut(key);
+      assert.deepEqual(await calls(), [roots, roots]);
+      await respond([...added, file('src/m.ts'), file('src/z.ts', 'left')]);
+      assert.notEqual(await rowIndex(), oldIndex);
+      assert.equal(await target.locator('b').textContent(), '≠');
+      assert.equal(await target.getAttribute('aria-pressed'), 'true');
+      assert.equal(await row('src/delete.ts').count(), 0);
+      assert.equal(await row('src/a.ts').count(), 1);
+      assert.equal(await focusPath(), 'src/m.ts');
+      if (platform === 'MacIntel') continue;
+
+      const include = '**/*.ts\n**/*.md';
+      const exclude = '**/dist/**\n**/tmp/**';
+      await setGlob(page, 'Include', include);
+      await setGlob(page, 'Exclude', exclude);
+      await page.getByRole('button', { name: /^상태:/ }).click();
+      await page.getByRole('menuitemradio', { name: /차이만/ }).click();
+      await row('docs').click();
+      await target.click();
+      await page.getByRole('button', { name: '좌우 바꾸기' }).click();
+      const scrollTop = await list.evaluate((element) => {
+        element.scrollTop = 160;
+        return element.scrollTop;
+      });
+      assert.ok(scrollTop > 0);
+      const reversed = [roots[1], roots[0]];
+      const swappedRows = [...added, file('src/z.ts', 'right')];
+      await refresh.click();
+      await progress.waitFor();
+      assert.deepEqual(await calls(), [roots, roots, reversed]);
+      await respond([...swappedRows, file('src/m.ts')]);
+      assert.equal(
+        await list.evaluate((element) => element.scrollTop),
+        scrollTop,
+      );
+      assert.equal(await target.getAttribute('aria-pressed'), 'true');
+      assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
+      assert.equal(await row('docs').getAttribute('aria-expanded'), 'false');
+      assert.equal(await row('docs/guide.md').count(), 0);
+      assert.equal(await row('src/z.ts').locator('b').textContent(), '□■');
+      for (const path of ['dist/build.ts', 'tmp/cache.md', 'src/ignore.txt']) {
+        assert.equal(await row(path).count(), 0);
+      }
+      await assertGlob(page, 'Include', include);
+      await assertGlob(page, 'Exclude', exclude);
+      await page.getByRole('button', { name: /^상태:.*차이만/ }).waitFor();
+
+      await target.focus();
+      await shortcut('F5');
+      await progress.waitFor();
+      await respond([...swappedRows, file('src/m.ts', 'same')]);
+      assert.equal(await target.count(), 0);
+      assert.equal(await focusPath(), 'src/n.md');
+
+      await shortcut(key);
+      await progress.waitFor();
+      await respond('폴더를 읽을 수 없습니다.');
+      const error = page
+        .getByRole('alert')
+        .filter({ hasText: '읽을 수 없습니다' });
+      await error.waitFor();
+      assert.equal(await row('src/n.md').count(), 1);
+      assert.equal(await focusPath(), 'src/n.md');
+
+      await shortcut('F5');
+      await progress.waitFor();
+      await respond([]);
+      await list.getByText('표시할 파일이 없습니다.').waitFor();
+      assert.equal(
+        await refresh.evaluate((button) => button === document.activeElement),
+        true,
+      );
+      assert.equal(await error.count(), 0);
+      assert.deepEqual(await calls(), [
+        roots,
+        roots,
+        reversed,
+        reversed,
+        reversed,
+        reversed,
+      ]);
+    } finally {
+      await page.close();
+    }
+  }
+  console.log('Synthetic Tauri folder refresh test passed');
+}
+
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
 });
@@ -299,6 +530,7 @@ const dir = await mkdtemp(join(tmpdir(), 'diffs-'));
 try {
   await testNativeDrops(browser);
   await testRecentStorage(browser);
+  await testFolderRefresh(browser);
   const page = await browser.newPage();
   page.setDefaultTimeout(12000);
   const errors = [];

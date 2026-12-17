@@ -283,6 +283,8 @@ function Listing({
   swapped,
   configure: saveSettings,
   show,
+  busy,
+  refresh,
 }: {
   rows: Row[];
   active: boolean;
@@ -290,9 +292,70 @@ function Listing({
   swapped: boolean;
   configure: (settings: FolderSettings) => void;
   show: (row: Row) => void;
+  busy: boolean;
+  refresh?: (beforeReplace: () => void) => void;
 }) {
   const list = useRef<HTMLElement>(null);
   const scroll = useRef({ top: 0, left: 0 });
+  const refreshButton = useRef<HTMLButtonElement>(null);
+  const restoreRefreshPosition = useRef<(() => void) | null>(null);
+
+  const requestRefresh = useCallback(() => {
+    if (busy || !refresh) return;
+    refresh(() => {
+      const element = list.current;
+      if (!element) return;
+      // Capture the latest position, including any navigation during the scan.
+      const position = { top: element.scrollTop, left: element.scrollLeft };
+      const focused = document.activeElement;
+      const path =
+        focused instanceof HTMLButtonElement &&
+        focused.parentElement === element
+          ? focused.dataset.rowPath
+          : undefined;
+      const selector = 'button[data-row-path]';
+      const index =
+        path === undefined
+          ? -1
+          : Array.from(element.querySelectorAll(selector)).indexOf(focused!);
+
+      restoreRefreshPosition.current = () => {
+        element.scrollTo(position);
+        if (path === undefined) return;
+        const displayed = Array.from(
+          element.querySelectorAll<HTMLButtonElement>(selector),
+        );
+        const row =
+          displayed.find((button) => button.dataset.rowPath === path) ??
+          displayed[Math.min(index, displayed.length - 1)];
+        (row ?? refreshButton.current)?.focus({ preventScroll: true });
+        row?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      };
+    });
+  }, [busy, refresh]);
+
+  useLayoutEffect(() => {
+    const restore = restoreRefreshPosition.current;
+    restoreRefreshPosition.current = null;
+    restore?.();
+  }, [rows]);
+
+  useEffect(() => {
+    if (!active || !refresh) return;
+    const mac = navigator.platform.startsWith('Mac');
+    function handleRefresh(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.altKey || event.shiftKey) return;
+      const r = event.key.toLowerCase() === 'r';
+      const reload = mac
+        ? event.metaKey && !event.ctrlKey && r
+        : !event.metaKey && (event.ctrlKey ? r : event.key === 'F5');
+      if (!reload) return;
+      event.preventDefault();
+      if (!event.repeat && !event.isComposing) requestRefresh();
+    }
+    window.addEventListener('keydown', handleRefresh);
+    return () => window.removeEventListener('keydown', handleRefresh);
+  }, [active, refresh, requestRefresh]);
   useLayoutEffect(() => {
     if (active) list.current?.scrollTo(scroll.current);
   }, [active]);
@@ -407,6 +470,16 @@ function Listing({
             <button onClick={() => expandAll(false)}>모두 접기</button>
           </>
         )}
+        {refresh && (
+          <button
+            type="button"
+            ref={refreshButton}
+            aria-disabled={busy}
+            onClick={requestRefresh}
+          >
+            새로 고침
+          </button>
+        )}
         {visible.length} / {rows.length}개
       </div>
       <section className="list" ref={list}>
@@ -434,6 +507,7 @@ function Listing({
               <button
                 className={'row ' + status + (r.folder ? ' directory' : '')}
                 key={r.path}
+                data-row-path={r.path}
                 title={r.error || r.path}
                 aria-expanded={expandable ? opened : undefined}
                 ref={selected === r.path ? selectedRow : undefined}
@@ -599,14 +673,32 @@ function App() {
       listen.then((stop) => stop());
     };
   }, [applyDrop, home]);
-  async function run(a: Source, b: Source, path = '') {
+  async function run(
+    a: Source,
+    b: Source,
+    path = '',
+    refresh?: { swapped: boolean; beforeReplace: () => void },
+  ) {
     const id = ++generation.current;
     setBusy(true);
     fail('');
     try {
       if (a.folder && !path) {
-        const result = await compare(a, b);
-        if (id === generation.current) setRows(result);
+        const result = await (refresh?.swapped ? compare(b, a) : compare(a, b));
+        if (id !== generation.current) return;
+        // Keep stored rows in input order, independent of the display direction.
+        const next = refresh?.swapped
+          ? result.map((row) => ({
+              ...row,
+              left: row.right,
+              right: row.left,
+              left_dir: row.right_dir,
+              right_dir: row.left_dir,
+              status: opposite(row.status),
+            }))
+          : result;
+        refresh?.beforeReplace();
+        setRows(next);
       } else {
         const values = await Promise.all([read(a, path), read(b, path)]);
         if (id === generation.current) {
@@ -896,6 +988,13 @@ function App() {
             settings={settings}
             swapped={swapped}
             configure={configure}
+            busy={busy}
+            refresh={
+              native
+                ? (beforeReplace) =>
+                    void run(pair[0]!, pair[1]!, '', { swapped, beforeReplace })
+                : undefined
+            }
             show={(r) => {
               if (r.error) return fail(r.error);
               if (imageType(r.path) && (r.left || r.right)) {
