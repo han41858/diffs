@@ -192,6 +192,87 @@ function StatusFilter({
   );
 }
 
+function GlobFilter({
+  label,
+  patterns,
+  onChange,
+}: {
+  label: string;
+  patterns: string[];
+  onChange: (patterns: string[]) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const editorId = useId();
+
+  useLayoutEffect(() => {
+    if (open) editor.current?.focus({ preventScroll: true });
+  }, [open]);
+
+  function close() {
+    trigger.current?.focus({ preventScroll: true });
+    setOpen(false);
+  }
+
+  return (
+    <div
+      className="glob-filter"
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      }}
+      onKeyDown={(event) => {
+        if (
+          !open ||
+          event.key !== 'Escape' ||
+          event.defaultPrevented ||
+          event.repeat ||
+          event.nativeEvent.isComposing
+        )
+          return;
+        event.preventDefault();
+        close();
+      }}
+    >
+      <button
+        type="button"
+        ref={trigger}
+        aria-expanded={open}
+        aria-controls={open ? editorId : undefined}
+        onMouseDown={(event) => {
+          if (open) event.preventDefault();
+        }}
+        onClick={() => {
+          if (open) close();
+          else setOpen(true);
+        }}
+      >
+        {label}
+        <ChevronDown size={14} aria-hidden="true" />
+      </button>
+      {open && (
+        <div className="glob-editor" id={editorId}>
+          <small id={`${editorId}-hint`}>
+            한 줄에 glob 패턴 하나씩 입력하세요.
+          </small>
+          <textarea
+            ref={editor}
+            aria-label={`${label} 패턴`}
+            aria-describedby={`${editorId}-hint`}
+            rows={5}
+            value={patterns.join('\n')}
+            onChange={(event) => onChange(event.target.value.split('\n'))}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function nonBlankPatterns(patterns: string[]) {
+  return patterns.filter((pattern) => pattern.trim() !== '');
+}
+
 function Listing({
   rows,
   active,
@@ -245,7 +326,10 @@ function Listing({
     selectedRow.current?.scrollIntoView({ block: 'nearest' });
   }, []);
   const [collapsed, setCollapsed] = useState(new Set<string>());
-  const filtering = mode !== 'all' || !!include || !!exclude;
+  const includes = useMemo(() => nonBlankPatterns(include), [include]);
+  const excludes = useMemo(() => nonBlankPatterns(exclude), [exclude]);
+  const filtering =
+    mode !== 'all' || includes.length > 0 || excludes.length > 0;
   useEffect(() => {
     setCollapsed(new Set());
   }, [mode, include, exclude]);
@@ -265,8 +349,8 @@ function Listing({
     if (!filtering) return tree;
     try {
       const options = { dot: true, strictBrackets: true, nonegate: true };
-      const yes = include ? match(include, options) : () => true;
-      const no = exclude ? match(exclude, options) : () => false;
+      const included = includes.map((pattern) => match(pattern, options));
+      const excluded = excludes.map((pattern) => match(pattern, options));
       return filterTree(
         tree,
         (r) =>
@@ -274,13 +358,13 @@ function Listing({
             (mode === 'diff'
               ? ['left', 'right', 'changed'].includes(r.status)
               : r.status === mode)) &&
-          yes(r.path) &&
-          !no(r.path),
+          (!included.length || included.some((test) => test(r.path))) &&
+          !excluded.some((test) => test(r.path)),
       );
     } catch {
       return null;
     }
-  }, [mode, tree, include, exclude, filtering]);
+  }, [mode, tree, includes, excludes, filtering]);
   const visible = visibleRows(filtered ?? [], expanded);
   const folders = useMemo(
     () => rows.filter((r) => r.left_dir || r.right_dir).map((r) => r.path),
@@ -298,19 +382,15 @@ function Listing({
             mode={mode}
             onChange={(mode) => configure({ ...settings, mode })}
           />
-          <input
-            placeholder="Include  **/*.ts"
-            value={include}
-            onChange={(e) =>
-              configure({ ...settings, include: e.target.value })
-            }
+          <GlobFilter
+            label="Include"
+            patterns={include}
+            onChange={(include) => configure({ ...settings, include })}
           />
-          <input
-            placeholder="Exclude  **/dist/**"
-            value={exclude}
-            onChange={(e) =>
-              configure({ ...settings, exclude: e.target.value })
-            }
+          <GlobFilter
+            label="Exclude"
+            patterns={exclude}
+            onChange={(exclude) => configure({ ...settings, exclude })}
           />
         </div>
         <span className="spacer" />
