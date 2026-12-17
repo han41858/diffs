@@ -1,16 +1,22 @@
 name: 프리뷰 요청 연결
 on:
+  pull_request_target:
+    types: [labeled]
   issues:
     types: [labeled]
 permissions: {}
 concurrency:
-  group: preview-request-${{ github.event.issue.number }}
+  group: preview-request-${{ github.event.issue.number || github.event.pull_request.number }}-${{ github.event.label.name }}
   cancel-in-progress: false
 jobs:
   request:
     name: 프리뷰 확인 보류 및 최신 검사 연결
     if: >-
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name == 'issues' ||
+       (github.event.pull_request.base.ref == github.event.repository.default_branch &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        !github.event.pull_request.draft)) &&
       contains(fromJSON('["preview","preview:windows","preview:macos"]'), github.event.label.name)
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -26,18 +32,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           ISSUE: ${{ github.event.issue.number }}
+          PR: ${{ github.event.pull_request.number }}
           BASE: ${{ github.event.repository.default_branch }}
         run: |
-          labels=$(gh api "repos/$REPO/issues/$ISSUE" --jq '.labels[].name')
-          grep -Eq '^preview(:(windows|macos))?$' <<< "$labels" || exit 0
-          if ! grep -qx preview <<< "$labels"; then
-            gh api "repos/$REPO/issues/$ISSUE/labels" -f 'labels[]=preview' --silent
+          if [[ "$GITHUB_EVENT_NAME" == issues ]]; then
+            labels=$(gh api "repos/$REPO/issues/$ISSUE" --jq '.labels[].name')
+            grep -Eq '^preview(:(windows|macos))?$' <<< "$labels" || exit 0
+            if ! grep -qx preview <<< "$labels"; then
+              gh api "repos/$REPO/issues/$ISSUE/labels" -f 'labels[]=preview' --silent
+            fi
+            pr=$(gh api -X GET "repos/$REPO/pulls" -f state=open -f base="$BASE" \
+              -f head="${REPO%/*}:ai/issue-$ISSUE" --jq '.[0] // empty')
+          else
+            pr=$(gh api "repos/$REPO/pulls/$PR")
           fi
-          branch="ai/issue-$ISSUE"
-          pr=$(gh api -X GET "repos/$REPO/pulls" -f state=open -f base="$BASE" \
-            -f head="${REPO%/*}:$branch" --jq '.[0] // empty')
           [[ -n "$pr" ]] || exit 0
-          jq -e '.draft == false and .head.repo.full_name == env.REPO' <<< "$pr" >/dev/null || exit 0
+          jq -e '.state == "open" and .draft == false and .base.ref == env.BASE and
+            .head.repo.full_name == env.REPO' <<< "$pr" >/dev/null || exit 0
+          branch=$(jq -r .head.ref <<< "$pr")
           sha=$(jq -r .head.sha <<< "$pr")
           run=$(gh api -X GET "repos/$REPO/actions/workflows/ci.yml/runs" \
             -f head_sha="$sha" -f event=pull_request -f branch="$branch" \
@@ -46,6 +58,13 @@ jobs:
           id=$(jq -r --argjson number "$(jq .number <<< "$pr")" \
             'select(.status == "completed" and .conclusion == "success" and
               .head_repository.full_name == env.REPO and any(.pull_requests[]; .number == $number)) | .id' <<< "$run")
-          if [[ -n "$id" ]]; then
+          [[ -n "$id" ]] || exit 0
+          # AI checks must both belong to the newest run attempt.
+          if [[ "$branch" =~ ^ai/issue-[1-9][0-9]*$ ]]; then
             gh api -X POST "repos/$REPO/actions/runs/$id/rerun" --silent
+          else
+            job=$(gh api "repos/$REPO/actions/runs/$id/jobs?filter=latest" \
+              --jq '.jobs[] | select(.name == "데스크톱 빌드 대상 확인" and .conclusion == "success") | .id')
+            [[ "$job" =~ ^[0-9]+$ ]]
+            gh api -X POST "repos/$REPO/actions/jobs/$job/rerun" --silent
           fi

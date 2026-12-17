@@ -32,7 +32,7 @@ const checks = main.rules.find(
 assert.equal(checks.strict_required_status_checks_policy, true);
 assert.deepEqual(workflow.on, {
   pull_request: {
-    types: ['opened', 'synchronize', 'reopened', 'ready_for_review', 'labeled'],
+    types: ['opened', 'synchronize', 'reopened', 'ready_for_review'],
   },
   release: { types: ['published'] },
   merge_group: null,
@@ -204,7 +204,16 @@ assert.equal(upload.with['if-no-files-found'], 'error');
 assert.ok(docs.includes(policy.preview.artifact));
 assert.ok(docs.includes('Diffs.app'));
 const labelFlow = parse(read('.github/workflows/preview-labels.yml'));
-assert.deepEqual(labelFlow.on, { issues: { types: ['labeled'] } });
+assert.deepEqual(labelFlow.on, {
+  issues: { types: ['labeled'] },
+  pull_request_target: { types: ['labeled'] },
+});
+const request = labelFlow.jobs.request;
+assert.match(request.if, /head.repo.full_name == github.repository/);
+assert.match(request.if, /base.ref == github.event.repository.default_branch/);
+assert.ok(request.steps[0].run.includes(planner.name));
+assert.match(request.steps[0].run, /actions\/jobs\/\$job\/rerun/);
+assert.match(request.steps[0].run, /actions\/runs\/\$id\/rerun/);
 assert.equal(labelFlow.jobs.request.steps.length, 1);
 assert.equal(labelFlow.jobs.request.steps[0].uses, undefined);
 assert.ok(labelFlow.jobs.request['timeout-minutes'] > 0);

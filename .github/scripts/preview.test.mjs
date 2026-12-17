@@ -5,6 +5,7 @@ import { targets, plan } from './preview.mjs';
 const repo = { full_name: 'han41858/diffs' };
 const pr = {
   number: 12,
+  state: 'open',
   base: { repo, sha: 'base' },
   head: { repo, ref: 'ai/issue-7', sha: 'head' },
   draft: false,
@@ -24,6 +25,7 @@ function fixture(labels, overrides = {}) {
   };
   const encoded = Buffer.from(JSON.stringify({ engine })).toString('base64');
   return async (path) => {
+    if (path === '/pulls/12') return pr;
     if (path === '/issues/7')
       return { state: 'open', labels: labels.map((name) => ({ name })) };
     assert.equal(path, '/issues/7/comments?per_page=100&page=1');
@@ -78,7 +80,10 @@ test('AI 이슈의 독립 리뷰와 검증은 정확한 후보에만 적용한�
     { pullNumber: 13 },
     { issue: 8 },
   ]) {
-    assert.deepEqual(await plan(event, fixture(labels, change)), []);
+    await assert.rejects(
+      plan(event, fixture(labels, change), { retries: 0 }),
+      /독립 리뷰/,
+    );
   }
   assert.deepEqual(await plan(event, fixture([...labels, 'ai:stop'])), []);
 });
@@ -89,11 +94,19 @@ test('일반 PR에서 직접 요청하면 Issue 조회 없이 해당 앱만 빌�
     head: { ...pr.head, ref: 'feature/test' },
     labels: [{ name: 'preview:windows' }],
   };
-  assert.deepEqual(await plan({ ...event, pull_request: regular }), [
-    'windows',
-  ]);
+  const request = { ...event, pull_request: { ...regular, labels: [] } };
   assert.deepEqual(
-    await plan({ ...event, pull_request: { ...regular, labels: [] } }),
+    await plan(request, async (path) => {
+      assert.equal(path, '/pulls/12');
+      return regular;
+    }),
+    ['windows'],
+  );
+  assert.deepEqual(
+    await plan(
+      { ...event, pull_request: regular },
+      async () => request.pull_request,
+    ),
     [],
   );
 });
@@ -106,6 +119,58 @@ test('두 번째 페이지의 리뷰 기록도 확인하고 중복은 거부한�
       if (!path.endsWith('&page=1')) return read(path);
       return [...Array(99).fill({}), duplicate ? (await read(path))[0] : {}];
     };
-    assert.deepEqual(await plan(event, paged), duplicate ? [] : ['windows']);
+    const result = plan(event, paged, { retries: 0 });
+    if (duplicate) await assert.rejects(result, /독립 리뷰/);
+    else assert.deepEqual(await result, ['windows']);
   }
+});
+
+test('보완 푸시 뒤 늦게 기록된 리뷰를 기다리고 최신 플랫폼만 고른다', async () => {
+  let waits = 0;
+  const api = (path) =>
+    waits === 2
+      ? fixture(['preview:macos'])(path)
+      : fixture(['preview'], { reviewed: null })(path);
+  const result = await plan(event, api, {
+    retries: 2,
+    wait(ms) {
+      assert.equal(ms, 30000);
+      waits++;
+    },
+  });
+  assert.deepEqual(result, ['macos']);
+  assert.equal(waits, 2);
+});
+
+test('리뷰 대기 중 중단, 라벨 제거, HEAD 또는 기준 변경 시 패키징하지 않는다', async () => {
+  for (const next of [
+    fixture(['preview', 'ai:stop']),
+    fixture([]),
+    async () => ({ ...pr, head: { ...pr.head, sha: 'new' } }),
+    async () => ({ ...pr, base: { ...pr.base, sha: 'new' } }),
+  ]) {
+    let api = fixture(['preview'], { reviewed: null });
+    assert.deepEqual(
+      await plan(event, (path) => api(path), {
+        retries: 1,
+        wait() {
+          api = next;
+        },
+      }),
+      [],
+    );
+  }
+});
+
+test('리뷰 대기가 끝나면 재실행 방법을 오류로 표시한다', async () => {
+  let waits = 0;
+  await assert.rejects(
+    plan(event, fixture(['preview'], { reviewed: null }), {
+      wait() {
+        waits++;
+      },
+    }),
+    /필수 검사 전체/,
+  );
+  assert.equal(waits, 20);
 });

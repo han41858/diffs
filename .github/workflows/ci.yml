@@ -2,7 +2,7 @@ name: 필수 검사
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    types: [opened, synchronize, reopened, ready_for_review]
   release:
     types: [published]
   merge_group:
@@ -99,7 +99,7 @@ jobs:
       (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
-    timeout-minutes: 4
+    timeout-minutes: 13
     permissions:
       contents: read
       issues: read

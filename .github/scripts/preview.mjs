@@ -1,4 +1,5 @@
 import { appendFileSync, readFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 export const platforms = {
@@ -42,34 +43,53 @@ export function approvedCandidate(comments, issue, pr) {
   );
 }
 
-export async function plan(event, api) {
+async function commentsFor(api, id) {
+  const comments = [];
+  for (let page = 1; ; page++) {
+    const batch = await api(`/issues/${id}/comments?per_page=100&page=${page}`);
+    comments.push(...batch);
+    if (batch.length < 100) return comments;
+  }
+}
+
+// The engine can publish a repair before recording its independent review.
+// Reruns also retain the original event payload, including stale labels.
+export async function plan(event, api, { retries = 20, wait = delay } = {}) {
   if (event.release?.published_at && !event.release.prerelease)
     return Object.keys(platforms);
   const pr = event.pull_request;
   if (!pr || pr.draft || pr.head.repo?.full_name !== event.repository.full_name)
     return [];
-  const labels = pr.labels.map((l) => l.name);
   const ai = /^ai\/issue-([1-9]\d*)$/.exec(pr.head.ref);
-  if (ai) {
+  for (let attempt = 0; ; attempt++) {
+    const current = await api('/pulls/' + pr.number);
+    if (
+      current.state !== 'open' ||
+      current.draft ||
+      current.head.sha !== pr.head.sha ||
+      current.base.sha !== pr.base.sha ||
+      current.head.ref !== pr.head.ref ||
+      current.base.ref !== pr.base.ref ||
+      current.head.repo?.full_name !== event.repository.full_name
+    )
+      return [];
+    const labels = current.labels.map((l) => l.name);
+    if (!ai) return targets(labels);
     const id = Number(ai[1]);
     const issue = await api('/issues/' + id);
     if (issue.state !== 'open' || issue.pull_request) return [];
     const names = issue.labels.map((l) => l.name);
     if (names.includes('ai:stop')) return [];
-    labels.push(...names);
-    if (targets(labels).length) {
-      const comments = [];
-      for (let page = 1; ; page++) {
-        const batch = await api(
-          `/issues/${id}/comments?per_page=100&page=${page}`,
-        );
-        comments.push(...batch);
-        if (batch.length < 100) break;
-      }
-      if (!approvedCandidate(comments, id, pr)) return [];
+    const selected = targets([...labels, ...names]);
+    if (!selected.length) return [];
+    if (approvedCandidate(await commentsFor(api, id), id, pr)) return selected;
+    if (attempt >= retries) {
+      throw Error(
+        '현재 커밋의 검증과 독립 리뷰를 확인하지 못했습니다. 리뷰 승인 후 해당 HEAD의 필수 검사 전체를 다시 실행하세요.',
+      );
     }
+    await wait(30000);
   }
-  return targets(labels);
 }
 
 if (
@@ -86,6 +106,7 @@ if (
       {
         headers: { Authorization: 'Bearer ' + process.env.GH_TOKEN },
         redirect: 'error',
+        signal: AbortSignal.timeout(15000),
       },
     );
     if (!response.ok) throw Error('GitHub 조회 실패 ' + response.status);
