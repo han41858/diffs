@@ -45,34 +45,6 @@ jobs:
           curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 "$TEST_URL" -o /dev/null
           kill -0 "$server"
           npm run test:browser
-      - name: AI 작업 브랜치의 정확한 커밋 가져오기
-        if: &ai_preview >-
-          github.event_name == 'pull_request' &&
-          github.event.pull_request.head.repo.full_name == github.repository &&
-          startsWith(github.head_ref, 'ai/issue-')
-        timeout-minutes: 2
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          persist-credentials: false
-          path: preview-source
-      - name: 작업 브랜치 웹 화면 빌드
-        if: *ai_preview
-        timeout-minutes: 5
-        working-directory: preview-source
-        run: |
-          npm ci
-          npm run build
-      - name: 웹 프리뷰 ZIP 제공
-        if: *ai_preview
-        timeout-minutes: 2
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: diffs-web-preview
-          path: preview-source/dist/
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 7
       - name: Prettier 검사
         id: prettier
         run: npm run format:check
@@ -85,7 +57,7 @@ jobs:
   desktop:
     name: Rust 테스트 및 macOS 앱 검사
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: src-tauri
@@ -101,5 +73,46 @@ jobs:
         run: cargo test --locked --no-default-features
       - name: Tauri 명령과 macOS 연동 코드 검사
         run: cargo check --locked
+      - name: 프리뷰 작업 브랜치의 정확한 커밋 가져오기
+        if: &ai_preview >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          (startsWith(github.head_ref, 'ai/issue-') || startsWith(github.head_ref, 'preview/'))
+        timeout-minutes: 2
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          path: preview-source
+      - name: 프리뷰 빌드용 Node.js 준비
+        if: *ai_preview
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: macOS 앱 빌드 및 ZIP 검증
+        if: *ai_preview
+        timeout-minutes: 25
+        working-directory: preview-source
+        run: |
+          npm ci
+          npm run tauri -- build --ci --bundles app --config '{"bundle":{"active":true,"icon":["icons/icon.png"]}}' -- --locked
+          app=src-tauri/target/release/bundle/macos/Diffs.app
+          executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+          test -x "$app/Contents/MacOS/$executable"
+          lipo "$app/Contents/MacOS/$executable" -verify_arch arm64
+          ditto -c -k --keepParent "$app" Diffs-macOS-arm64.zip
+          ditto -x -k Diffs-macOS-arm64.zip "$RUNNER_TEMP/preview-check"
+          test -x "$RUNNER_TEMP/preview-check/Diffs.app/Contents/MacOS/$executable"
+      - name: macOS 앱 프리뷰 ZIP 제공
+        if: *ai_preview
+        timeout-minutes: 2
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: diffs-macos-preview
+          path: preview-source/Diffs-macOS-arm64.zip
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
       - name: rustfmt 검사
         run: cargo fmt --all --check
