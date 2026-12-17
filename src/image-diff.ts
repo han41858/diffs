@@ -1,12 +1,11 @@
 export type Size = { width: number; height: number };
 export type Rect = Size & { x: number; y: number };
-export type ImageDiff = Size & { tiles: (Rect & { url: string })[] };
+export type ImageDiff = Size & { tiles: (Rect & { changed: Uint8Array })[] };
 
 export async function comparePixels(
   left: HTMLImageElement,
   right: HTMLImageElement,
   signal: AbortSignal,
-  createUrl: (blob: Blob) => string,
 ): Promise<ImageDiff> {
   const width = Math.min(left.naturalWidth, right.naturalWidth);
   const height = Math.min(left.naturalHeight, right.naturalHeight);
@@ -33,34 +32,59 @@ export async function comparePixels(
           return context.getImageData(0, 0, w, h);
         };
 
-        const mask = read(left);
-        const a = mask.data;
+        const a = read(left).data;
         const b = read(right).data;
-        let changed = false;
-        for (let i = 0; i < a.length; i += 4) {
+        const changed = new Uint8Array(w * h);
+        let hasChanges = false;
+        for (let p = 0; p < changed.length; p++) {
+          const i = p * 4;
           const different =
             a[i + 3] !== b[i + 3] ||
             (a[i + 3] !== 0 &&
               (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]));
-          changed ||= different;
-          a[i] = different ? 255 : 0;
-          a[i + 1] = 0;
-          a[i + 2] = different ? 255 : 0;
-          a[i + 3] = different ? 102 : 0;
+          if (different) {
+            changed[p] = 1;
+            hasChanges = true;
+          }
         }
-        if (!changed) continue;
-
-        context.putImageData(mask, 0, 0);
-        const blob = await new Promise<Blob | null>((resolve) =>
-          canvas.toBlob(resolve),
-        );
-        if (signal.aborted) return { width, height, tiles };
-        if (!blob) throw Error('픽셀 차이 강조 이미지를 만들 수 없습니다.');
-        tiles.push({ x, y, width: w, height: h, url: createUrl(blob) });
+        if (hasChanges) tiles.push({ x, y, width: w, height: h, changed });
       }
     }
     return { width, height, tiles };
   } finally {
     canvas.width = canvas.height = 0;
   }
+}
+
+export function drawDiffMask(canvas: HTMLCanvasElement, diff: ImageDiff) {
+  const bounds = canvas.getBoundingClientRect();
+  if (!bounds.width || !bounds.height) return;
+
+  // Bound the backing store; resolution beyond the displayed size is not needed.
+  const w = Math.min(diff.width, 4096, Math.ceil(bounds.width));
+  const h = Math.min(diff.height, 4096, Math.ceil(bounds.height));
+  canvas.width = w;
+  canvas.height = h;
+  const context = canvas.getContext('2d');
+  if (!context) throw Error('픽셀 차이 강조를 그릴 수 없습니다.');
+  const mask = context.createImageData(w, h);
+
+  // Map each changed source pixel's center to a display cell. Multiple hits
+  // set the same color instead of averaging with transparent pixels.
+  const columns = Array.from({ length: diff.width }, (_, x) =>
+    Math.floor(((x + 0.5) * w) / diff.width),
+  );
+  for (const tile of diff.tiles) {
+    for (let y = 0; y < tile.height; y++) {
+      const row = Math.floor(((tile.y + y + 0.5) * h) / diff.height) * w;
+      for (let x = 0; x < tile.width; x++) {
+        if (!tile.changed[y * tile.width + x]) continue;
+        const i = (row + columns[tile.x + x]) * 4;
+        mask.data[i] = 255;
+        mask.data[i + 2] = 255;
+        mask.data[i + 3] = 102;
+      }
+    }
+  }
+  context.putImageData(mask, 0, 0);
 }

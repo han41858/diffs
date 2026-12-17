@@ -229,48 +229,82 @@ try {
   await folderBack.click();
 
   async function assertPixel(side, x, y) {
-    const mask = side.locator('.image-mask');
-    assert.equal(await mask.count(), 1);
+    const mask = side.locator('.image-mask[width="960"][height="240"]');
     assert.deepEqual(
       await mask.evaluate(
-        async (img, { x, y }) => {
-          await img.decode();
-          const canvas = document.createElement('canvas');
-          canvas.width = img.naturalWidth;
-          canvas.height = img.naturalHeight;
+        (canvas, { x, y }) => {
+          const { width, height } = canvas;
           const context = canvas.getContext('2d');
-          context.drawImage(img, 0, 0);
-          const { data } = context.getImageData(
-            0,
-            0,
-            canvas.width,
-            canvas.height,
-          );
+          const { data } = context.getImageData(0, 0, width, height);
           let count = 0;
           for (let i = 3; i < data.length; i += 4) {
             if (data[i]) count++;
           }
-          const offset = (y * canvas.width + x) * 4;
-          return {
-            width: canvas.width,
-            height: canvas.height,
-            rgba: Array.from(data.slice(offset, offset + 4)),
-            count,
-          };
+          const offset = (y * width + x) * 4;
+          return { rgba: Array.from(data.slice(offset, offset + 4)), count };
         },
         { x, y },
       ),
-      { width: 960, height: 240, rgba: [255, 0, 255, 102], count: 1 },
+      { rgba: [255, 0, 255, 102], count: 1 },
     );
   }
+
+  async function capturePixelArea(locator) {
+    const png = (await locator.screenshot({ scale: 'css' })).toString('base64');
+    return page.evaluate(
+      async ({ png, x, y }) => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${png}`;
+        await image.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 5;
+        const context = canvas.getContext('2d');
+        const px = Math.floor(((x + 0.5) * image.width) / 960);
+        const py = Math.floor(((y + 0.5) * image.height) / 240);
+        context.drawImage(image, 2 - px, 2 - py);
+        return Array.from(context.getImageData(0, 0, 5, 5).data);
+      },
+      { png, x, y },
+    );
+  }
+
+  const originalViewport = page.viewportSize();
+  const wideViewport = { width: 2200, height: 900 };
+  await page.setViewportSize(wideViewport);
   await openPair('pixel.png');
-  assert.ok((await leftImage.boundingBox()).width < 960);
   await assertPixel(left, x, y);
   await assertPixel(right, x, y);
+
+  await page.setViewportSize({ width: 420, height: 800 });
+  assert.ok((await leftImage.boundingBox()).width < 960 / 5);
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll('canvas.image-mask')].every(
+      (canvas) => canvas.width === Math.ceil(canvas.getBoundingClientRect().width),
+    ),
+  );
+  const emphasized = [
+    await capturePixelArea(leftImage),
+    await capturePixelArea(rightImage),
+  ];
   await highlight.uncheck();
   assert.equal(await overlays.count(), 0);
   assert.equal(await leftImage.isVisible(), true);
   assert.equal(await rightImage.isVisible(), true);
+  const original = [
+    await capturePixelArea(leftImage),
+    await capturePixelArea(rightImage),
+  ];
+  for (const [side, pixels] of emphasized.entries()) {
+    let addedRed = 0;
+    let removedGreen = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      addedRed += pixels[i] - original[side][i];
+      removedGreen += original[side][i + 1] - pixels[i + 1];
+    }
+    assert.ok(addedRed >= 50 && removedGreen >= 30, `강조가 흐림: ${side}`);
+  }
+
+  await page.setViewportSize(wideViewport);
   await highlight.check();
   await assertPixel(left, x, y);
   await assertPixel(right, x, y);
@@ -280,6 +314,7 @@ try {
   await assertPixel(left, clear.x, clear.y);
   await assertPixel(right, clear.x, clear.y);
   await folderBack.click();
+  await page.setViewportSize(originalViewport);
 
   await openPair('size.png');
   assert.equal(await preview.locator('.image-mask').count(), 0);

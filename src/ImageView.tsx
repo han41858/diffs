@@ -1,8 +1,9 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { readImage, type Source } from './files';
 import { inspectImage } from './image-format';
 import {
   comparePixels,
+  drawDiffMask,
   type ImageDiff,
   type Rect,
   type Size,
@@ -62,30 +63,17 @@ function useDiff(left?: HTMLImageElement, right?: HTMLImageElement) {
     setResult({});
     if (!left || !right) return;
     const controller = new AbortController();
-    const urls: string[] = [];
-    function release() {
-      for (const url of urls) URL.revokeObjectURL(url);
-      urls.length = 0;
-    }
-    void comparePixels(left, right, controller.signal, (blob) => {
-      const url = URL.createObjectURL(blob);
-      urls.push(url);
-      return url;
-    }).then(
+    void comparePixels(left, right, controller.signal).then(
       (diff) => {
         if (!controller.signal.aborted) setResult({ diff });
       },
       (e: unknown) => {
-        release();
         if (!controller.signal.aborted) {
           setResult({ error: e instanceof Error ? e.message : String(e) });
         }
       },
     );
-    return () => {
-      controller.abort();
-      release();
-    };
+    return () => controller.abort();
   }, [left, right]);
   return result;
 }
@@ -97,6 +85,40 @@ function place({ x, y, width, height }: Rect, frame: Size): CSSProperties {
     width: `${(width / frame.width) * 100}%`,
     height: `${(height / frame.height) * 100}%`,
   };
+}
+
+function DiffMask({ diff, frame }: { diff: ImageDiff; frame: Size }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas) return;
+    const observer = new ResizeObserver(() => {
+      try {
+        drawDiffMask(canvas, diff);
+        setError('');
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    });
+    observer.observe(canvas);
+    return () => {
+      observer.disconnect();
+      canvas.width = canvas.height = 0;
+    };
+  }, [diff]);
+
+  return (
+    <>
+      <canvas
+        ref={ref}
+        className="image-mask"
+        aria-hidden="true"
+        style={place({ x: 0, y: 0, width: diff.width, height: diff.height }, frame)}
+      />
+      {error && <p role="alert">{error}</p>}
+    </>
+  );
 }
 
 function Preview({
@@ -133,18 +155,12 @@ function Preview({
             alt={path}
             style={place({ x: 0, y: 0, width, height }, frame)}
           />
-          {diff && (
+          {diff && diff.tiles.length > 0 && (
+            <DiffMask diff={diff} frame={frame} />
+          )}
+          {extra && (
             <div aria-hidden="true">
-              {diff.tiles.map((tile) => (
-                <img
-                  key={tile.url}
-                  className="image-mask"
-                  src={tile.url}
-                  alt=""
-                  style={place(tile, frame)}
-                />
-              ))}
-              {extra?.map((rect, i) =>
+              {extra.map((rect, i) =>
                 rect.width > 0 && rect.height > 0 ? (
                   <span
                     key={i}
