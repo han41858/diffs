@@ -1,6 +1,6 @@
 # Diffs AI 자동 개발
 
-[운영 기준](https://github.com/han41858/ai-native/blob/000209cc8d7b4a403dce5fbd20cae5478528d351/docs/ai-automation.md)과 [엔진 도입 지침](https://github.com/han41858/ai-dev-workflows/blob/141c878c6879f9e44dc3fbf837b778606634ccc1628eb041b12654ddd01b1b03/docs/adoption.md)을 바탕으로 [설정 v2](../.github/ai-development.json)를 사용합니다. 이번 갱신의 기준은 `dev` 커밋 `8ae44a6bd9a2cc6079f7dc634f1f68e1d0f18145`입니다.
+[운영 기준](https://github.com/han41858/ai-native/blob/000209cc8d7b4a403dce5fbd20cae5478528d351/docs/ai-automation.md)과 [엔진 도입 지침](https://github.com/han41858/ai-dev-workflows/blob/141c878c6879f9e44dc3fbf837b778606634ccc1628eb041b12654ddd01b1b03/docs/adoption.md)을 바탕으로 [설정 v2](../.github/ai-development.json)를 사용합니다. 이번 갱신의 기준은 `dev` 커밋 `7bfec75779be14e36be72fa3dae9771ec6677893`입니다.
 
 엔진 참고 문서는 [설정 필드](https://github.com/han41858/ai-dev-workflows/blob/141c878c6879f9e44dc3fbf837b778606634ccc1628eb041b12654ddd01b1b03/docs/configuration.md), [운영 절차](https://github.com/han41858/ai-dev-workflows/blob/141c878c6879f9e44dc3fbf837b778606634ccc1628eb041b12654ddd01b1b03/docs/operations.md), [장애 대응](https://github.com/han41858/ai-dev-workflows/blob/141c878c6879f9e44dc3fbf837b778606634ccc1628eb041b12654ddd01b1b03/docs/troubleshooting.md), [버전 갱신과 복귀](https://github.com/han41858/ai-dev-workflows/blob/141c878c6879f9e44dc3fbf837b778606634ccc1628eb041b12654ddd01b1b03/docs/updates.md)로 나뉩니다.
 
@@ -66,7 +66,7 @@
 
 GitHub는 같은 동시성 그룹에서 대기 중인 실행을 새 요청으로 교체할 수 있습니다. 머지는 기본 브랜치별로 직렬 처리합니다. `complete`가 취소되어도 서명된 `waiting_merge` 상태가 남으면 [엔진의 대조 단계](https://github.com/han41858/ai-dev-workflows/blob/141c878c6879f9e44dc3fbf837b778606634ccc1628eb041b12654ddd01b1b03/src/reconcile.ts#L38-L154)가 개발 라벨과 PR의 브랜치·HEAD를 확인하고 대기 시각 순으로 재실행을 요청합니다. 실행 중이거나 최근 3분 내 시작한 작업은 건너뜁니다.
 
-같은 저장소의 `ai/issue-*` PR에서 [필수 검사](ci-release.md#필수-검사)가 끝나면 `workflow_run`으로 기본 브랜치의 대조를 시작합니다. 성공 여부와 관계없이 이벤트는 시작 신호로만 사용합니다. PR 코드를 체크아웃하거나 산출물을 실행하지 않습니다. 저장소 전체의 대기 작업마다 서명된 상태와 최신 PR·HEAD·CI를 다시 확인합니다. 사람 확인·중단·실패 상태는 검사 성공만으로 해제하지 않습니다.
+같은 저장소의 `ai/issue-*` PR에서 [필수 검사](ci-release.md#필수-검사)가 끝나면 `workflow_run`으로 기본 브랜치의 대조를 시작합니다. 실패하거나 취소된 검사도 대조를 시작할 수 있어 같은 PR에서 대조가 여러 번 실행될 수 있습니다. 완료 이벤트는 시작 신호로만 사용합니다. PR 코드를 체크아웃하거나 산출물을 실행하지 않습니다. 저장소 전체의 대기 작업마다 서명된 상태와 최신 PR·HEAD·CI를 다시 확인합니다. 사람 확인·중단·실패 상태는 검사 성공만으로 해제하지 않습니다.
 
 이벤트가 누락되거나 실행 중·최근 요청으로 건너뛴 작업은 다음 대조에서 확인합니다. 일부 요청이 거부되면 다른 작업은 계속 처리하고 `dispatch_incomplete`로 실패합니다. 로그와 Job Summary에서 이슈 번호와 사유를 확인합니다.
 
@@ -80,7 +80,14 @@ GitHub는 같은 동시성 그룹에서 대기 중인 실행을 새 요청으로
 | `ai-reconcile.yml` | AI 후속 작업 대조 | 누락된 실행 찾기. 자동 개발 PR 필수 검사 완료, 매시 17분·47분과 수동 실행 |
 | `ai-compatibility.yml` | AI 개발 설정 검사 | 자동 개발 호환성. PR, 매주 월요일 UTC 03시 23분과 수동 실행 |
 
+### 엔진 갱신과 적용 확인
+
 모든 호출부는 같은 엔진 커밋에 고정합니다. 정책을 갱신하기 전 신규 승인을 멈추고 진행 중인 작업을 완료하거나 인계합니다. 이전 정책 해시의 진행 상태를 새 정책으로 재개할 수 없습니다. 진행 중인 실행은 원래 SHA로 마칩니다. 복귀 시 세 호출부와 변경한 정책을 함께 복원하고 상태·서명 키·카운터를 보존합니다. 이전 실행의 재시도로 새 SHA를 검증하지 않습니다. 업데이트 시 검토한 엔진에서 `npm ci --ignore-scripts` 후 `node scripts/adopt.ts /path/to/diffs`와 `node scripts/adopt.ts /path/to/diffs --check`를 실행합니다. Diffs에서는 `npm ci` 후 `node tests/ci.mjs`와 `node --test tests/*.test.mjs`를 실행합니다.
+
+갱신 후 처음 승인된 자동 개발 PR에서 다음 두 가지를 확인합니다. 이전 실행을 재실행하면 원래 커밋의 워크플로를 사용하므로 새 버전의 검증 근거로 쓰지 않습니다.
+
+1. 필수 검사 완료 후 **AI 후속 작업 대조**의 로그와 요약을 확인합니다. 후속 요청 대상이면 해당 이슈의 **AI 자동 개발** 실행이 실제로 생성됐는지 실행 ID로 대조합니다. 실행 중이거나 최근 요청으로 건너뛴 경우에는 다음 대조 결과를 확인합니다.
+2. 자동 머지 후 실제 머지 커밋, 이슈의 완료 종료와 상태 댓글의 `completed`를 함께 확인합니다. `merge_ci`가 남으면 [머지 후 CI 연결 확인](#머지-후-ci-연결-확인)에 따라 조사합니다. 최초 판정이 `unknown`이었던 근거가 없으면 재조회 효과는 미확인으로 둡니다.
 
 ### 편집과 독립 리뷰
 
