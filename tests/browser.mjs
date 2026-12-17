@@ -32,6 +32,46 @@ try {
   }
   await mkdir(join(dir, 'a', 'only'));
   await writeFile(join(dir, 'a', 'only', 'extra.txt'), 'only');
+  async function image(type, width, height) {
+    const url = await page.evaluate(
+      ({ type, width, height }) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext('2d');
+        context.fillStyle = '#3f7dff';
+        context.fillRect(0, 0, width, height);
+        return canvas.toDataURL(type);
+      },
+      { type, width, height },
+    );
+    assert.ok(url.startsWith(`data:${type};base64,`));
+    return Buffer.from(url.split(',')[1], 'base64');
+  }
+  const png = await image('image/png', 2, 3);
+  await mkdir(join(dir, 'a/images/left'), { recursive: true });
+  await mkdir(join(dir, 'b/images/right'), { recursive: true });
+  await writeFile(join(dir, 'a/images/left/shared.PNG'), png);
+  await writeFile(join(dir, 'b/images/right/shared.PNG'), png);
+  await writeFile(
+    join(dir, 'b/images/photo.JpEg'),
+    await image('image/jpeg', 4, 5),
+  );
+  await writeFile(
+    join(dir, 'a/images/pair.WeBp'),
+    await image('image/webp', 2, 3),
+  );
+  await writeFile(
+    join(dir, 'b/images/pair.WeBp'),
+    await image('image/webp', 3, 2),
+  );
+  await writeFile(join(dir, 'a/images/broken.png'), png.subarray(0, 33));
+  const huge = Buffer.from(png);
+  huge.writeUInt32BE(8193, 16);
+  await writeFile(join(dir, 'a/images/huge.png'), huge);
+  for (let i = 0; i < 30; i++) {
+    await writeFile(join(dir, `a/images/filler-${i}.txt`), 'only');
+  }
   async function choose(index, path, folder = true) {
     const event = page.waitForEvent('filechooser');
     await page
@@ -76,9 +116,9 @@ try {
   await page.getByPlaceholder(/Include/).fill('');
   assert.equal(await nested.getAttribute('aria-expanded'), 'false');
   await dist.click();
-  await page.locator('button.same').dblclick();
+  await page.locator('button[title="binary"]').dblclick();
   await page.getByText(/바이너리/).waitFor();
-  assert.equal(await page.locator('button.row').count(), 6);
+  assert.equal(await page.locator('button.row').count(), 7);
   await page.locator('select').selectOption('diff');
   await page.getByPlaceholder(/Include/).fill('[');
   await page.getByText(/잘못된 glob/).waitFor();
@@ -97,12 +137,83 @@ try {
   await page.getByText('1 / 2', { exact: true }).waitFor();
   await page.getByText('폴더 목록').click();
   assert.equal(await row.getAttribute('aria-pressed'), 'true');
+
+  const preview = page.getByRole('region', { name: '이미지 비교' });
+  const left = preview.getByRole('region', { name: '왼쪽', exact: true });
+  const right = preview.getByRole('region', { name: '오른쪽', exact: true });
+  const folderBack = page.getByRole('button', { name: '폴더 목록' });
+  const fileRow = (path) => page.locator(`button[title="images/${path}"]`);
+  const include = page.getByPlaceholder(/Include/);
+  const exclude = page.getByPlaceholder(/Exclude/);
+  await include.fill('images/**');
+  await exclude.fill('**/dist/**');
+  const paired = fileRow('pair.WeBp');
+  await paired.click();
+  const list = page.locator('.list');
+  const scroll = await list.evaluate((el) => el.scrollTop);
+  assert.ok(scroll > 0);
+  await paired.press('Enter');
+  await left.getByText('원본: 2 × 3 px', { exact: true }).waitFor();
+  await right.getByText('원본: 3 × 2 px', { exact: true }).waitFor();
+  const leftImage = left.getByRole('img');
+  const rightImage = right.getByRole('img');
+  assert.ok(
+    (await leftImage.boundingBox()).x < (await rightImage.boundingBox()).x,
+  );
+  const urls = await Promise.all([
+    leftImage.getAttribute('src'),
+    rightImage.getAttribute('src'),
+  ]);
+  assert.ok(urls.every((url) => url?.startsWith('blob:')));
+  await folderBack.click();
+  assert.equal(await paired.getAttribute('aria-pressed'), 'true');
+  assert.equal(await include.inputValue(), 'images/**');
+  assert.equal(await exclude.inputValue(), '**/dist/**');
+  assert.equal(await page.locator('select').inputValue(), 'diff');
+  assert.equal(await fileRow('left').getAttribute('aria-expanded'), 'true');
+  assert.equal(await list.evaluate((el) => el.scrollTop), scroll);
+  assert.deepEqual(
+    await page.evaluate(
+      (urls) =>
+        Promise.all(
+          urls.map((url) =>
+            fetch(url).then(
+              () => false,
+              () => true,
+            ),
+          ),
+        ),
+      urls,
+    ),
+    [true, true],
+  );
+
+  await fileRow('left/shared.PNG').dblclick();
+  await left.getByText('원본: 2 × 3 px', { exact: true }).waitFor();
+  await right.getByText('파일 없음', { exact: true }).waitFor();
+  assert.equal(await right.getByRole('img').count(), 0);
+  await folderBack.click();
+  await fileRow('right/shared.PNG').press('Enter');
+  await right.getByText('원본: 2 × 3 px', { exact: true }).waitFor();
+  await left.getByText('파일 없음', { exact: true }).waitFor();
+  assert.equal(await left.getByRole('img').count(), 0);
+  await folderBack.click();
+  await fileRow('photo.JpEg').dblclick();
+  await right.getByText('원본: 4 × 5 px', { exact: true }).waitFor();
+  await folderBack.click();
+  await fileRow('broken.png').dblclick();
+  await left.getByRole('alert').filter({ hasText: '손상' }).waitFor();
+  await right.getByText('파일 없음', { exact: true }).waitFor();
+  await folderBack.click();
+  await fileRow('huge.png').dblclick();
+  await left.getByRole('alert').filter({ hasText: '8192픽셀' }).waitFor();
+  await folderBack.click();
   await page.getByText('새 비교').click();
   await choose(0, 'a/config.ts', false);
   await choose(1, 'b/config.ts', false);
   await page.getByText('1 / 2', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
-  console.log('Folder and text comparison smoke test passed');
+  console.log('Folder, text, and image comparison smoke test passed');
 } finally {
   await browser.close();
   await rm(dir, { recursive: true, force: true });

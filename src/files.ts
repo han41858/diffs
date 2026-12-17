@@ -75,6 +75,21 @@ export async function read(source: Source, key = ''): Promise<string> {
   }
 }
 
+export async function readImage(
+  source: Source,
+  key: string,
+): Promise<ArrayBuffer> {
+  const limit = 16 * 1024 * 1024;
+  const tooLarge = '이미지는 파일당 16 MiB까지 열 수 있습니다.';
+  if (!source.files) return invoke('read_image', { root: source.path, key });
+  const file = source.files.get(key);
+  if (!file) throw Error('선택한 이미지 파일을 찾을 수 없습니다.');
+  if (file.size > limit) throw Error(tooLarge);
+  const bytes = await file.arrayBuffer();
+  if (bytes.byteLength > limit) throw Error(tooLarge);
+  return bytes;
+}
+
 async function equal(a: File, b: File) {
   if (a.size !== b.size) return false;
   const chunk = 65536;

@@ -1,4 +1,7 @@
 use serde::Serialize;
+
+mod image;
+pub use image::read_image;
 use std::{
     collections::BTreeSet,
     fs,

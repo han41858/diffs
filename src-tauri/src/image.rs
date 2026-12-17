@@ -1,0 +1,123 @@
+use std::path::Path;
+
+pub fn read_image(root: &Path, key: &str) -> Result<Vec<u8>, String> {
+    if !root.is_absolute()
+        || key
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+        || !Path::new(key)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                ["png", "jpg", "jpeg", "webp"]
+                    .iter()
+                    .any(|supported| ext.eq_ignore_ascii_case(supported))
+            })
+    {
+        return Err("지원하는 이미지의 상대 경로가 필요합니다.".into());
+    }
+    platform::read(root, key)
+}
+
+#[cfg(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
+mod platform {
+    use std::{
+        ffi::{c_char, c_int, CString, OsStr},
+        fs::File,
+        io::Read,
+        os::{
+            fd::{AsRawFd, FromRawFd},
+            unix::ffi::OsStrExt,
+        },
+        path::{Component, Path},
+    };
+
+    // openat flags from the Darwin and Linux fcntl headers.
+    #[cfg(target_os = "macos")]
+    const FLAGS: c_int = 0x0100_0104; // CLOEXEC | NOFOLLOW | NONBLOCK
+    #[cfg(target_os = "macos")]
+    const DIRECTORY: c_int = 0x0010_0000;
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    const FLAGS: c_int = 0x000a_0800;
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    const DIRECTORY: c_int = 0x0001_0000;
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    const FLAGS: c_int = 0x0008_8800;
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    const DIRECTORY: c_int = 0x0000_4000;
+
+    unsafe extern "C" {
+        fn openat(fd: c_int, path: *const c_char, flags: c_int, ...) -> c_int;
+    }
+
+    fn child(dir: &File, name: &OsStr, flags: c_int) -> Result<File, String> {
+        let name = CString::new(name.as_bytes()).map_err(|_| "잘못된 이미지 경로입니다.")?;
+        // SAFETY: dir and name remain valid for the call. No creation flag is used.
+        let fd = unsafe { openat(dir.as_raw_fd(), name.as_ptr(), FLAGS | flags) };
+        if fd < 0 {
+            return Err(
+                "이미지 경로를 열 수 없습니다. 링크, 파일 종류 및 접근 권한을 확인하세요.".into(),
+            );
+        }
+        // SAFETY: a successful openat returns a new descriptor owned by the caller.
+        Ok(unsafe { File::from_raw_fd(fd) })
+    }
+
+    pub(super) fn read(root: &Path, key: &str) -> Result<Vec<u8>, String> {
+        const LIMIT: u64 = 16 * 1024 * 1024;
+        let invalid_size = "16 MiB 이하의 일반 이미지 파일만 열 수 있습니다.";
+        let io_error = |_: std::io::Error| "이미지 파일을 읽을 수 없습니다.";
+        // Open each component relative to its already-open parent without following links.
+        let mut dir = File::open("/").map_err(io_error)?;
+        for part in root.components() {
+            match part {
+                Component::RootDir => (),
+                Component::Normal(name) => dir = child(&dir, name, DIRECTORY)?,
+                _ => return Err("잘못된 이미지 폴더 경로입니다.".into()),
+            }
+        }
+        let mut parts = key.split('/').peekable();
+        while let Some(part) = parts.next() {
+            let name = OsStr::new(part);
+            if parts.peek().is_some() {
+                dir = child(&dir, name, DIRECTORY)?;
+            } else {
+                let file = child(&dir, name, 0)?;
+                let info = file.metadata().map_err(io_error)?;
+                if !info.is_file() || info.len() > LIMIT {
+                    return Err(invalid_size.into());
+                }
+                let mut bytes = Vec::with_capacity(info.len() as usize);
+                file.take(LIMIT + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(io_error)?;
+                if bytes.len() as u64 > LIMIT {
+                    return Err(invalid_size.into());
+                }
+                return Ok(bytes);
+            }
+        }
+        Err("이미지 경로가 비어 있습니다.".into())
+    }
+}
+
+#[cfg(not(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+)))]
+mod platform {
+    use std::path::Path;
+
+    pub(super) fn read(_: &Path, _: &str) -> Result<Vec<u8>, String> {
+        Err("이 운영체제에서는 안전한 이미지 읽기를 지원하지 않습니다.".into())
+    }
+}
