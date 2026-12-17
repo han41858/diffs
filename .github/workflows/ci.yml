@@ -147,7 +147,7 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - name: macOS 앱 빌드 및 ZIP 검증
+      - name: macOS 앱 빌드 및 프리뷰 임시 서명
         env:
           DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
         if: matrix.os == 'macos' && steps.cache.outputs.cache-hit != 'true'
@@ -156,13 +156,25 @@ jobs:
           npm ci
           npm run tauri -- build --ci --bundles app --config '{"bundle":{"active":true,"icon":["icons/icon.png"]}}' -- --locked
           app=src-tauri/target/release/bundle/macos/Diffs.app
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            codesign --force --sign - --timestamp=none "$app"
+            codesign --verify --deep --strict --verbose=2 "$app"
+          fi
+          mkdir -p ../packages
+          ditto -c -k --keepParent "$app" ../packages/Diffs-mac-arm64.zip
+      - name: macOS ZIP 복원 및 프리뷰 서명 검증
+        if: matrix.os == 'macos'
+        run: |
+          check="$(mktemp -d "$RUNNER_TEMP/preview-check.XXXXXX")"
+          ditto -x -k packages/Diffs-mac-arm64.zip "$check"
+          app="$check/Diffs.app"
           executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
           test -x "$app/Contents/MacOS/$executable"
           lipo "$app/Contents/MacOS/$executable" -verify_arch arm64
-          mkdir -p ../packages
-          ditto -c -k --keepParent "$app" ../packages/Diffs-mac-arm64.zip
-          ditto -x -k ../packages/Diffs-mac-arm64.zip "$RUNNER_TEMP/preview-check"
-          test -x "$RUNNER_TEMP/preview-check/Diffs.app/Contents/MacOS/$executable"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            test -s "$app/Contents/_CodeSignature/CodeResources"
+            codesign --verify --deep --strict --verbose=2 "$app"
+          fi
       - name: Windows 실행 파일 빌드
         if: matrix.os == 'windows' && steps.cache.outputs.cache-hit != 'true'
         working-directory: source

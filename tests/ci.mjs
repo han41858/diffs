@@ -175,9 +175,25 @@ const builds = pack.steps.filter(
 assert.equal(builds.length, 2);
 assert.equal(builds[0].env.DEVELOPER_DIR, desktop.env.DEVELOPER_DIR);
 assert.ok(builds[0].run.includes(platforms.macos.file));
-assert.match(builds[0].run, /-verify_arch arm64/);
-assert.match(builds[0].run, /ditto -c -k --keepParent/);
-assert.match(builds[0].run, /ditto -x -k/);
+assert.match(
+  builds[0].run,
+  /pull_request[\s\S]+codesign --force --sign -[\s\S]+codesign --verify --deep --strict[\s\S]+ditto -c -k --keepParent/,
+);
+const restore = pack.steps.find((step) => step.run?.includes('ditto -x -k'));
+assert.equal(restore.if, "matrix.os == 'macos'");
+assert.ok(restore.run.includes(platforms.macos.file));
+assert.match(restore.run, /-verify_arch arm64/);
+assert.match(
+  restore.run,
+  /ditto -x -k[\s\S]+pull_request[\s\S]+_CodeSignature\/CodeResources[\s\S]+codesign --verify --deep --strict/,
+);
+assert.ok(pack.steps.indexOf(restore) > pack.steps.indexOf(builds[0]));
+assert.ok(
+  pack.steps.indexOf(restore) <
+    pack.steps.findIndex((step) =>
+      step.uses?.startsWith('actions/upload-artifact@'),
+    ),
+);
 assert.match(builds[1].run, /tauri -- build --ci --no-bundle/);
 assert.match(builds[1].run, /diffs.exe/);
 assert.ok(builds[1].run.includes(platforms.windows.file));

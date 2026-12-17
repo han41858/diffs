@@ -24,7 +24,7 @@
 - [작성 기준](ai-automation-issues.md)에 맞게 완료 조건과 검증 방법을 적습니다. 첫 실험은 작은 Issue에 `ai:manual-merge`와 `preview`를 먼저 추가한 뒤 쓰기 권한자가 `ai:develop`을 붙입니다. Codex 개발·Claude 리뷰가 시작됩니다. `ai:develop:claude`만 승인하면 역할이 바뀌며 둘 다 있으면 Codex 개발이 우선합니다.
 - **개발 라벨은 독립 리뷰와 CI 통과 후 dev 자동 머지와 Issue 종료까지 승인합니다.** 작업 브랜치는 `ai/issue-<번호>`입니다. `main` 승격과 배포는 별도 승인 대상입니다.
 - 기본값은 프리뷰 생략입니다. 앱 확인이 필요하면 개발 승인 전에 Issue에 `preview`(양쪽), `preview:windows`, `preview:macos` 중 하나를 붙입니다. 플랫폼을 지정하면 [프리뷰 요청 연결](../.github/workflows/preview-labels.yml)이 공통 보류 라벨 `preview`를 추가합니다. 이 라벨이 있는지 확인한 뒤 개발을 승인합니다. PR에만 요청하면 머지가 보류되지 않습니다.
-- [빌드 대상과 보관 정책](ci-release.md#deployment와-프리뷰)에 따라 최신 HEAD의 `diffs-desktop-preview`를 7일간 공개합니다. Windows에서는 `Diffs-win-x64.exe`를 실행합니다. 현재 Windows용 앱에서는 안전한 이미지 읽기를 지원하지 않습니다. Apple Silicon Mac에서는 내부 `Diffs-mac-arm64.zip`도 풀고 `Diffs.app`을 실행합니다. 서명·공증되지 않은 시험판은 OS가 제한할 수 있습니다. 출처와 HEAD를 확인하고 합성 파일로 테스트합니다.
+- [빌드 대상과 보관 정책](ci-release.md#deployment와-프리뷰)에 따라 최신 HEAD의 `diffs-desktop-preview`를 7일간 공개합니다. Windows에서는 `Diffs-win-x64.exe`를 실행합니다. 현재 Windows용 앱에서는 안전한 이미지 읽기를 지원하지 않습니다. Apple Silicon Mac에서는 내부 `Diffs-mac-arm64.zip`도 풀고 `Diffs.app`을 실행합니다. macOS 프리뷰는 번들 무결성 확인용 임시 서명을 사용합니다. Apple Developer ID 서명과 공증이 없어 Gatekeeper가 실행을 제한할 수 있습니다. 출처와 HEAD를 확인하고 합성 파일로 테스트합니다.
 - 확인한 뒤 쓰기 권한자가 Issue에서 `preview`를 제거합니다. HEAD나 산출물이 바뀌면 새 링크를 다시 확인합니다. `ai:manual-merge`는 독립적으로 유지되며 담당자가 직접 머지하거나 라벨을 제거해 자동 머지를 재개합니다.
 - 긴급 중단은 `ai:stop`입니다. 원인과 누적 사용량을 확인한 뒤 중단 라벨을 제거하고 수동 실행에서 `issue`와 `resume=true`를 지정합니다. 서명된 상태가 없으면 기존 작업과 중복 여부를 확인한 뒤 권한자가 개발 라벨을 다시 부여합니다.
 - `ai:sequential`은 상위에만 붙이고 직접 하위마다 개별 승인합니다. 상위는 전체 요구사항을 사람이 확인하고 닫습니다.
