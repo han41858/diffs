@@ -152,6 +152,19 @@ try {
   await page.getByRole('alert').filter({ hasText: '파일끼리' }).waitFor();
   assert.equal(await zones.nth(0).locator('strong').innerText(), 'a');
   assert.equal(await zones.nth(1).locator('strong').innerText(), 'binary');
+  const rightTrigger = zones.nth(1).locator('.zone-trigger');
+  await rightTrigger.click({ position: { x: 8, y: 8 } });
+  const clearRight = zones.nth(1).getByRole('button', { name: '선택 해제' });
+  await clearRight.hover();
+  await page.mouse.down();
+  assert.equal(
+    await rightTrigger.evaluate((el) => document.activeElement === el),
+    true,
+  );
+  await page.mouse.up();
+  await clearRight.waitFor({ state: 'detached' });
+  assert.equal(await rightTrigger.innerText(), prompt);
+  assert.equal(await zones.nth(0).locator('strong').innerText(), 'a');
   await choose(1, 'b', true, true);
   const dist = page.locator('button[title="dist"]');
   const nested = page.locator('button[title="dist/nested"]');

@@ -567,7 +567,13 @@ function App() {
                 )}
               </button>
               {chooser === i && (
-                <div className="source-options">
+                <div
+                  className="source-options"
+                  onMouseDown={(e) => {
+                    // WebKit can blur the trigger before an option is clicked.
+                    e.preventDefault();
+                  }}
+                >
                   {[false, true].map((folder) => (
                     <button
                       key={String(folder)}
