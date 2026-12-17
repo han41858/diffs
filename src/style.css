@@ -38,7 +38,6 @@ main,
 header,
 .tools,
 button,
-small,
 .paths {
   display: flex;
   align-items: center;
@@ -55,12 +54,6 @@ header {
   font-weight: 750;
   font-size: 21px;
   letter-spacing: -0.6px;
-}
-small {
-  font-size: 12px;
-  color: var(--muted);
-  font-weight: 500;
-  gap: 5px;
 }
 .spacer {
   flex: 1;

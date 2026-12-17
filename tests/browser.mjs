@@ -69,7 +69,7 @@ async function testUnreadableRecent(browser) {
           .getByRole('button', { name: '폴더 선택', exact: true })
           .click();
       }
-      await page.getByRole('button', { name: '새 비교' }).click();
+      await page.getByRole('button', { name: '뒤로 가기' }).click();
       await summary.click();
       await recent
         .getByRole('button', { name: '폴더: /sample/left ↔ /sample/right' })
@@ -190,6 +190,14 @@ try {
   const prompt = '파일 또는 폴더를 끌어놓거나 클릭하세요';
   const recent = page.locator('details.recent');
   const summary = recent.locator('summary');
+  const back = page.getByRole('button', { name: '뒤로 가기', exact: true });
+  async function returnHome(keyboard = false) {
+    if (keyboard) await page.keyboard.press('Escape');
+    else await back.click();
+    await trigger(0).waitFor();
+    assert.equal(await page.locator('.zone.chosen').count(), 0);
+    assert.equal(await back.count(), 0);
+  }
   async function choose(index, path, folder = true, keyboard = false) {
     if (keyboard) await trigger(index).press('Enter');
     else await trigger(index).click({ position: { x: 8, y: 8 } });
@@ -217,12 +225,30 @@ try {
   assert.ok(Math.abs(firstZone.width - secondZone.width) < 1);
   assert.equal(secondZone.x - firstZone.x - firstZone.width, 1);
 
+  const header = page.locator('header');
+  assert.equal(await header.innerText(), 'Diffs');
+  assert.equal(await header.locator('img, svg').count(), 0);
+  assert.equal(await back.count(), 0);
   await trigger(0).click();
-  await page.locator('header').click();
+  await header.click();
   assert.equal(await trigger(0).getAttribute('aria-expanded'), 'false');
+  for (const i of [0, 1]) {
+    await trigger(i).press('Enter');
+    const option = zone(i).getByRole('button', { name: '파일 선택' });
+    await page.keyboard.press('Tab');
+    assert.ok(await option.evaluate((el) => el === document.activeElement));
+    await page.keyboard.press('Escape');
+    assert.equal(await option.count(), 0);
+    assert.equal(await trigger(i).getAttribute('aria-expanded'), 'false');
+    assert.ok(await trigger(i).evaluate((el) => el === document.activeElement));
+  }
   await choose(0, 'a', true, true);
   await zone(0).getByText('a', { exact: true }).waitFor();
+  await trigger(0).press('Escape');
+  assert.equal(await zone(0).getByText('a', { exact: true }).count(), 1);
   assert.equal(await zone(1).getByText(prompt, { exact: true }).count(), 1);
+  assert.ok(await trigger(0).evaluate((el) => el === document.activeElement));
+  assert.equal(await back.count(), 0);
   await drop(1, 'binary', 'b/binary');
   await page.getByText(/파일끼리/).waitFor();
   assert.equal(await zone(0).getByText('a', { exact: true }).count(), 1);
@@ -243,13 +269,19 @@ try {
   assert.equal(await leaf.count(), 0);
   await nested.press('ArrowRight');
   assert.equal(await leaf.locator('.right .entry').innerText(), 'out.ts');
-  await leaf.dblclick();
-  await page.getByText('1 / 1', { exact: true }).waitFor();
-  await page.getByText('폴더 목록').click();
-  assert.equal(await nested.getAttribute('aria-expanded'), 'true');
-  const newComparison = page.getByRole('button', { name: '새 비교' });
+  const nestedText = page.getByText('1 / 1', { exact: true });
+  for (const keyboard of [false, true]) {
+    if (keyboard) await leaf.press('Enter');
+    else await leaf.dblclick();
+    await nestedText.waitFor();
+    if (keyboard) await page.keyboard.press('Escape');
+    else await back.click();
+    await leaf.waitFor();
+    assert.equal(await nested.getAttribute('aria-expanded'), 'true');
+    assert.equal(await leaf.getAttribute('aria-pressed'), 'true');
+  }
   const folderRecent = recent.getByRole('button', { name: '폴더: a ↔ b' });
-  await newComparison.click();
+  await returnHome();
   await summary.click();
   await folderRecent.click();
   await leaf.waitFor();
@@ -289,19 +321,29 @@ try {
   await page.getByText('2 / 2', { exact: true }).waitFor();
   await page.getByText(/이전/).click();
   await page.getByText('1 / 2', { exact: true }).waitFor();
-  await page.getByText('폴더 목록').click();
+  await back.click();
   assert.equal(await row.getAttribute('aria-pressed'), 'true');
 
   const preview = page.getByRole('region', { name: '이미지 비교' });
   const left = preview.getByRole('region', { name: '왼쪽', exact: true });
   const right = preview.getByRole('region', { name: '오른쪽', exact: true });
-  const folderBack = page.getByRole('button', { name: '폴더 목록' });
   const fileRow = (path) => page.locator(`button[title="images/${path}"]`);
   const include = page.getByPlaceholder(/Include/);
   const exclude = page.getByPlaceholder(/Exclude/);
   await include.fill('images/**');
   await exclude.fill('**/dist/**');
   const paired = fileRow('pair.WeBp');
+  for (const method of ['preventDefault', 'stopPropagation']) {
+    await include.evaluate((el, method) => {
+      el.addEventListener('keydown', (event) => event[method](), {
+        once: true,
+      });
+    }, method);
+    await include.press('Escape');
+    assert.equal(await paired.isVisible(), true);
+    assert.equal(await include.inputValue(), 'images/**');
+  }
+  await fileRow('right').click();
   await paired.click();
   const list = page.locator('.list');
   const scroll = await list.evaluate((el) => el.scrollTop);
@@ -319,13 +361,18 @@ try {
     rightImage.getAttribute('src'),
   ]);
   assert.ok(urls.every((url) => url?.startsWith('blob:')));
-  await folderBack.click();
-  assert.equal(await paired.getAttribute('aria-pressed'), 'true');
-  assert.equal(await include.inputValue(), 'images/**');
-  assert.equal(await exclude.inputValue(), '**/dist/**');
-  assert.equal(await page.locator('select').inputValue(), 'diff');
-  assert.equal(await fileRow('left').getAttribute('aria-expanded'), 'true');
-  assert.equal(await list.evaluate((el) => el.scrollTop), scroll);
+  async function assertRestoredList() {
+    await paired.waitFor();
+    assert.equal(await paired.getAttribute('aria-pressed'), 'true');
+    assert.equal(await include.inputValue(), 'images/**');
+    assert.equal(await exclude.inputValue(), '**/dist/**');
+    assert.equal(await page.getByLabel('상태').inputValue(), 'diff');
+    assert.equal(await fileRow('left').getAttribute('aria-expanded'), 'true');
+    assert.equal(await fileRow('right').getAttribute('aria-expanded'), 'false');
+    assert.equal(await list.evaluate((el) => el.scrollTop), scroll);
+  }
+  await back.click();
+  await assertRestoredList();
   assert.deepEqual(
     await page.evaluate(
       (urls) =>
@@ -341,6 +388,10 @@ try {
     ),
     [true, true],
   );
+  await paired.press('Enter');
+  await leftImage.waitFor();
+  await page.keyboard.press('Escape');
+  await assertRestoredList();
 
   const highlight = preview.getByRole('checkbox', { name: '픽셀 차이 강조' });
   const overlays = preview.locator('.image-mask, .image-extra');
@@ -353,7 +404,7 @@ try {
   await page.locator('select').selectOption('all');
   await openPair('same.png');
   assert.equal(await overlays.count(), 0);
-  await folderBack.click();
+  await back.click();
 
   async function assertPixel(side, x, y) {
     const mask = side.locator('.image-mask[width="960"][height="240"]');
@@ -436,12 +487,12 @@ try {
   await highlight.check();
   await assertPixel(left, x, y);
   await assertPixel(right, x, y);
-  await folderBack.click();
+  await back.click();
 
   await openPair('alpha.png');
   await assertPixel(left, clear.x, clear.y);
   await assertPixel(right, clear.x, clear.y);
-  await folderBack.click();
+  await back.click();
   await page.setViewportSize(originalViewport);
 
   await openPair('size.png');
@@ -464,31 +515,39 @@ try {
   near(bExtra.y, b.y + a.height);
   near(bExtra.width, b.width);
   near(bExtra.height, b.height - a.height);
-  await folderBack.click();
+  await back.click();
 
-  await fileRow('left/shared.PNG').dblclick();
-  await left.getByText('원본: 2 × 3 px', { exact: true }).waitFor();
-  await right.getByText('파일 없음', { exact: true }).waitFor();
-  assert.equal(await right.getByRole('img').count(), 0);
-  assert.equal(await highlight.count(), 0);
-  assert.equal(await overlays.count(), 0);
-  await folderBack.click();
+  const nestedImage = fileRow('left/shared.PNG');
+  for (const keyboard of [false, true]) {
+    if (keyboard) await nestedImage.press('Enter');
+    else await nestedImage.dblclick();
+    await left.getByText('원본: 2 × 3 px', { exact: true }).waitFor();
+    await right.getByText('파일 없음', { exact: true }).waitFor();
+    assert.equal(await right.getByRole('img').count(), 0);
+    assert.equal(await highlight.count(), 0);
+    assert.equal(await overlays.count(), 0);
+    if (keyboard) await page.keyboard.press('Escape');
+    else await back.click();
+    await nestedImage.waitFor();
+    assert.equal(await nestedImage.getAttribute('aria-pressed'), 'true');
+    assert.equal(await fileRow('left').getAttribute('aria-expanded'), 'true');
+  }
   await fileRow('right/shared.PNG').press('Enter');
   await right.getByText('원본: 2 × 3 px', { exact: true }).waitFor();
   await left.getByText('파일 없음', { exact: true }).waitFor();
   assert.equal(await left.getByRole('img').count(), 0);
-  await folderBack.click();
+  await back.click();
   await fileRow('photo.JpEg').dblclick();
   await right.getByText('원본: 4 × 5 px', { exact: true }).waitFor();
-  await folderBack.click();
+  await back.click();
   await fileRow('broken.png').dblclick();
   await left.getByRole('alert').filter({ hasText: '손상' }).waitFor();
   await right.getByText('파일 없음', { exact: true }).waitFor();
-  await folderBack.click();
+  await back.click();
   await fileRow('huge.png').dblclick();
   await left.getByRole('alert').filter({ hasText: '8192픽셀' }).waitFor();
-  await folderBack.click();
-  await newComparison.click();
+  await back.click();
+  await returnHome(true);
 
   assert.equal(await recent.getAttribute('open'), null);
   await summary.click();
@@ -497,7 +556,7 @@ try {
   assert.equal(await include.inputValue(), 'images/**');
   assert.equal(await exclude.inputValue(), '**/dist/**');
   assert.equal(await fileRow('huge.png').getAttribute('aria-pressed'), 'true');
-  await newComparison.click();
+  await returnHome();
   assert.equal(await recent.getAttribute('open'), null);
   await summary.click();
   await recent.getByRole('button', { name: '최근 비교 제거' }).click();
@@ -561,7 +620,7 @@ try {
   await right.getByRole('img', { name: 'renamed.PNG', exact: true }).waitFor();
   assert.equal(await highlight.isChecked(), true);
   assert.equal(await overlays.count(), 0);
-  await newComparison.click();
+  await returnHome();
 
   await page.setViewportSize(wideViewport);
   await choose(0, 'a/images/pixel.png', false);
@@ -574,10 +633,8 @@ try {
   assert.equal(await overlays.count(), 0);
   assert.equal(await leftImage.isVisible(), true);
   assert.equal(await rightImage.isVisible(), true);
-  await newComparison.click();
+  await returnHome(true);
   await preview.waitFor({ state: 'detached' });
-  await page.locator('.zone').first().waitFor();
-  assert.equal(await page.locator('.zone.chosen').count(), 0);
   await page.setViewportSize(originalViewport);
 
   await choose(0, 'a/config.ts', false);
@@ -592,24 +649,25 @@ try {
   await left.getByText('원본: 4 × 5 px', { exact: true }).waitFor();
   await right.getByText('원본: 3 × 2 px', { exact: true }).waitFor();
   assert.equal(await highlight.isChecked(), true);
-  await newComparison.click();
+  await returnHome();
 
   await choose(0, 'a/images/broken.png', false);
   await choose(1, 'renamed.PNG', false);
   await left.getByRole('alert').filter({ hasText: '손상' }).waitFor();
   assert.equal(await highlight.isDisabled(), true);
-  await newComparison.click();
+  await returnHome();
   await drop(0, 'left-config.ts', 'a/config.ts');
   await zone(0).getByText('left-config.ts', { exact: true }).waitFor();
   assert.equal(await zone(1).getByText(prompt, { exact: true }).count(), 1);
   await choose(1, 'b/config.ts', false);
   await page.getByText('1 / 2', { exact: true }).waitFor();
-  await newComparison.click();
+  await returnHome();
   await summary.click();
   await recent
     .getByRole('button', { name: '텍스트: left-config.ts ↔ config.ts' })
     .click();
   await page.getByText('1 / 2', { exact: true }).waitFor();
+  await returnHome(true);
   assert.deepEqual(errors, []);
   console.log('Folder, text, and image comparison smoke test passed');
 } finally {
