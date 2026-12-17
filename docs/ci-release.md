@@ -32,7 +32,7 @@ GitHub의 기능 이름은 원어로 적어 한글 표현과 구분합니다.
 | Job ID | 필수 검사 이름 | 검증 범위 |
 | --- | --- | --- |
 | `ui` | 화면 빌드 및 브라우저 테스트 | Prettier, 룰셋 대조, 폴더 트리와 후보 포맷 회귀 검사, TypeScript, Vite 빌드, Chrome에서 폴더·텍스트 비교 |
-| `desktop` | Rust 테스트 및 macOS 앱 검사 | rustfmt, 비교 엔진 테스트, macOS에서 Tauri 기본 기능을 포함한 컴파일 검사, 대상 PR의 앱 ZIP 검증 |
+| `desktop` | Rust 테스트 및 macOS 앱 검사 | rustfmt, 비교 엔진 테스트, macOS에서 Tauri 기본 기능을 포함한 컴파일 검사 |
 
 - [main 룰셋](../.github/rulesets/main.json)은 PR과 최신 기준 브랜치 반영, 두 검사 통과를 요구합니다. 브랜치 삭제와 강제 푸시를 막으며 필수 승인 수는 0입니다.
 - [dev 룰셋](../.github/rulesets/dev.json)은 기본 브랜치의 삭제와 강제 푸시를 막고 PR, 최신 기준 반영 및 위 두 검사를 요구합니다. [AI 개발 정책](ai-development.md)도 같은 검사 이름을 사용합니다.
@@ -66,8 +66,22 @@ GitHub의 기능 이름은 원어로 적어 한글 표현과 구분합니다.
 
 - Deployment 기록은 개수를 제한하지 않습니다. 이전 운영 상태로 되돌릴 때는 Deployment 기록과 커밋 SHA를 기준으로 합니다.
 - 외부 프리뷰 배포는 PR 또는 그 PR이 닫는 Issue에 `preview` 라벨이 있을 때만 수행합니다. 라벨은 사용자가 요청할 때만 붙입니다.
-- 같은 저장소의 `ai/issue-*` 및 `preview/*` PR은 라벨과 무관하게 PR HEAD에서 Apple Silicon용 `Diffs.app`을 빌드합니다. 실행 권한을 보존하기 위해 ditto로 압축하고 다시 풀어 실행 파일을 검사한 뒤 `diffs-macos-preview`로 7일간 공개합니다. 포크 PR과 병합 큐에서는 업로드하지 않습니다.
-- [AI 개발](ai-development.md)에서 Issue의 `preview`는 링크 게시 후 사람 확인까지 자동 머지를 보류합니다. PR에만 붙인 라벨은 자동 머지를 보류하지 않습니다.
+- 같은 저장소의 PR 또는 자동 개발 Issue에 요청 라벨을 붙입니다. 포크·초안·병합 큐에서는 앱을 만들지 않습니다. 두 필수 검사가 성공한 뒤 `preview_plan`이 대상을 정합니다. AI PR은 해당 Issue의 봇 기록에서 기준과 HEAD에 대한 검증·독립 리뷰 일치도 확인합니다. 이 조회는 빌드 대상 선별에만 쓰며 머지 권한은 공통 엔진이 별도로 확인합니다.
+
+| 요청 | 빌드 대상 |
+| --- | --- |
+| 라벨 없음 | 필수 검사만 실행하고 패키지 생략 |
+| `preview` | Windows x64와 Apple Silicon용 macOS |
+| `preview:windows` | Windows x64 |
+| `preview:macos` | Apple Silicon용 macOS |
+| 두 플랫폼 라벨 모두 | 양쪽 |
+| 정식 Release 게시 | 양쪽을 태그 커밋에서 빌드하고 Actions에 `diffs-release` 제공 |
+
+플랫폼 라벨이 있으면 그 선택을 우선합니다. 정식 Release의 빌드는 프리뷰 캐시를 쓰지 않으며 Release 첨부나 외부 배포는 수행하지 않습니다.
+
+- `package`는 PR HEAD와 플랫폼이 같은 캐시가 있으면 재사용합니다. 없으면 PR HEAD를 직접 체크아웃해 빌드합니다. macOS는 `Diffs.app`의 실행 권한을 보존하기 위해 ditto로 압축하고 다시 풀어 확인합니다. Windows는 WebView2가 필요한 실행 파일을 제공합니다.
+- `publish`는 요청된 파일이 모두 있을 때만 같은 CI 실행에 `diffs-desktop-preview` ZIP 하나를 7일간 공개합니다. 플랫폼별 중간 산출물은 1일간 보관합니다. PR 패키징 오류는 두 필수 검사와 분리합니다. 요청한 프리뷰가 누락되면 Issue의 자동 머지 보류는 유지됩니다. Actions에서 원인을 해결하고 전체 검사를 다시 실행합니다.
+- [프리뷰 요청 연결](../.github/workflows/preview-labels.yml)은 자동 개발 Issue의 플랫폼 라벨을 공통 `preview` 보류와 연결합니다. 늦게 요청하면 같은 저장소의 준비된 AI PR에서 현재 HEAD에 직접 연결된 최신 성공 CI만 다시 요청합니다. 이 작업은 PR 코드를 실행하지 않습니다.
 - 배포 자격 증명을 쓰는 Job은 기본 브랜치의 워크플로 정의와 코드만 실행하고 PR의 코드를 체크아웃하지 않습니다. 대상 커밋은 배포 서비스에 SHA로 지정합니다.
 
 ## 외부 서비스

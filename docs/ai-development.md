@@ -23,7 +23,8 @@
 
 - [작성 기준](ai-automation-issues.md)에 맞게 완료 조건과 검증 방법을 적습니다. 첫 실험은 작은 Issue에 `ai:manual-merge`와 `preview`를 먼저 추가한 뒤 쓰기 권한자가 `ai:develop`을 붙입니다. Codex 개발·Claude 리뷰가 시작됩니다. `ai:develop:claude`만 승인하면 역할이 바뀌며 둘 다 있으면 Codex 개발이 우선합니다.
 - **개발 라벨은 독립 리뷰와 CI 통과 후 dev 자동 머지와 Issue 종료까지 승인합니다.** 작업 브랜치는 `ai/issue-<번호>`입니다. `main` 승격과 배포는 별도 승인 대상입니다.
-- 같은 저장소의 AI PR은 매 HEAD마다 Apple Silicon용 macOS 앱을 빌드합니다. 공개 산출물 `diffs-macos-preview`는 7일간 보관합니다. Issue의 최신 프리뷰 링크 또는 Actions에서 ZIP을 받고 안의 `Diffs-macOS-arm64.zip`을 풀어 `Diffs.app`을 실행합니다. 개발자 ID 서명·공증이 없는 시험판이라 macOS가 실행을 제한할 수 있습니다. 출처와 HEAD를 확인하고 합성 파일로 테스트합니다.
+- 기본값은 프리뷰 생략입니다. 앱 확인이 필요하면 개발 승인 전에 Issue에 `preview`(양쪽), `preview:windows`, `preview:macos` 중 하나를 붙입니다. 플랫폼을 지정하면 [프리뷰 요청 연결](../.github/workflows/preview-labels.yml)이 공통 보류 라벨 `preview`를 추가합니다. 이 라벨이 있는지 확인한 뒤 개발을 승인합니다. PR에만 요청하면 머지가 보류되지 않습니다.
+- [빌드 대상과 보관 정책](ci-release.md#deployment와-프리뷰)에 따라 최신 HEAD의 `diffs-desktop-preview`를 7일간 공개합니다. Windows에서는 `Diffs-Windows-x64.exe`를 실행합니다. 현재 Windows용 앱에서는 안전한 이미지 읽기를 지원하지 않습니다. Apple Silicon Mac에서는 내부 `Diffs-macOS-arm64.zip`도 풀고 `Diffs.app`을 실행합니다. 서명·공증되지 않은 시험판은 OS가 제한할 수 있습니다. 출처와 HEAD를 확인하고 합성 파일로 테스트합니다.
 - 확인한 뒤 쓰기 권한자가 Issue에서 `preview`를 제거합니다. HEAD나 산출물이 바뀌면 새 링크를 다시 확인합니다. `ai:manual-merge`는 독립적으로 유지되며 담당자가 직접 머지하거나 라벨을 제거해 자동 머지를 재개합니다.
 - 긴급 중단은 `ai:stop`입니다. 원인과 누적 사용량을 확인한 뒤 중단 라벨을 제거하고 수동 실행에서 `issue`와 `resume=true`를 지정합니다. 서명된 상태가 없으면 기존 작업과 중복 여부를 확인한 뒤 권한자가 개발 라벨을 다시 부여합니다.
 - `ai:sequential`은 상위에만 붙이고 직접 하위마다 개별 승인합니다. 상위는 전체 요구사항을 사람이 확인하고 닫습니다.
@@ -76,7 +77,7 @@ GitHub는 같은 동시성 그룹에서 대기 중인 실행을 새 요청으로
 
 ### 필수 포맷 검사 실패 시
 
-격리 이미지에는 Prettier와 rustfmt가 없습니다. UI는 브라우저 테스트 후, Rust는 테스트와 macOS 컴파일 및 대상 PR의 앱 ZIP 업로드 후에 포맷을 검사합니다. 포맷만 실패해도 필수 검사는 실패합니다. Actions에서 앞 단계의 결과와 업로드된 ZIP을 확인할 수 있습니다.
+격리 이미지에는 Prettier와 rustfmt가 없습니다. UI는 브라우저 테스트 후, Rust는 테스트와 macOS 컴파일 후에 포맷을 검사합니다. 포맷만 실패해도 필수 검사는 실패하고 프리뷰 빌드는 생략합니다.
 
 고정된 [엔진의 CI 판정](https://github.com/han41858/ai-dev-workflows/blob/7636bccad6e5dd6768481540ec4150d2ec94562bae103f306852e652d52e431e/src/pipeline.ts#L64-L83)은 실패를 `ci_failed`로 기록합니다. 모델에 CI 로그를 보내거나 자동 보완을 반복하지 않습니다. 일반 재개는 같은 HEAD의 포맷을 바꾸지 않습니다.
 

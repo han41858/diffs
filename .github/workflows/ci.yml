@@ -2,6 +2,9 @@ name: 필수 검사
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+  release:
+    types: [published]
   merge_group:
 
 permissions:
@@ -27,6 +30,8 @@ jobs:
       - name: 의존성 설치
         timeout-minutes: 4
         run: npm ci
+      - name: 프리뷰 대상 회귀 검사
+        run: node --test .github/scripts/preview.test.mjs
       - name: 필수 검사와 룰셋 대조
         run: node tests/ci.mjs
       - name: 폴더 트리와 후보 포맷 회귀 검사
@@ -36,7 +41,8 @@ jobs:
       - name: 폴더 및 텍스트 비교 검증
         timeout-minutes: 3
         run: |
-          export CHROMIUM="$(command -v google-chrome)"
+          CHROMIUM="$(command -v google-chrome)"
+          export CHROMIUM
           test -x "$CHROMIUM"
           export TEST_URL=http://127.0.0.1:4173
           node_modules/.bin/vite preview --host 127.0.0.1 --port 4173 --strictPort &
@@ -57,7 +63,7 @@ jobs:
   desktop:
     name: Rust 테스트 및 macOS 앱 검사
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: src-tauri
@@ -73,27 +79,69 @@ jobs:
         run: cargo test --locked --no-default-features
       - name: Tauri 명령과 macOS 연동 코드 검사
         run: cargo check --locked
-      - name: 프리뷰 작업 브랜치의 정확한 커밋 가져오기
-        if: &ai_preview >-
-          github.event_name == 'pull_request' &&
-          github.event.pull_request.head.repo.full_name == github.repository &&
-          (startsWith(github.head_ref, 'ai/issue-') || startsWith(github.head_ref, 'preview/'))
-        timeout-minutes: 2
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: rustfmt 검사
+        run: cargo fmt --all --check
+
+  preview_plan:
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    name: 데스크톱 빌드 대상 확인
+    needs: [ui, desktop]
+    if: >-
+      (github.event_name == 'release' && !github.event.release.prerelease) ||
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-          path: preview-source
-      - name: 프리뷰 빌드용 Node.js 준비
-        if: *ai_preview
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+          sparse-checkout: .github/scripts
+      - id: plan
+        run: node .github/scripts/preview.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  package:
+    name: 데스크톱 패키지 (${{ matrix.os }})
+    needs: preview_plan
+    if: needs.preview_plan.outputs.matrix != '[]' && needs.preview_plan.outputs.matrix != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.preview_plan.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - name: 같은 PR 커밋의 패키지 복원
+        if: github.event_name == 'pull_request'
+        id: cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          key: desktop-v1-${{ matrix.os }}-${{ github.event.pull_request.head.sha }}
+          path: packages/${{ matrix.file }}
+      - name: 정확한 작업 커밋 가져오기
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          path: source
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: steps.cache.outputs.cache-hit != 'true'
         with:
           node-version: 24
           package-manager-cache: false
       - name: macOS 앱 빌드 및 ZIP 검증
-        if: *ai_preview
-        timeout-minutes: 25
-        working-directory: preview-source
+        if: matrix.os == 'macos' && steps.cache.outputs.cache-hit != 'true'
+        working-directory: source
         run: |
           npm ci
           npm run tauri -- build --ci --bundles app --config '{"bundle":{"active":true,"icon":["icons/icon.png"]}}' -- --locked
@@ -101,18 +149,55 @@ jobs:
           executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
           test -x "$app/Contents/MacOS/$executable"
           lipo "$app/Contents/MacOS/$executable" -verify_arch arm64
-          ditto -c -k --keepParent "$app" Diffs-macOS-arm64.zip
-          ditto -x -k Diffs-macOS-arm64.zip "$RUNNER_TEMP/preview-check"
+          mkdir -p ../packages
+          ditto -c -k --keepParent "$app" ../packages/Diffs-macOS-arm64.zip
+          ditto -x -k ../packages/Diffs-macOS-arm64.zip "$RUNNER_TEMP/preview-check"
           test -x "$RUNNER_TEMP/preview-check/Diffs.app/Contents/MacOS/$executable"
-      - name: macOS 앱 프리뷰 ZIP 제공
-        if: *ai_preview
-        timeout-minutes: 2
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - name: Windows 실행 파일 빌드
+        if: matrix.os == 'windows' && steps.cache.outputs.cache-hit != 'true'
+        working-directory: source
+        shell: bash
+        run: |
+          npm ci
+          npm run tauri -- icon src-tauri/icons/icon.png --output generated-icons
+          cp generated-icons/icon.ico src-tauri/icons/icon.ico
+          npm run tauri -- build --ci --no-bundle -- --locked
+          test -s src-tauri/target/release/diffs.exe
+          mkdir -p ../packages
+          cp src-tauri/target/release/diffs.exe ../packages/Diffs-Windows-x64.exe
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: diffs-macos-preview
-          path: preview-source/Diffs-macOS-arm64.zip
+          name: package-${{ matrix.os }}
+          path: packages/${{ matrix.file }}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  publish:
+    name: 데스크톱 ZIP 제공
+    needs: [preview_plan, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          path: packages
+          merge-multiple: true
+      - name: 요청한 플랫폼이 모두 있는지 확인
+        env:
+          MATRIX: ${{ needs.preview_plan.outputs.matrix }}
+        run: |
+          mkdir output
+          for file in $(jq -r '.[].file' <<< "$MATRIX"); do
+            test -s "packages/$file"
+            cp "packages/$file" output/
+          done
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ github.event_name == 'release' && 'diffs-release' || 'diffs-desktop-preview' }}
+          path: output/
           if-no-files-found: error
           overwrite: true
           retention-days: 7
-      - name: rustfmt 검사
-        run: cargo fmt --all --check

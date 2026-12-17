@@ -29,11 +29,18 @@ const checks = main.rules.find(
   (rule) => rule.type === 'required_status_checks',
 ).parameters;
 assert.equal(checks.strict_required_status_checks_policy, true);
-assert.deepEqual(workflow.on, { pull_request: null, merge_group: null });
+assert.deepEqual(workflow.on, {
+  pull_request: {
+    types: ['opened', 'synchronize', 'reopened', 'ready_for_review', 'labeled'],
+  },
+  release: { types: ['published'] },
+  merge_group: null,
+});
 assert.equal(workflow.concurrency['cancel-in-progress'], true);
 const expected = [];
 for (const [id, job] of Object.entries(workflow.jobs)) {
   assert.ok(job['timeout-minutes'] > 0, id);
+  if (['preview_plan', 'package', 'publish'].includes(id)) continue;
   assert.equal(job.if, undefined, id);
   assert.ok(docs.includes('| `' + id + '` | ' + job.name + ' |'), job.name);
   expected.push({ context: job.name, integration_id: 15368 });
@@ -57,7 +64,7 @@ const policy = JSON.parse(read('.github/ai-development.json'));
 assert.equal(policy.repository, 'han41858/diffs');
 assert.equal(policy.base, 'dev');
 assert.equal(policy.ci.workflow, 'ci.yml');
-assert.deepEqual(policy.preview, { artifact: 'diffs-macos-preview' });
+assert.deepEqual(policy.preview, { artifact: 'diffs-desktop-preview' });
 assert.deepEqual(policy.dependencies, {
   body: true,
   githubCompletion: true,
@@ -105,7 +112,7 @@ assert.ok(
 );
 assert.deepEqual(dev.bypass_actors, []);
 const steps = workflow.jobs.ui.steps;
-// A formatting failure must leave build, test and preview results available.
+// Run format checks after the existing build and test steps.
 const prettier = steps.at(-2);
 const diagnosis = steps.at(-1);
 const rustfmt = workflow.jobs.desktop.steps.at(-1);
@@ -120,42 +127,61 @@ for (const [step, command] of [
 assert.equal(prettier.id, 'prettier');
 assert.equal(diagnosis.if, "failure() && steps.prettier.outcome == 'failure'");
 assert.match(diagnosis.run, /npm run format\s+git diff/);
-const desktop = workflow.jobs.desktop;
+const {
+  desktop,
+  preview_plan: planner,
+  package: pack,
+  publish,
+} = workflow.jobs;
 assert.equal(desktop['runs-on'], 'macos-15');
-assert.ok(
-  !steps.some((step) => step.uses?.startsWith('actions/upload-artifact@')),
+assert.deepEqual(planner.needs, ['ui', 'desktop']);
+assert.match(planner.if, /!github.event.pull_request.draft/);
+assert.match(
+  planner.if,
+  /github.event.pull_request.head.repo.full_name == github.repository/,
 );
-const upload = desktop.steps.find((step) =>
-  step.uses?.startsWith('actions/upload-artifact@'),
+assert.equal(pack.needs, 'preview_plan');
+assert.deepEqual(publish.needs, ['preview_plan', 'package']);
+for (const job of [pack, publish]) {
+  assert.equal(
+    job['continue-on-error'],
+    "${{ github.event_name == 'pull_request' }}",
+  );
+}
+const checkout = pack.steps.find((step) =>
+  step.uses?.startsWith('actions/checkout@'),
 );
-assert.equal(upload.with.name, policy.preview.artifact);
-const checkout = desktop.steps.find(
-  (step) => step.with?.ref === '${{ github.event.pull_request.head.sha }}',
+assert.equal(
+  checkout.with.ref,
+  '${{ github.event.pull_request.head.sha || github.sha }}',
 );
 assert.equal(checkout.with['persist-credentials'], false);
-assert.equal(upload.with.path, checkout.with.path + '/Diffs-macOS-arm64.zip');
-assert.equal(upload.if, checkout.if);
-assert.equal(upload.with['retention-days'], 7);
-const build = desktop.steps.find(
+const cache = pack.steps.find((step) =>
+  step.uses?.startsWith('actions/cache@'),
+);
+assert.ok(
+  cache.with.key.includes('matrix.os') &&
+    cache.with.key.includes('github.event.pull_request.head.sha'),
+);
+const builds = pack.steps.filter(
   (step) => step['working-directory'] === checkout.with.path,
 );
-assert.equal(build.if, checkout.if);
-assert.match(build.run, /tauri -- build --ci --bundles app/);
-assert.match(build.run, /ditto -c -k --keepParent/);
-assert.match(build.run, /ditto -x -k/);
-assert.ok(desktop.steps.indexOf(build) < desktop.steps.indexOf(upload));
+assert.equal(builds.length, 2);
+assert.match(builds[0].run, /ditto -c -k --keepParent/);
+assert.match(builds[0].run, /ditto -x -k/);
+assert.match(builds[1].run, /tauri -- build --ci --no-bundle/);
+assert.match(builds[1].run, /diffs.exe/);
+const upload = publish.steps.at(-1);
+assert.ok(upload.with.name.includes(policy.preview.artifact));
+assert.equal(upload.with['retention-days'], 7);
 assert.equal(upload.with['if-no-files-found'], 'error');
 assert.ok(docs.includes(policy.preview.artifact));
 assert.ok(docs.includes('Diffs.app'));
-assert.equal(
-  upload.if,
-  [
-    "github.event_name == 'pull_request'",
-    'github.event.pull_request.head.repo.full_name == github.repository',
-    "(startsWith(github.head_ref, 'ai/issue-') || startsWith(github.head_ref, 'preview/'))",
-  ].join(' && '),
-);
-
+const labelFlow = parse(read('.github/workflows/preview-labels.yml'));
+assert.deepEqual(labelFlow.on, { issues: { types: ['labeled'] } });
+assert.equal(labelFlow.jobs.request.steps.length, 1);
+assert.equal(labelFlow.jobs.request.steps[0].uses, undefined);
+assert.ok(labelFlow.jobs.request['timeout-minutes'] > 0);
 const guide = read('docs/ai-development.md');
 const pins = new Set();
 for (const file of [
