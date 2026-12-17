@@ -188,13 +188,21 @@ function Preview({
 export default function ImageView({
   path,
   sources,
+  swapped,
 }: {
   path: string;
   sources: [Source | null, Source | null];
+  swapped: boolean;
 }) {
   const left = useImage(sources[0], path);
   const right = useImage(sources[1], path);
+  // The overlap mask is symmetric; only the pane order needs to change.
   const { diff, error } = useDiff(left.image, right.image);
+  const panes = [
+    { ...left, source: sources[0] },
+    { ...right, source: sources[1] },
+  ];
+  if (swapped) panes.reverse();
   const [highlight, setHighlight] = useState(true);
   const frame = {
     width: Math.max(
@@ -227,9 +235,8 @@ export default function ImageView({
         </div>
       )}
       <div className="image-panes">
-        {[left, right].map(({ image, error }, i) => {
+        {panes.map(({ image, error, source }, i) => {
           const side = i === 0 ? '왼쪽' : '오른쪽';
-          const source = sources[i];
           return (
             <section key={side} aria-label={side}>
               <h2>{side}</h2>

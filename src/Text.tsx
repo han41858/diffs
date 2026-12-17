@@ -24,11 +24,18 @@ editor.defineTheme('diffs', {
   },
 });
 
-export default function Text({ values }: { values: [string, string] }) {
+export default function Text({
+  values,
+  swapped,
+}: {
+  values: [string, string];
+  swapped: boolean;
+}) {
   const host = useRef<HTMLDivElement>(null);
   const diff = useRef<editor.IStandaloneDiffEditor | null>(null);
   const [position, setPosition] = useState('계산 중…');
   useEffect(() => {
+    setPosition('계산 중…');
     const view = editor.createDiffEditor(host.current!, {
       theme: 'diffs',
       readOnly: true,
@@ -45,8 +52,8 @@ export default function Text({ values }: { values: [string, string] }) {
       maxComputationTime: 0,
     });
     diff.current = view;
-    const original = editor.createModel(values[0], 'plaintext');
-    const modified = editor.createModel(values[1], 'plaintext');
+    const original = editor.createModel(values[swapped ? 1 : 0], 'plaintext');
+    const modified = editor.createModel(values[swapped ? 0 : 1], 'plaintext');
     function update() {
       const changes = view.getLineChanges();
       if (!changes) return;
@@ -78,7 +85,7 @@ export default function Text({ values }: { values: [string, string] }) {
       original.dispose();
       modified.dispose();
     };
-  }, [values]);
+  }, [values, swapped]);
   return (
     <>
       <div className="tools">
