@@ -296,7 +296,8 @@ function App() {
     }));
   }
   useEffect(() => {
-    if (!native || recent === initialRecent.items) return;
+    if (!native || initialRecent.warning || recent === initialRecent.items)
+      return;
     try {
       localStorage.setItem(recentKey, JSON.stringify(recent));
       setRecentWarning('');

@@ -5,12 +5,89 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 
+const url = process.env.TEST_URL || 'http://localhost:5173';
+
+async function testUnreadableRecent(browser) {
+  const key = 'diffs.recent-comparisons';
+  const validEntry = {
+    pair: [
+      { path: '/stored/left', folder: true },
+      { path: '/stored/right', folder: true },
+    ],
+    settings: { mode: 'all', include: '', exclude: '', lastFile: '' },
+  };
+  for (const stored of ['{', JSON.stringify([validEntry, { version: 2 }])]) {
+    const page = await browser.newPage();
+    try {
+      page.setDefaultTimeout(12000);
+      await page.addInitScript(
+        ({ key, stored }) => {
+          localStorage.setItem(key, stored);
+          const paths = ['/sample/left', '/sample/right'];
+          window.isTauri = true;
+          window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+            unregisterListener() {},
+          };
+          window.__TAURI_INTERNALS__ = {
+            transformCallback: () => 0,
+            unregisterCallback() {},
+            async invoke(command) {
+              switch (command) {
+                case 'plugin:event|listen':
+                  return 0;
+                case 'plugin:event|unlisten':
+                  return;
+                case 'plugin:dialog|open':
+                  return paths.shift();
+                case 'directory':
+                  return true;
+                case 'compare':
+                  return [];
+                default:
+                  throw new Error(`예상하지 않은 Tauri 명령: ${command}`);
+              }
+            },
+          };
+        },
+        { key, stored },
+      );
+      await page.goto(url);
+      const recent = page.locator('details.recent');
+      const summary = recent.locator('summary');
+      const warning = recent.getByRole('alert');
+      await summary.click();
+      await warning.filter({ hasText: '이번 실행에서만' }).waitFor();
+      for (const side of ['왼쪽', '오른쪽']) {
+        await page
+          .getByRole('button', { name: `${side} 비교 항목 선택` })
+          .click();
+        await page
+          .getByRole('button', { name: '폴더 선택', exact: true })
+          .click();
+      }
+      await page.getByRole('button', { name: '새 비교' }).click();
+      await summary.click();
+      await recent
+        .getByRole('button', { name: '폴더: /sample/left ↔ /sample/right' })
+        .waitFor();
+      assert.equal(
+        await page.evaluate((key) => localStorage.getItem(key), key),
+        stored,
+      );
+      await warning.filter({ hasText: '이번 실행에서만' }).waitFor();
+    } finally {
+      await page.close();
+    }
+  }
+}
+
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
 });
 const dir = await mkdtemp(join(tmpdir(), 'diffs-'));
 try {
   await testNativeDrops(browser);
+  await testUnreadableRecent(browser);
   const page = await browser.newPage();
   page.setDefaultTimeout(12000);
   const errors = [];
@@ -18,7 +95,7 @@ try {
     console.error(e);
     errors.push(e);
   });
-  await page.goto(process.env.TEST_URL || 'http://localhost:5173');
+  await page.goto(url);
   for (const side of ['a', 'b']) {
     await mkdir(join(dir, side, 'dist', 'nested'), { recursive: true });
     await writeFile(join(dir, side, 'dist/nested/out.ts'), side);

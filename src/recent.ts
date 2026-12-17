@@ -47,7 +47,11 @@ export function loadRecent(): { items: RecentComparison[]; warning: string } {
     }
     return { items, warning: '' };
   } catch {
-    return { items: [], warning: '최근 비교 기록을 읽을 수 없습니다.' };
+    return {
+      items: [],
+      warning:
+        '최근 비교 기록을 읽을 수 없습니다. 새 기록은 이번 실행에서만 유지됩니다.',
+    };
   }
 }
 
