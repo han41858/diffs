@@ -79,7 +79,7 @@ fn reports_collisions_and_skips_links() {
     )
 ))]
 fn image_reads_only_bounded_regular_files_under_the_root() {
-    use diffs::read_image;
+    use diffs::{read_image, read_image_file};
     use std::os::unix::{fs::symlink, net::UnixListener};
 
     let temp = tempdir().unwrap();
@@ -94,6 +94,8 @@ fn image_reads_only_bounded_regular_files_under_the_root() {
         read_image(&root, "sub/pixel.PNG").unwrap().as_slice(),
         signature
     );
+
+    assert_eq!(read_image_file(&path).unwrap().as_slice(), signature);
 
     symlink(&path, root.join("link.png")).unwrap();
     symlink(root.join("sub"), root.join("alias")).unwrap();
@@ -114,6 +116,22 @@ fn image_reads_only_bounded_regular_files_under_the_root() {
     }
     assert!(read_image(&base.join("root-link"), "sub/pixel.PNG").is_err());
 
+    fs::write(root.join("sub/unsupported.gif"), signature).unwrap();
+    for path in [
+        root.join("link.png"),
+        root.join("alias/pixel.PNG"),
+        base.join("root-link/sub/pixel.PNG"),
+        root.join("directory.png"),
+        root.join("socket.png"),
+        root.join("sub/../sub/pixel.PNG"),
+        root.join("sub/pixel.PNG/"),
+        root.join("sub/pixel.PNG/."),
+        root.join("sub/unsupported.gif"),
+        "sub/pixel.PNG".into(),
+    ] {
+        assert!(read_image_file(&path).is_err(), "{path:?}");
+    }
+
     let file = File::options().write(true).open(&path).unwrap();
     let limit = 16 * 1024 * 1024;
     file.set_len(limit).unwrap();
@@ -121,8 +139,10 @@ fn image_reads_only_bounded_regular_files_under_the_root() {
         read_image(&root, "sub/pixel.PNG").unwrap().len() as u64,
         limit
     );
+    assert_eq!(read_image_file(&path).unwrap().len() as u64, limit);
     file.set_len(limit + 1).unwrap();
     assert!(read_image(&root, "sub/pixel.PNG").is_err());
+    assert!(read_image_file(&path).is_err());
 }
 
 #[test]

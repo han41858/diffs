@@ -24,7 +24,7 @@ function useImage(source: Source | null, path: string) {
       try {
         const bytes = await readImage(input, path);
         if (!active) return;
-        const { type, width, height } = inspectImage(bytes, path);
+        const { type, width, height } = inspectImage(bytes, path || input.path);
         url = URL.createObjectURL(new Blob([bytes], { type }));
         const image = new Image();
         image.src = url;
@@ -229,17 +229,18 @@ export default function ImageView({
       <div className="image-panes">
         {[left, right].map(({ image, error }, i) => {
           const side = i === 0 ? '왼쪽' : '오른쪽';
+          const source = sources[i];
           return (
             <section key={side} aria-label={side}>
               <h2>{side}</h2>
-              {!sources[i] ? (
+              {!source ? (
                 <p>파일 없음</p>
               ) : error ? (
                 <p role="alert">{error}</p>
               ) : image ? (
                 <Preview
                   image={image}
-                  path={path}
+                  path={path || source.path}
                   frame={frame}
                   diff={highlight ? diff : undefined}
                 />
