@@ -3,7 +3,7 @@
   "repository": "han41858/diffs",
   "base": "dev",
   "preview": {
-    "artifact": "diffs-macos-preview"
+    "artifact": "diffs-desktop-preview"
   },
   "dependencies": {
     "body": true,
