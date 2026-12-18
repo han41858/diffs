@@ -47,7 +47,7 @@ for (const [id, job] of Object.entries(workflow.jobs)) {
   if (id === 'package') continue; // workflow_call has no runner or timeout.
   assert.ok(job['timeout-minutes'] > 0, id);
   if (['preview_plan', 'package', 'publish'].includes(id)) continue;
-  if (id === 'scope') continue;
+  if (id === 'scope' || id === 'windows') continue;
   assert.equal(job.needs, 'scope');
   assert.equal(job.if, '${{ !cancelled() }}', id);
   assert.ok(docs.includes('| `' + id + '` | ' + job.name + ' |'), job.name);
@@ -210,7 +210,25 @@ assert.equal(
   pack.strategy.matrix.include,
   '${{ fromJSON(needs.prepare.outputs.matrix) }}',
 );
-assert.deepEqual(planner.needs, ['ui', 'desktop']);
+const { windows } = workflow.jobs;
+assert.equal(windows['runs-on'], platforms.windows.runner);
+assert.equal(windows.needs, 'scope');
+assert.equal(windows.if, '${{ !cancelled() && (' + runRust + ') }}');
+assert.ok(!windows['continue-on-error']);
+const windowsTest = windows.steps.find(
+  (step) => step.run === 'cargo test --locked --no-default-features',
+);
+assert.equal(windowsTest['working-directory'], 'src-tauri');
+assert.equal(windowsTest.if, undefined);
+assert.ok(!windowsTest['continue-on-error']);
+assert.ok(docs.includes(windows.name));
+assert.deepEqual(planner.needs, ['ui', 'desktop', 'windows']);
+assert.ok(
+  planner.if.startsWith(
+    "!cancelled() && needs.ui.result == 'success' && needs.desktop.result == 'success' && " +
+      "(needs.windows.result == 'success' || needs.windows.result == 'skipped') && ((",
+  ),
+);
 assert.match(planner.if, /!github.event.pull_request.draft/);
 assert.match(
   planner.if,
