@@ -7,7 +7,7 @@ export const platforms = {
   macos: { runner: 'xcode-27', file: 'Diffs-mac-arm64.dmg' },
 };
 
-const aiBranch = /^ai\/issue-([1-9]\d*)$/;
+export const aiBranch = /^ai\/issue-([1-9]\d*)$/;
 
 export function delivery(event, selected) {
   // The automated review flow locates one artifact by its fixed name.

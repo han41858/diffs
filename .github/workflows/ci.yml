@@ -15,8 +15,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  scope:
+    name: 검사 범위 확인
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - id: plan
+        run: node .github/scripts/ci-scope.mjs
+      - name: AI Draft의 Ready 전환 대기
+        if: steps.plan.outputs.draft == 'true'
+        run: sleep 120
+
   ui:
     name: 화면 빌드 및 브라우저 테스트
+    needs: scope
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
@@ -62,6 +79,8 @@ jobs:
 
   desktop:
     name: Rust 테스트 및 macOS 앱 검사
+    needs: scope
+    if: ${{ !cancelled() }}
     runs-on: xcode-27
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer

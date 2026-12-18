@@ -42,7 +42,9 @@ const expected = [];
 for (const [id, job] of Object.entries(workflow.jobs)) {
   assert.ok(job['timeout-minutes'] > 0, id);
   if (['preview_plan', 'package', 'publish'].includes(id)) continue;
-  assert.equal(job.if, undefined, id);
+  if (id === 'scope') continue;
+  assert.equal(job.needs, 'scope');
+  assert.equal(job.if, '${{ !cancelled() }}', id);
   assert.ok(docs.includes('| `' + id + '` | ' + job.name + ' |'), job.name);
   expected.push({ context: job.name, integration_id: 15368 });
 }
@@ -59,6 +61,18 @@ assert.deepEqual(
 console.log(
   '필수 검사와 룰셋 일치',
   expected.map((check) => check.context),
+);
+
+const { scope } = workflow.jobs;
+assert.equal(
+  scope.steps.find((step) => step.id === 'plan')?.run,
+  'node .github/scripts/ci-scope.mjs',
+);
+const wait = scope.steps.at(-1);
+assert.equal(wait.if, "steps.plan.outputs.draft == 'true'");
+assert.equal(wait.run, 'sleep 120');
+assert.ok(
+  workflow.concurrency.group.includes('github.event.pull_request.number'),
 );
 
 const policy = JSON.parse(read('.github/ai-development.json'));
