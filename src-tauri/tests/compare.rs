@@ -72,6 +72,7 @@ fn reports_collisions_and_skips_links() {
 
 #[test]
 #[cfg(any(
+    windows,
     target_os = "macos",
     all(
         target_os = "linux",
@@ -177,7 +178,102 @@ fn image_reads_reject_unix_symlinks_and_sockets() {
 }
 
 #[test]
+#[cfg(windows)]
+fn image_reads_windows_drive_paths_and_rejects_ambiguous_names() {
+    use diffs::{read_image, read_image_file};
+    use std::path::Path;
+
+    let temp = tempdir().unwrap();
+    let canonical = temp.path().canonicalize().unwrap();
+    let plain = canonical.to_str().unwrap().strip_prefix(r"\\?\").unwrap();
+    let nested = canonical.join(r"한 글\중첩");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("pixel.PNG"), [1, 2, 3]).unwrap();
+
+    let key = "한 글/중첩/pixel.PNG";
+    for root in [canonical.as_path(), Path::new(plain)] {
+        assert_eq!(read_image(root, key).unwrap(), [1, 2, 3]);
+        assert_eq!(
+            read_image_file(&root.join(r"한 글\중첩\pixel.PNG")).unwrap(),
+            [1, 2, 3]
+        );
+    }
+
+    // The stream really exists and has a supported-looking suffix.
+    let stream = r"한 글\중첩\pixel.PNG:preview.png";
+    fs::write(canonical.join(stream), [4]).unwrap();
+    for name in [stream, r"한 글\중첩\NUL.png", r"한 글 \중첩\pixel.PNG"] {
+        assert!(read_image_file(&canonical.join(name)).is_err(), "{name}");
+        assert!(
+            read_image(&canonical, &name.replace('\\', "/")).is_err(),
+            "{name}"
+        );
+    }
+    for invalid in [
+        r"한 글\중첩\pixel.PNG",
+        r"..\pixel.PNG",
+        "C:pixel.PNG",
+        "C:/pixel.PNG",
+    ] {
+        assert!(read_image(&canonical, invalid).is_err(), "{invalid}");
+    }
+    let dotted = format!(r"{plain}\한 글\.");
+    assert!(read_image(Path::new(&dotted), "중첩/pixel.PNG").is_err());
+    assert!(read_image_file(Path::new(&format!(r"{dotted}\중첩\pixel.PNG"))).is_err());
+    for root in [r"C:", r"\\.\C:\", r"\\server\share\", r"\\?\UNC\server\share\"] {
+        assert!(read_image(Path::new(root), "pixel.PNG").is_err(), "{root}");
+        let candidate = Path::new(root).join("pixel.PNG");
+        assert!(read_image_file(&candidate).is_err(), "{candidate:?}");
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn image_reads_reject_windows_junctions() {
+    use diffs::{read_image, read_image_file};
+    use std::path::Path;
+    use std::process::Command;
+
+    let temp = tempdir().unwrap();
+    let canonical = temp.path().canonicalize().unwrap();
+    let base = Path::new(canonical.to_str().unwrap().strip_prefix(r"\\?\").unwrap());
+    let root = base.join("root");
+    let target = base.join("outside");
+    let alias = root.join("alias.png");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("pixel.PNG"), [1]).unwrap();
+
+    // A directory junction on NTFS doesn't need the symbolic-link privilege.
+    let result = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "New-Item -ItemType Junction -Path $env:DIFFS_TEST_ALIAS -Target $env:DIFFS_TEST_TARGET -ErrorAction Stop | Out-Null",
+        ])
+        .env("DIFFS_TEST_ALIAS", &alias)
+        .env("DIFFS_TEST_TARGET", &target)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(fs::read(alias.join("pixel.PNG")).unwrap(), [1]);
+
+    assert!(read_image(&root, "alias.png/pixel.PNG").is_err());
+    assert!(read_image(&alias, "pixel.PNG").is_err());
+    assert!(read_image_file(&alias.join("pixel.PNG")).is_err());
+    assert!(read_image(&root, "alias.png").is_err());
+    assert!(read_image_file(&alias).is_err());
+    fs::remove_dir(&alias).unwrap();
+}
+
+#[test]
 #[cfg(not(any(
+    windows,
     target_os = "macos",
     all(
         target_os = "linux",
