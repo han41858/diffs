@@ -29,6 +29,10 @@ GitHub의 기능 이름은 원어로 적어 한글 표현과 구분합니다.
 
 [필수 검사](../.github/workflows/ci.yml)는 모든 PR과 병합 큐에서 실행합니다. 두 Job 모두 GitHub Actions 앱(ID 15368)이 보고합니다. [AI 후속 작업 대조](../.github/workflows/ai-reconcile.yml)는 이 워크플로의 최상위 `name`인 `필수 검사`를 참조합니다. 이름을 변경하면 같은 PR에서 호출부를 다시 생성하고 `node tests/ci.mjs`로 일치를 확인합니다.
 
+같은 저장소의 `ai/issue-<양의 정수>` Draft PR을 열거나 다시 열거나 커밋을 갱신하면 `scope`에서 Ubuntu 러너로 최대 120초 동안 독립 리뷰를 기다립니다. 이 시간 안에 Ready 전환이나 새 커밋으로 같은 PR의 CI가 시작되면 동시성 설정이 대기 중인 실행을 취소합니다. Ready 전환과 그 이후 변경, 일반 Draft, 포크, 병합 큐와 Release에는 대기를 적용하지 않습니다.
+
+대기만으로 필수 검사가 통과하지 않습니다. 대기가 끝나거나 범위 판정이 실패하면 취소되지 않은 실행은 두 검사를 수행합니다. 리뷰가 길어지면 Ready 전환 전후에 검사가 중복될 수 있습니다. 재실행에는 원래 이벤트가 쓰이므로 Ready 이후에는 최신 HEAD의 Ready 전환 또는 후속 변경 실행을 선택합니다.
+
 | Job ID | 필수 검사 이름 | 검증 범위 |
 | --- | --- | --- |
 | `ui` | 화면 빌드 및 브라우저 테스트 | Prettier, 룰셋 대조, 폴더 트리와 후보 포맷 회귀 검사, TypeScript, Vite 빌드, Chrome에서 폴더·텍스트 비교 |
@@ -77,7 +81,9 @@ GitHub의 기능 이름은 원어로 적어 한글 표현과 구분합니다.
 | 두 플랫폼 라벨 모두 | 양쪽 |
 | 정식 Release 게시 | 양쪽을 태그 커밋에서 빌드하고 Actions에 `diffs-release` 제공 |
 
-플랫폼 라벨이 있으면 그 선택을 우선합니다. 정식 Release의 빌드는 프리뷰 캐시를 쓰지 않으며 Release 첨부나 외부 배포는 수행하지 않습니다.
+플랫폼 라벨이 있으면 그 선택을 우선합니다. `preview_plan`이 대상을 찾은 경우에만 [데스크톱 앱 패키징](../.github/workflows/desktop-package.yml)을 같은 실행에서 호출합니다. 입력은 `platform` 하나로 `windows`, `macos`, `both`만 허용합니다. 실행할 커밋은 이벤트의 PR HEAD 또는 호출 실행의 SHA로 고정합니다. 두 플랫폼을 요청하면 병렬로 빌드하고, 통합 ZIP에는 현재 실행 시도에서 전달한 파일만 사용합니다. 일부 파일이 누락되면 전체 검사를 다시 실행합니다.
+
+정식 Release의 빌드는 프리뷰 캐시를 쓰지 않으며 Release 첨부나 외부 배포는 수행하지 않습니다.
 
 - macOS 검사와 패키징은 [GitHub의 `xcode-27` 러너](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md)에서 Xcode 27.2와 macOS 27.2 SDK를 사용합니다. Apple Silicon용 `arm64` 실행 파일을 확인하고 PR에는 `Diffs-mac-arm64.dmg`, 정식 Release에는 기존 `Diffs-mac-arm64.zip`을 제공합니다. SDK 버전은 앱의 최소 지원 버전이나 러너의 OS 패치 버전과 별개입니다.
 - `package`는 PR HEAD와 플랫폼이 같은 캐시가 있으면 재사용합니다. 없으면 PR HEAD를 직접 체크아웃해 빌드합니다. macOS PR 프리뷰는 완성된 `Diffs.app` 번들 전체에 임시 서명하고 서명을 검증한 뒤 응용 프로그램 폴더로 연결되는 링크와 함께 DMG를 만듭니다. 캐시에서 복원한 경우에도 DMG를 읽기 전용으로 마운트해 링크, 실행 권한, arm64 아키텍처, `CodeResources`와 서명을 확인합니다. 정식 릴리스에는 프리뷰용 임시 서명을 적용하지 않습니다. Windows는 WebView2가 필요한 실행 파일을 제공합니다.

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { delivery, targets, plan } from './preview.mjs';
+import { delivery, targets, plan, packagePlan } from './preview.mjs';
 
 const repo = { full_name: 'han41858/diffs' };
 const pr = {
@@ -205,5 +205,34 @@ test('정식 릴리스는 기존 macOS ZIP을 유지한다', () => {
   assert.deepEqual(
     release.matrix.map((row) => row.file),
     ['Diffs-win-x64.exe', 'Diffs-mac-arm64.zip'],
+  );
+});
+
+test('패키지 대상은 허용된 플랫폼으로만 구성하며 정식 릴리스는 양쪽을 요구한다', () => {
+  for (const key of [
+    '',
+    'linux',
+    'constructor',
+    'self-hosted',
+    'windows,macos',
+  ]) {
+    assert.throws(() => packagePlan(event, key), /지원하지 않는/);
+  }
+  const release = { release: { prerelease: false } };
+  assert.throws(() => packagePlan(release, 'macos'), /두 플랫폼/);
+  assert.deepEqual(
+    packagePlan(release, 'both'),
+    delivery(release, ['windows', 'macos']),
+  );
+  for (const os of ['windows', 'macos']) {
+    assert.deepEqual(packagePlan(event, os), delivery(event, [os]));
+    const manual = packagePlan({}, os);
+    assert.equal(manual.direct, true);
+    assert.equal(manual.matrix.length, 1);
+    assert.equal(manual.matrix[0].os, os);
+  }
+  assert.deepEqual(
+    packagePlan({}, 'both'),
+    delivery(event, ['windows', 'macos']),
   );
 });
