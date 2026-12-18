@@ -1,3 +1,7 @@
+import {
+  plannerName,
+  packageName,
+} from '../.github/scripts/preview-request.mjs';
 import { platforms } from '../.github/scripts/preview.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -43,7 +47,9 @@ for (const [id, job] of Object.entries(workflow.jobs)) {
   if (id === 'package') continue; // workflow_call has no runner or timeout.
   assert.ok(job['timeout-minutes'] > 0, id);
   if (['preview_plan', 'package', 'publish'].includes(id)) continue;
-  assert.equal(job.if, undefined, id);
+  if (id === 'scope') continue;
+  assert.equal(job.needs, 'scope');
+  assert.equal(job.if, '${{ !cancelled() }}', id);
   assert.ok(docs.includes('| `' + id + '` | ' + job.name + ' |'), job.name);
   expected.push({ context: job.name, integration_id: 15368 });
 }
@@ -60,6 +66,18 @@ assert.deepEqual(
 console.log(
   '필수 검사와 룰셋 일치',
   expected.map((check) => check.context),
+);
+
+const { scope } = workflow.jobs;
+assert.equal(
+  scope.steps.find((step) => step.id === 'plan')?.run,
+  'node .github/scripts/ci-scope.mjs',
+);
+const wait = scope.steps.at(-1);
+assert.equal(wait.if, "steps.plan.outputs.draft == 'true'");
+assert.equal(wait.run, 'sleep 120');
+assert.ok(
+  workflow.concurrency.group.includes('github.event.pull_request.number'),
 );
 
 const policy = JSON.parse(read('.github/ai-development.json'));
@@ -114,10 +132,25 @@ assert.ok(
 );
 assert.deepEqual(dev.bypass_actors, []);
 const steps = workflow.jobs.ui.steps;
-// Run format checks after the existing build and test steps.
-const prettier = steps.at(-2);
-const diagnosis = steps.at(-1);
-const rustfmt = workflow.jobs.desktop.steps.at(-1);
+const installIndex = steps.findIndex((step) => step.run === 'npm ci');
+assert.ok(installIndex >= 0);
+const prettier = steps[installIndex + 1];
+const diagnosis = steps[installIndex + 2];
+const rustSteps = workflow.jobs.desktop.steps;
+const rustfmt = rustSteps.find(
+  (step) => step.run === 'cargo fmt --all --check',
+);
+for (const [list, gate, commands] of [
+  [steps, diagnosis, ['npm run build', 'npm run test:browser']],
+  [rustSteps, rustfmt, ['cargo fetch', 'cargo test', 'cargo check']],
+]) {
+  assert.ok(gate);
+  for (const command of commands) {
+    const index = list.findIndex((step) => step.run?.includes(command));
+    assert.ok(index > list.indexOf(gate), command);
+    assert.doesNotMatch(list[index].if ?? '', /always\(|failure\(|cancelled\(/);
+  }
+}
 for (const [step, command] of [
   [prettier, 'npm run format:check'],
   [rustfmt, 'cargo fmt --all --check'],
@@ -257,20 +290,35 @@ assert.equal(upload.with['retention-days'], 7);
 assert.equal(upload.with['if-no-files-found'], 'error');
 assert.ok(docs.includes(policy.preview.artifact));
 assert.ok(docs.includes('Diffs.app'));
+const signal = parse(read('.github/workflows/preview-signal.yml'));
 const labelFlow = parse(read('.github/workflows/preview-labels.yml'));
+assert.deepEqual(signal.on, { pull_request: { types: ['labeled'] } });
+assert.deepEqual(signal.permissions, {});
+assert.equal(signal.jobs.signal.name, '플랫폼 라벨 확인');
+assert.match(labelFlow.jobs.hold.steps[0].run, /labels.*=preview/);
+assert.equal(labelFlow.jobs.hold.permissions.issues, 'write');
+assert.equal(labelFlow.jobs.request.permissions.issues, 'read');
+assert.equal(labelFlow.jobs.request.needs, 'hold');
 assert.deepEqual(labelFlow.on, {
   issues: { types: ['labeled'] },
-  pull_request_target: { types: ['labeled'] },
+  workflow_run: { workflows: [signal.name], types: ['completed'] },
 });
+assert.equal(planner.name, plannerName);
+assert.equal(pack.name, packageName + ' (${{ matrix.os }})');
+for (const name of [signal.name, plannerName, packageName]) {
+  assert.ok(docs.includes(name));
+}
 const request = labelFlow.jobs.request;
-assert.match(request.if, /head.repo.full_name == github.repository/);
-assert.match(request.if, /base.ref == github.event.repository.default_branch/);
-assert.ok(request.steps[0].run.includes(planner.name));
-assert.match(request.steps[0].run, /actions\/jobs\/\$job\/rerun/);
-assert.match(request.steps[0].run, /actions\/runs\/\$id\/rerun/);
-assert.equal(labelFlow.jobs.request.steps.length, 1);
-assert.equal(labelFlow.jobs.request.steps[0].uses, undefined);
-assert.ok(labelFlow.jobs.request['timeout-minutes'] > 0);
+assert.match(
+  request.if,
+  /workflow_run.head_repository.full_name == github.repository/,
+);
+assert.match(request.if, /workflow_run.event == 'pull_request'/);
+assert.match(request.if, /github.event.repository.default_branch/);
+assert.equal(request.steps[0].with.ref, '${{ github.sha }}');
+assert.equal(request.steps[0].with['persist-credentials'], false);
+assert.equal(request.steps[1].run, 'node .github/scripts/preview-request.mjs');
+assert.ok(request['timeout-minutes'] > 0);
 const guide = read('docs/ai-development.md');
 const pins = new Set();
 for (const file of [
