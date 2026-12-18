@@ -19,10 +19,14 @@ jobs:
     name: 검사 범위 확인
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      ui: ${{ steps.plan.outputs.ui }}
+      rust: ${{ steps.plan.outputs.rust }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 2
           sparse-checkout: .github/scripts
       - id: plan
         run: node .github/scripts/ci-scope.mjs
@@ -62,8 +66,10 @@ jobs:
       - name: 폴더 트리와 후보 포맷 회귀 검사
         run: node --test tests/*.test.mjs
       - name: 타입 검사 및 웹 빌드
+        if: needs.scope.result != 'success' || needs.scope.outputs.ui != 'false'
         run: npm run build
       - name: 폴더 및 텍스트 비교 검증
+        if: needs.scope.result != 'success' || needs.scope.outputs.ui != 'false'
         timeout-minutes: 3
         run: |
           CHROMIUM="$(command -v google-chrome)"
@@ -81,7 +87,7 @@ jobs:
     name: Rust 테스트 및 macOS 앱 검사
     needs: scope
     if: ${{ !cancelled() }}
-    runs-on: xcode-27
+    runs-on: ${{ needs.scope.result == 'success' && needs.scope.outputs.rust == 'false' && 'ubuntu-24.04' || 'xcode-27' }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     timeout-minutes: 20
@@ -89,24 +95,34 @@ jobs:
       run:
         working-directory: src-tauri
     steps:
+      - name: Rust 검사 생략 사유
+        if: needs.scope.result == 'success' && needs.scope.outputs.rust == 'false'
+        working-directory: .
+        run: echo "문서 또는 UI만 변경되어 macOS 컴파일과 Rust 검사를 생략했습니다." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: needs.scope.result != 'success' || needs.scope.outputs.rust != 'false'
         with:
           persist-credentials: false
       - name: Apple Silicon 및 macOS SDK 확인
+        if: needs.scope.result != 'success' || needs.scope.outputs.rust != 'false'
         run: |
           sw_vers
           xcodebuild -version
           test "$(uname -m)" = arm64
           test "$(xcrun --sdk macosx --show-sdk-version)" = 27.2
       - name: rustfmt 검사
+        if: needs.scope.result != 'success' || needs.scope.outputs.rust != 'false'
         run: cargo fmt --all --check
       - name: Rust 의존성 준비
+        if: needs.scope.result != 'success' || needs.scope.outputs.rust != 'false'
         timeout-minutes: 5
         run: |
           cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
       - name: 비교 엔진 테스트
+        if: needs.scope.result != 'success' || needs.scope.outputs.rust != 'false'
         run: cargo test --locked --no-default-features
       - name: Tauri 명령과 macOS 연동 코드 검사
+        if: needs.scope.result != 'success' || needs.scope.outputs.rust != 'false'
         run: cargo check --locked
 
   preview_plan:

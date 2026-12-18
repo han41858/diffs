@@ -1,5 +1,6 @@
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { checksFor } from './changed-paths.mjs';
 import { aiBranch } from './preview.mjs';
 
 export function isAiDraft(eventName, event) {
@@ -20,5 +21,10 @@ if (
 ) {
   const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
   const draft = isAiDraft(process.env.GITHUB_EVENT_NAME, event);
-  appendFileSync(process.env.GITHUB_OUTPUT, 'draft=' + draft + '\n');
+  const { ui, rust } = checksFor(process.env.GITHUB_EVENT_NAME, event);
+  console.log('앱 검사 대상', { ui, rust });
+  appendFileSync(
+    process.env.GITHUB_OUTPUT,
+    `draft=${draft}\nui=${ui}\nrust=${rust}\n`,
+  );
 }

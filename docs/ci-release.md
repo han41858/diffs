@@ -38,6 +38,19 @@ GitHub의 기능 이름은 원어로 적어 한글 표현과 구분합니다.
 | `ui` | 화면 빌드 및 브라우저 테스트 | Prettier, 룰셋 대조, 폴더 트리와 후보 포맷 회귀 검사, TypeScript, Vite 빌드, Chrome에서 폴더·텍스트 비교 |
 | `desktop` | Rust 테스트 및 macOS 앱 검사 | rustfmt, 비교 엔진 테스트, macOS에서 Tauri 기본 기능을 포함한 컴파일 검사 |
 
+### PR 변경 경로와 검사 범위
+
+`scope`는 [변경 경로](../.github/scripts/changed-paths.mjs)를 확인합니다. 검사할 병합 커밋의 두 부모가 이벤트의 기준 커밋과 HEAD에 각각 일치할 때만 첫 부모와 병합 결과를 비교합니다. 이름 변경은 삭제와 추가로 나눠 이전 경로도 반영합니다. Ready 전환마다 새로 판정합니다.
+
+| 변경 범위 | UI 빌드·브라우저 | Rust 포맷·테스트·macOS 컴파일 |
+| --- | --- | --- |
+| `README.md`, `AGENTS.md`, `docs/` 바로 아래의 일반 Markdown 문서만 | 생략 | 생략 |
+| `src/`의 TypeScript·TSX·CSS 또는 `tests/browser.mjs`만 | 실행 | 생략 |
+| `src-tauri/src/`와 `src-tauri/tests/`의 Rust 소스만 | 생략 | 실행 |
+| 혼합 변경, 워크플로, 룰셋, 의존성 등 그 밖의 경로 | 실행 | 실행 |
+
+두 필수 Job은 계속 실행합니다. `ui`에서 Prettier, 문서 내부 링크, 룰셋과 워크플로 대조, 프리뷰 및 Node 회귀 검사를 수행합니다. Rust 검사를 생략하면 `desktop`은 Ubuntu에서 사유를 기록합니다. 변경 목록 조회 실패·잘림·빈 결과, 커밋 불일치, 판정 실패, 병합 큐와 Release는 전체 검사 대상입니다.
+
 - [main 룰셋](../.github/rulesets/main.json)은 PR과 최신 기준 브랜치 반영, 두 검사 통과를 요구합니다. 브랜치 삭제와 강제 푸시를 막으며 필수 승인 수는 0입니다.
 - [dev 룰셋](../.github/rulesets/dev.json)은 기본 브랜치의 삭제와 강제 푸시를 막고 PR, 최신 기준 반영 및 위 두 검사를 요구합니다. [AI 개발 정책](ai-development.md)도 같은 검사 이름을 사용합니다.
 - `npm ci` 이후 `node tests/ci.mjs`로 워크플로, 문서, 룰셋의 검사 이름과 실행 조건을 확인합니다. macOS 검사는 Finder 드롭이나 WKWebView 실행을 검증하지 않습니다.

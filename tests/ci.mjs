@@ -126,6 +126,15 @@ assert.ok(
     ?.parameters.allowed_merge_methods.includes('squash'),
 );
 assert.deepEqual(dev.bypass_actors, []);
+assert.equal(scope.steps[0].with['fetch-depth'], 2);
+assert.equal(scope.outputs.ui, '${{ steps.plan.outputs.ui }}');
+assert.equal(scope.outputs.rust, '${{ steps.plan.outputs.rust }}');
+const runUi =
+  "needs.scope.result != 'success' || needs.scope.outputs.ui != 'false'";
+const runRust =
+  "needs.scope.result != 'success' || needs.scope.outputs.rust != 'false'";
+const skipRust =
+  "needs.scope.result == 'success' && needs.scope.outputs.rust == 'false'";
 const steps = workflow.jobs.ui.steps;
 const installIndex = steps.findIndex((step) => step.run === 'npm ci');
 assert.ok(installIndex >= 0);
@@ -143,7 +152,7 @@ for (const [list, gate, commands] of [
   for (const command of commands) {
     const index = list.findIndex((step) => step.run?.includes(command));
     assert.ok(index > list.indexOf(gate), command);
-    assert.doesNotMatch(list[index].if ?? '', /always\(|failure\(|cancelled\(/);
+    assert.equal(list[index].if, list === steps ? runUi : runRust);
   }
 }
 for (const [step, command] of [
@@ -151,7 +160,7 @@ for (const [step, command] of [
   [rustfmt, 'cargo fmt --all --check'],
 ]) {
   assert.equal(step.run, command);
-  assert.equal(step.if, undefined);
+  assert.equal(step.if, step === rustfmt ? runRust : undefined);
   assert.ok(!step['continue-on-error']);
 }
 assert.equal(prettier.id, 'prettier');
@@ -163,8 +172,14 @@ const {
   package: pack,
   publish,
 } = workflow.jobs;
-assert.equal(desktop['runs-on'], 'xcode-27');
-assert.equal(platforms.macos.runner, desktop['runs-on']);
+assert.equal(platforms.macos.runner, 'xcode-27');
+assert.equal(
+  desktop['runs-on'],
+  '${{ ' + skipRust + " && 'ubuntu-24.04' || 'xcode-27' }}",
+);
+assert.equal(rustSteps[0].if, skipRust);
+assert.equal(rustSteps[0]['working-directory'], '.');
+assert.equal(rustSteps.find((s) => s.run?.includes('xcodebuild'))?.if, runRust);
 assert.equal(
   desktop.env.DEVELOPER_DIR,
   '/Applications/Xcode_27.2.app/Contents/Developer',
