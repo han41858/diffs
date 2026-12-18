@@ -130,14 +130,30 @@ jobs:
         if: needs.scope.result != 'success' || needs.scope.outputs.rust != 'false'
         run: cargo check --locked
 
+  windows:
+    name: Windows Rust 테스트
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.rust != 'false') }}
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: 비교 엔진과 파일 읽기 검증
+        working-directory: src-tauri
+        run: cargo test --locked --no-default-features
+
   preview_plan:
     continue-on-error: ${{ github.event_name == 'pull_request' }}
     name: 데스크톱 빌드 대상 확인
-    needs: [ui, desktop]
+    needs: [ui, desktop, windows]
     if: >-
-      (github.event_name == 'release' && !github.event.release.prerelease) ||
+      !cancelled() && needs.ui.result == 'success' && needs.desktop.result == 'success' &&
+      (needs.windows.result == 'success' || needs.windows.result == 'skipped') &&
+      ((github.event_name == 'release' && !github.event.release.prerelease) ||
       (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
-       github.event.pull_request.head.repo.full_name == github.repository)
+       github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-24.04
     timeout-minutes: 13
     permissions:
