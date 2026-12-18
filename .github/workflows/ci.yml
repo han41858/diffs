@@ -15,8 +15,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  scope:
+    name: 검사 범위 확인
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - id: plan
+        run: node .github/scripts/ci-scope.mjs
+      - name: AI Draft의 Ready 전환 대기
+        if: steps.plan.outputs.draft == 'true'
+        run: sleep 120
+
   ui:
     name: 화면 빌드 및 브라우저 테스트
+    needs: scope
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
@@ -30,6 +47,14 @@ jobs:
       - name: 의존성 설치
         timeout-minutes: 4
         run: npm ci
+      - name: Prettier 검사
+        id: prettier
+        run: npm run format:check
+      - name: Prettier 수정 내용 출력
+        if: failure() && steps.prettier.outcome == 'failure'
+        run: |
+          npm run format
+          git diff --no-color -- src tests index.html .github/scripts
       - name: 프리뷰 대상 회귀 검사
         run: node --test .github/scripts/preview.test.mjs
       - name: 필수 검사와 룰셋 대조
@@ -51,17 +76,11 @@ jobs:
           curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 "$TEST_URL" -o /dev/null
           kill -0 "$server"
           npm run test:browser
-      - name: Prettier 검사
-        id: prettier
-        run: npm run format:check
-      - name: Prettier 수정 내용 출력
-        if: failure() && steps.prettier.outcome == 'failure'
-        run: |
-          npm run format
-          git diff --no-color -- src tests index.html .github/scripts
 
   desktop:
     name: Rust 테스트 및 macOS 앱 검사
+    needs: scope
+    if: ${{ !cancelled() }}
     runs-on: xcode-27
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
@@ -79,6 +98,8 @@ jobs:
           xcodebuild -version
           test "$(uname -m)" = arm64
           test "$(xcrun --sdk macosx --show-sdk-version)" = 27.2
+      - name: rustfmt 검사
+        run: cargo fmt --all --check
       - name: Rust 의존성 준비
         timeout-minutes: 5
         run: |
@@ -87,8 +108,6 @@ jobs:
         run: cargo test --locked --no-default-features
       - name: Tauri 명령과 macOS 연동 코드 검사
         run: cargo check --locked
-      - name: rustfmt 검사
-        run: cargo fmt --all --check
 
   preview_plan:
     continue-on-error: ${{ github.event_name == 'pull_request' }}
