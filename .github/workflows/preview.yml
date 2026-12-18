@@ -1,0 +1,24 @@
+name: 데스크톱 수동 프리뷰
+run-name: 수동 프리뷰 · ${{ github.ref_name }} · ${{ inputs.platform }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: 빌드할 플랫폼 (both는 양쪽)
+        required: true
+        type: choice
+        options: [windows, macos, both]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: manual-preview-${{ github.ref }}-${{ inputs.platform }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    uses: ./.github/workflows/desktop-package.yml
+    with:
+      platform: ${{ inputs.platform }}
