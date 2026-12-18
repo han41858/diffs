@@ -124,8 +124,7 @@ jobs:
       issues: read
       pull-requests: read
     outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-      direct: ${{ steps.plan.outputs.direct }}
+      platform: ${{ steps.plan.outputs.platform }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -137,133 +136,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
   package:
-    name: 데스크톱 패키지 (${{ matrix.os }})
+    name: 데스크톱 앱 패키징
     needs: preview_plan
-    if: needs.preview_plan.outputs.matrix != '[]' && needs.preview_plan.outputs.matrix != ''
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.preview_plan.outputs.matrix) }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
-    continue-on-error: ${{ github.event_name == 'pull_request' }}
-    steps:
-      - name: 같은 PR 커밋의 패키지 복원
-        if: github.event_name == 'pull_request'
-        id: cache
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          key: desktop-v2-${{ matrix.os }}-${{ github.event.pull_request.head.sha }}
-          path: packages/${{ matrix.file }}
-      - name: 정확한 작업 커밋 가져오기
-        if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-          path: source
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        if: steps.cache.outputs.cache-hit != 'true'
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - name: macOS 앱 빌드 및 프리뷰 임시 서명
-        env:
-          DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-        if: matrix.os == 'macos' && steps.cache.outputs.cache-hit != 'true'
-        working-directory: source
-        run: |
-          npm ci
-          npm run tauri -- build --ci --bundles app --config '{"bundle":{"active":true,"icon":["icons/icon.png"]}}' -- --locked
-          app=src-tauri/target/release/bundle/macos/Diffs.app
-          mkdir -p ../packages
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            codesign --force --sign - --timestamp=none "$app"
-            codesign --verify --deep --strict --verbose=2 "$app"
-            stage="$(mktemp -d "$RUNNER_TEMP/dmg.XXXXXX")"
-            ditto "$app" "$stage/Diffs.app"
-            ln -s /Applications "$stage/Applications"
-            hdiutil create -volname Diffs -srcfolder "$stage" -format UDZO ../packages/Diffs-mac-arm64.dmg
-          else
-            ditto -c -k --keepParent "$app" ../packages/Diffs-mac-arm64.zip
-          fi
-      - name: macOS 패키지 복원 및 프리뷰 서명 검증
-        if: matrix.os == 'macos'
-        run: |
-          check="$(mktemp -d "$RUNNER_TEMP/preview-check.XXXXXX")"
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            hdiutil attach -readonly -nobrowse -mountpoint "$check" packages/Diffs-mac-arm64.dmg
-            trap 'hdiutil detach "$check"' EXIT
-            test "$(readlink "$check/Applications")" = /Applications
-          else
-            ditto -x -k packages/Diffs-mac-arm64.zip "$check"
-          fi
-          app="$check/Diffs.app"
-          executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
-          test -x "$app/Contents/MacOS/$executable"
-          lipo "$app/Contents/MacOS/$executable" -verify_arch arm64
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            test -s "$app/Contents/_CodeSignature/CodeResources"
-            codesign --verify --deep --strict --verbose=2 "$app"
-          fi
-      - name: Windows 실행 파일 빌드
-        if: matrix.os == 'windows' && steps.cache.outputs.cache-hit != 'true'
-        working-directory: source
-        shell: bash
-        run: |
-          npm ci
-          npm run tauri -- icon src-tauri/icons/icon.png --output generated-icons
-          cp generated-icons/icon.ico src-tauri/icons/icon.ico
-          npm run tauri -- build --ci --no-bundle -- --locked
-          test -s src-tauri/target/release/diffs.exe
-          mkdir -p ../packages
-          cp src-tauri/target/release/diffs.exe ../packages/Diffs-win-x64.exe
-      - name: 단일 플랫폼 프리뷰 원본 제공
-        if: needs.preview_plan.outputs.direct == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ matrix.file }}
-          path: packages/${{ matrix.file }}
-          archive: false
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 7
-      - name: 통합 ZIP용 패키지 전달
-        if: needs.preview_plan.outputs.direct == 'false'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: package-${{ matrix.os }}
-          path: packages/${{ matrix.file }}
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 1
-
-  publish:
-    name: 데스크톱 ZIP 제공
-    needs: [preview_plan, package]
-    if: needs.preview_plan.outputs.direct == 'false'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    continue-on-error: ${{ github.event_name == 'pull_request' }}
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: package-*
-          path: packages
-          merge-multiple: true
-      - name: 요청한 플랫폼이 모두 있는지 확인
-        env:
-          MATRIX: ${{ needs.preview_plan.outputs.matrix }}
-        run: |
-          mkdir output
-          for file in $(jq -r '.[].file' <<< "$MATRIX"); do
-            test -s "packages/$file"
-            cp "packages/$file" output/
-          done
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: ${{ github.event_name == 'release' && 'diffs-release' || 'diffs-desktop-preview' }}
-          path: output/
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 7
+    if: needs.preview_plan.outputs.platform != ''
+    uses: ./.github/workflows/desktop-package.yml
+    with:
+      platform: ${{ needs.preview_plan.outputs.platform }}
