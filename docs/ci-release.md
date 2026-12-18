@@ -62,6 +62,20 @@ GitHub의 기능 이름은 원어로 적어 한글 표현과 구분합니다.
 - Release 첨부 파일이 곧 배포물인 프로젝트는 선행 Deployment를 요구하지 않습니다. 검증한 산출물과 게시할 파일의 커밋·체크섬을 대조한 뒤에 만듭니다.
 - 같은 커밋을 다시 게시하면 기존 Release와 Tag를 재사용하고, 같은 이름의 Tag가 다른 커밋을 가리키면 덮어쓰지 않고 중단합니다.
 
+## 브랜치에서 데스크톱 프리뷰 받기
+
+1. 저장소 쓰기 권한으로 **Actions → [데스크톱 수동 프리뷰](../.github/workflows/preview.yml) → Run workflow**를 엽니다.
+2. **Use workflow from**에서 워크플로가 포함된 저장소 브랜치(예: `dev`)를 고르고 `platform`을 선택합니다. 태그는 지원하지 않습니다.
+3. 실행 요약에서 빌드한 커밋 SHA를 확인하고 **Artifacts**에서 받습니다. 공개 저장소의 파일은 **7일** 동안 다른 사용자도 받을 수 있습니다.
+
+| 선택 | 다운로드 | 실행 조건 |
+| --- | --- | --- |
+| `windows` | `Diffs-win-x64.exe` | Windows x64와 WebView2가 필요합니다. |
+| `macos` | `Diffs-mac-arm64.dmg` | Apple Silicon Mac에서 DMG를 열고 앱을 Applications로 옮깁니다. 임시 서명 앱이므로 macOS가 실행 확인을 요청할 수 있습니다. |
+| `both` | `diffs-desktop-preview` | 두 플랫폼을 병렬로 빌드합니다. ZIP을 한 번 풀고 해당 EXE나 DMG를 사용합니다. |
+
+수동 요청은 실행 시점의 커밋을 고정합니다. 같은 브랜치와 플랫폼 조합으로 새로 요청하면 이전 빌드를 취소합니다. PR과 라벨 없이 실행할 수 있으며 브랜치 변경, Release 게시, 자동 개발 승인·머지·프리뷰 확인 처리는 수행하지 않습니다.
+
 ## Deployment와 프리뷰
 
 - Deployment 기록은 개수를 제한하지 않습니다. 이전 운영 상태로 되돌릴 때는 Deployment 기록과 커밋 SHA를 기준으로 합니다.
