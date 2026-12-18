@@ -55,6 +55,14 @@ GitHub의 기능 이름은 원어로 적어 한글 표현과 구분합니다.
 - [dev 룰셋](../.github/rulesets/dev.json)은 기본 브랜치의 삭제와 강제 푸시를 막고 PR, 최신 기준 반영 및 위 두 검사를 요구합니다. [AI 개발 정책](ai-development.md)도 같은 검사 이름을 사용합니다.
 - `npm ci` 이후 `node tests/ci.mjs`로 워크플로, 문서, 룰셋의 검사 이름과 실행 조건을 확인합니다. macOS 검사는 Finder 드롭이나 WKWebView 실행을 검증하지 않습니다.
 
+### Rust 검사 캐시
+
+같은 저장소 PR에서 Rust 검사를 수행할 때 rustfmt 통과 후 [검사 캐시](../.github/actions/rust-check-cache/action.yml)를 사용합니다. 포크와 병합 큐, Release 및 데스크톱 패키징에는 이 캐시를 적용하지 않습니다. GitHub의 PR 병합 참조 범위 때문에 새 PR의 첫 실행에서는 캐시가 비어 있을 수 있습니다.
+
+- 공개 crates.io 인덱스·압축 패키지와 Cargo 1.100의 `target/debug/build` 의존성을 각각 저장합니다. 앱 패키지 `diffs`의 빌드 출력, 완성된 앱과 Cargo 인증정보는 제외합니다.
+- OS, 아키텍처, Rust·Cargo·Xcode·SDK 버전, 컴파일 옵션, Cargo.lock 및 빌드 설정을 키에 반영합니다. 정확히 일치하는 캐시만 사용하며 복원 실패나 누락 시에도 의존성 준비와 검사를 실행합니다.
+- 같은 PR에서 변경 전후의 검사 범위와 도구 버전을 맞추고 첫 실행과 재실행의 Rust Job 전체 시간, 복원·저장 시간, Cargo 다운로드 및 컴파일 시간과 테스트 결과를 비교합니다. 네트워크 전송 비용까지 포함해 이득이 없는 캐시를 제거합니다.
+
 ### GitHub 적용
 
 저장소의 JSON을 변경해도 GitHub 설정은 자동 갱신되지 않습니다. 관리자 권한으로 Settings → Rules → Rulesets에서 기존 규칙과 중복 여부를 확인합니다. 새 룰셋은 New ruleset → Import a ruleset으로 각 JSON을 가져옵니다. 기존 룰셋은 현재 보호와 예외를 검토한 후 수정합니다.

@@ -113,6 +113,11 @@ jobs:
       - name: rustfmt 검사
         if: needs.scope.result != 'success' || needs.scope.outputs.rust != 'false'
         run: cargo fmt --all --check
+      - name: Rust 검사 의존성 캐시 복원
+        if: (needs.scope.result != 'success' || needs.scope.outputs.rust != 'false') && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: ./.github/actions/rust-check-cache
       - name: Rust 의존성 준비
         if: needs.scope.result != 'success' || needs.scope.outputs.rust != 'false'
         timeout-minutes: 5
