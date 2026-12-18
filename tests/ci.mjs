@@ -1,3 +1,7 @@
+import {
+  plannerName,
+  packageName,
+} from '../.github/scripts/preview-request.mjs';
 import { platforms } from '../.github/scripts/preview.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -40,6 +44,7 @@ assert.deepEqual(workflow.on, {
 assert.equal(workflow.concurrency['cancel-in-progress'], true);
 const expected = [];
 for (const [id, job] of Object.entries(workflow.jobs)) {
+  if (id === 'package') continue; // workflow_call has no runner or timeout.
   assert.ok(job['timeout-minutes'] > 0, id);
   if (['preview_plan', 'package', 'publish'].includes(id)) continue;
   if (id === 'scope') continue;
@@ -169,8 +174,8 @@ assert.match(diagnosis.run, /npm run format\s+git diff/);
 const {
   desktop,
   preview_plan: planner,
-  package: pack,
-  publish,
+  // This job delegates to a workflow with its own package and publish jobs.
+  package: caller,
 } = workflow.jobs;
 assert.equal(platforms.macos.runner, 'xcode-27');
 assert.equal(
@@ -184,15 +189,38 @@ assert.equal(
   desktop.env.DEVELOPER_DIR,
   '/Applications/Xcode_27.2.app/Contents/Developer',
 );
+const reusable = parse(read('.github/workflows/desktop-package.yml'));
+const { prepare, package: pack, publish } = reusable.jobs;
+assert.deepEqual(reusable.permissions, { contents: 'read' });
+assert.deepEqual(Object.keys(reusable.on), ['workflow_call']);
+assert.deepEqual(Object.keys(reusable.on.workflow_call.inputs), ['platform']);
+assert.equal(reusable.on.workflow_call.inputs.platform.required, true);
+assert.equal(reusable.on.workflow_call.inputs.platform.type, 'string');
+assert.equal(caller.uses, './.github/workflows/desktop-package.yml');
+assert.equal(caller.needs, 'preview_plan');
+assert.equal(caller.if, "needs.preview_plan.outputs.platform != ''");
+assert.deepEqual(caller.with, {
+  platform: '${{ needs.preview_plan.outputs.platform }}',
+});
+assert.equal(planner.outputs.platform, '${{ steps.plan.outputs.platform }}');
+assert.equal(prepare.steps.at(-1).env.PLATFORM, '${{ inputs.platform }}');
+assert.match(prepare.steps.at(-1).run, /preview\.mjs --package/);
+assert.equal(pack.strategy['fail-fast'], false);
+assert.equal(
+  pack.strategy.matrix.include,
+  '${{ fromJSON(needs.prepare.outputs.matrix) }}',
+);
 assert.deepEqual(planner.needs, ['ui', 'desktop']);
 assert.match(planner.if, /!github.event.pull_request.draft/);
 assert.match(
   planner.if,
   /github.event.pull_request.head.repo.full_name == github.repository/,
 );
-assert.equal(pack.needs, 'preview_plan');
-assert.deepEqual(publish.needs, ['preview_plan', 'package']);
-for (const job of [pack, publish]) {
+assert.equal(pack.needs, 'prepare');
+assert.equal(pack.if, "needs.prepare.outputs.matrix != ''");
+assert.deepEqual(publish.needs, ['prepare', 'package']);
+for (const job of [prepare, pack, publish]) {
+  assert.ok(job['timeout-minutes'] > 0);
   assert.equal(
     job['continue-on-error'],
     "${{ github.event_name == 'pull_request' }}",
@@ -209,6 +237,7 @@ assert.equal(checkout.with['persist-credentials'], false);
 const cache = pack.steps.find((step) =>
   step.uses?.startsWith('actions/cache@'),
 );
+assert.equal(cache.if, "github.event_name == 'pull_request'");
 assert.ok(
   cache.with.key.includes('matrix.os') &&
     cache.with.key.includes('github.event.pull_request.head.sha'),
@@ -221,7 +250,7 @@ assert.equal(builds[0].env.DEVELOPER_DIR, desktop.env.DEVELOPER_DIR);
 assert.ok(builds[0].run.includes(platforms.macos.file));
 assert.match(
   builds[0].run,
-  /pull_request[\s\S]+codesign --force --sign -[\s\S]+codesign --verify --deep --strict[\s\S]+ditto -c -k --keepParent/,
+  /!= release[\s\S]+codesign --force --sign -[\s\S]+codesign --verify --deep --strict[\s\S]+ditto -c -k --keepParent/,
 );
 const restore = pack.steps.find((step) => step.run?.includes('ditto -x -k'));
 assert.equal(restore.if, "matrix.os == 'macos'");
@@ -231,21 +260,34 @@ assert.match(
   restore.run,
   /hdiutil attach -readonly -nobrowse[\s\S]+hdiutil detach/,
 );
-assert.equal(planner.outputs.direct, '${{ steps.plan.outputs.direct }}');
+assert.equal(prepare.outputs.direct, '${{ steps.plan.outputs.direct }}');
 const directUpload = pack.steps.at(-2);
-assert.equal(directUpload.if, "needs.preview_plan.outputs.direct == 'true'");
+assert.equal(directUpload.if, "needs.prepare.outputs.direct == 'true'");
 assert.match(directUpload.uses, /^actions\/upload-artifact@[a-f0-9]{40}$/);
 assert.equal(directUpload.with.archive, false);
 assert.equal(directUpload.with.path, 'packages/${{ matrix.file }}');
 assert.equal(directUpload.with.name, '${{ matrix.file }}');
 assert.equal(directUpload.with['retention-days'], 7);
 assert.equal(directUpload.with['if-no-files-found'], 'error');
-assert.equal(publish.if, "needs.preview_plan.outputs.direct == 'false'");
+assert.equal(publish.if, "needs.prepare.outputs.direct == 'false'");
 assert.equal(pack.steps.at(-1).if, publish.if);
+assert.equal(
+  pack.steps.at(-1).with.name,
+  'package-${{ github.run_attempt }}-${{ matrix.os }}',
+);
+assert.equal(
+  publish.steps[0].with.pattern,
+  'package-${{ github.run_attempt }}-*',
+);
+assert.equal(
+  publish.steps[1].env.MATRIX,
+  '${{ needs.prepare.outputs.matrix }}',
+);
+assert.ok(publish.steps[1].run.includes('test -s "packages/$file"'));
 assert.match(restore.run, /-verify_arch arm64/);
 assert.match(
   restore.run,
-  /ditto -x -k[\s\S]+pull_request[\s\S]+_CodeSignature\/CodeResources[\s\S]+codesign --verify --deep --strict/,
+  /ditto -x -k[\s\S]+!= release[\s\S]+_CodeSignature\/CodeResources[\s\S]+codesign --verify --deep --strict/,
 );
 assert.ok(pack.steps.indexOf(restore) > pack.steps.indexOf(builds[0]));
 assert.ok(
@@ -263,20 +305,35 @@ assert.equal(upload.with['retention-days'], 7);
 assert.equal(upload.with['if-no-files-found'], 'error');
 assert.ok(docs.includes(policy.preview.artifact));
 assert.ok(docs.includes('Diffs.app'));
+const signal = parse(read('.github/workflows/preview-signal.yml'));
 const labelFlow = parse(read('.github/workflows/preview-labels.yml'));
+assert.deepEqual(signal.on, { pull_request: { types: ['labeled'] } });
+assert.deepEqual(signal.permissions, {});
+assert.equal(signal.jobs.signal.name, '플랫폼 라벨 확인');
+assert.match(labelFlow.jobs.hold.steps[0].run, /labels.*=preview/);
+assert.equal(labelFlow.jobs.hold.permissions.issues, 'write');
+assert.equal(labelFlow.jobs.request.permissions.issues, 'read');
+assert.equal(labelFlow.jobs.request.needs, 'hold');
 assert.deepEqual(labelFlow.on, {
   issues: { types: ['labeled'] },
-  pull_request_target: { types: ['labeled'] },
+  workflow_run: { workflows: [signal.name], types: ['completed'] },
 });
+assert.equal(planner.name, plannerName);
+assert.equal(pack.name, packageName + ' (${{ matrix.os }})');
+for (const name of [signal.name, plannerName, packageName]) {
+  assert.ok(docs.includes(name));
+}
 const request = labelFlow.jobs.request;
-assert.match(request.if, /head.repo.full_name == github.repository/);
-assert.match(request.if, /base.ref == github.event.repository.default_branch/);
-assert.ok(request.steps[0].run.includes(planner.name));
-assert.match(request.steps[0].run, /actions\/jobs\/\$job\/rerun/);
-assert.match(request.steps[0].run, /actions\/runs\/\$id\/rerun/);
-assert.equal(labelFlow.jobs.request.steps.length, 1);
-assert.equal(labelFlow.jobs.request.steps[0].uses, undefined);
-assert.ok(labelFlow.jobs.request['timeout-minutes'] > 0);
+assert.match(
+  request.if,
+  /workflow_run.head_repository.full_name == github.repository/,
+);
+assert.match(request.if, /workflow_run.event == 'pull_request'/);
+assert.match(request.if, /github.event.repository.default_branch/);
+assert.equal(request.steps[0].with.ref, '${{ github.sha }}');
+assert.equal(request.steps[0].with['persist-credentials'], false);
+assert.equal(request.steps[1].run, 'node .github/scripts/preview-request.mjs');
+assert.ok(request['timeout-minutes'] > 0);
 const guide = read('docs/ai-development.md');
 const pins = new Set();
 for (const file of [
