@@ -1,0 +1,41 @@
+name: Rust 검사 의존성 캐시
+description: 같은 저장소 PR의 공개 Cargo 레지스트리와 검사 전용 의존성을 별도로 캐시합니다.
+runs:
+  using: composite
+  steps:
+    - name: Rust 및 SDK 캐시 키 계산
+      id: key
+      shell: bash
+      env:
+        LOCK: ${{ hashFiles('src-tauri/Cargo.lock') }}
+        CONFIG: ${{ hashFiles('src-tauri/Cargo.toml', 'src-tauri/build.rs', 'src-tauri/tauri*.json', 'src-tauri/.cargo/config*', '.cargo/config*', '.github/workflows/ci.yml', '.github/actions/rust-check-cache/action.yml') }}
+      run: |
+        set -euo pipefail
+        test -n "$LOCK" && test -n "$CONFIG" || exit 1
+        toolchain=$({
+          rustc -vV
+          cargo -V
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          printf '%s\n' "${RUSTFLAGS:-}" "${CARGO_ENCODED_RUSTFLAGS:-}" "${MACOSX_DEPLOYMENT_TARGET:-}"
+        } | shasum -a 256 | cut -d ' ' -f 1)
+        echo "key=rust-pr-v1-$RUNNER_OS-$RUNNER_ARCH-$toolchain-$LOCK-$CONFIG" >> "$GITHUB_OUTPUT"
+    - name: 공개 crates.io 인덱스와 압축 패키지
+      continue-on-error: true
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        key: registry-${{ steps.key.outputs.key }}
+        path: |
+          ~/.cargo/registry/index/index.crates.io-*
+          ~/.cargo/registry/cache/index.crates.io-*
+    - name: 검사 전용 컴파일 의존성
+      continue-on-error: true
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        key: build-${{ steps.key.outputs.key }}
+        # Cargo 1.100 stores each dependency under build/<crate>. Exclude the
+        # workspace package so its build script, tests and sources always rebuild.
+        path: |
+          src-tauri/target/debug/build
+          !src-tauri/target/debug/build/diffs
+          !src-tauri/target/debug/build/diffs-*
