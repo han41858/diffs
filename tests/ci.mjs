@@ -1,3 +1,7 @@
+import {
+  plannerName,
+  packageName,
+} from '../.github/scripts/preview-request.mjs';
 import { platforms } from '../.github/scripts/preview.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -286,20 +290,35 @@ assert.equal(upload.with['retention-days'], 7);
 assert.equal(upload.with['if-no-files-found'], 'error');
 assert.ok(docs.includes(policy.preview.artifact));
 assert.ok(docs.includes('Diffs.app'));
+const signal = parse(read('.github/workflows/preview-signal.yml'));
 const labelFlow = parse(read('.github/workflows/preview-labels.yml'));
+assert.deepEqual(signal.on, { pull_request: { types: ['labeled'] } });
+assert.deepEqual(signal.permissions, {});
+assert.equal(signal.jobs.signal.name, '플랫폼 라벨 확인');
+assert.match(labelFlow.jobs.hold.steps[0].run, /labels.*=preview/);
+assert.equal(labelFlow.jobs.hold.permissions.issues, 'write');
+assert.equal(labelFlow.jobs.request.permissions.issues, 'read');
+assert.equal(labelFlow.jobs.request.needs, 'hold');
 assert.deepEqual(labelFlow.on, {
   issues: { types: ['labeled'] },
-  pull_request_target: { types: ['labeled'] },
+  workflow_run: { workflows: [signal.name], types: ['completed'] },
 });
+assert.equal(planner.name, plannerName);
+assert.equal(pack.name, packageName + ' (${{ matrix.os }})');
+for (const name of [signal.name, plannerName, packageName]) {
+  assert.ok(docs.includes(name));
+}
 const request = labelFlow.jobs.request;
-assert.match(request.if, /head.repo.full_name == github.repository/);
-assert.match(request.if, /base.ref == github.event.repository.default_branch/);
-assert.ok(request.steps[0].run.includes(planner.name));
-assert.match(request.steps[0].run, /actions\/jobs\/\$job\/rerun/);
-assert.match(request.steps[0].run, /actions\/runs\/\$id\/rerun/);
-assert.equal(labelFlow.jobs.request.steps.length, 1);
-assert.equal(labelFlow.jobs.request.steps[0].uses, undefined);
-assert.ok(labelFlow.jobs.request['timeout-minutes'] > 0);
+assert.match(
+  request.if,
+  /workflow_run.head_repository.full_name == github.repository/,
+);
+assert.match(request.if, /workflow_run.event == 'pull_request'/);
+assert.match(request.if, /github.event.repository.default_branch/);
+assert.equal(request.steps[0].with.ref, '${{ github.sha }}');
+assert.equal(request.steps[0].with['persist-credentials'], false);
+assert.equal(request.steps[1].run, 'node .github/scripts/preview-request.mjs');
+assert.ok(request['timeout-minutes'] > 0);
 const guide = read('docs/ai-development.md');
 const pins = new Set();
 for (const file of [
