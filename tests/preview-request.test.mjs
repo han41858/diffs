@@ -33,6 +33,7 @@ function fixture({
     conclusion: 'success',
     run_attempt: 2,
   };
+  const runs = [run];
   const jobs = [
     {
       id: 777,
@@ -63,7 +64,7 @@ function fixture({
     if (url === '/pulls/17') return pr;
     if (url === '/issues/7') return source;
     if (url.startsWith('/actions/workflows/ci.yml/runs?'))
-      return { workflow_runs: [run] };
+      return { workflow_runs: runs };
     if (url === '/actions/runs/30/attempts/2/jobs?per_page=100&page=1')
       return { jobs };
     if (url === '/actions/runs/22/attempts/1/jobs?per_page=100&page=1')
@@ -74,6 +75,7 @@ function fixture({
   };
   return {
     pr,
+    runs,
     run,
     signal,
     jobs,
@@ -159,4 +161,11 @@ test('이전 시도의 산출물이나 만료된 파일로 중복 판정하지 �
     await f.start();
     assert.deepEqual(f.writes, [['/actions/jobs/777/rerun', {}]]);
   }
+});
+
+test('최신 실행의 PR 연결이 늦어져도 이전 성공 실행을 재요청하지 않는다', async () => {
+  const f = fixture();
+  f.runs.push({ ...f.run, id: 31, pull_requests: [], status: 'queued' });
+  await f.start();
+  assert.deepEqual(f.writes, []);
 });

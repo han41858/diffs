@@ -78,11 +78,15 @@ export async function request(event, api, wait = delay) {
         (r) =>
           r.head_repository?.full_name === repo &&
           r.head_sha === pr.head.sha &&
-          r.head_branch === branch &&
-          r.pull_requests.some((p) => p.number === pr.number),
+          r.head_branch === branch,
       )
       .sort((a, b) => b.id - a.id)[0];
-    if (!run || (run.status === 'completed' && run.conclusion !== 'success'))
+    // A new run may not have its PR association yet. Never fall back to a
+    // previous attempt for the same SHA when the latest run is ambiguous.
+    if (
+      !run?.pull_requests?.some((p) => p.number === pr.number) ||
+      (run.status === 'completed' && run.conclusion !== 'success')
+    )
       return;
     const jobs = await attemptJobs(api, run);
     const planner = jobs.find((j) => j.name === plannerName);
