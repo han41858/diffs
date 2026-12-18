@@ -9,15 +9,21 @@ const SIZE_ERROR: &str = "16 MiB 이하의 일반 이미지 파일만 열 수 �
 
 pub fn read_image_file(path: &Path) -> Result<Vec<u8>, String> {
     let invalid = "지원하는 이미지의 절대 경로가 필요합니다.";
-    let root = path
-        .parent()
-        .filter(|root| root.is_absolute())
-        .ok_or(invalid)?;
-    // Keep the final component as supplied so the shared reader rejects trailing separators or dot components.
-    let key = path
-        .to_str()
-        .and_then(|value| value.rsplit(std::path::is_separator).next())
-        .ok_or(invalid)?;
+    #[cfg(windows)]
+    let (root, key) = platform::split_file_path(path).ok_or(invalid)?;
+    #[cfg(not(windows))]
+    let (root, key) = {
+        let root = path
+            .parent()
+            .filter(|root| root.is_absolute())
+            .ok_or(invalid)?;
+        // Keep the final component as supplied, including an empty or dot component.
+        let key = path
+            .to_str()
+            .and_then(|value| value.rsplit(std::path::is_separator).next())
+            .ok_or(invalid)?;
+        (root, key)
+    };
     read_image(root, key)
 }
 
@@ -132,7 +138,12 @@ mod platform {
     }
 }
 
+#[cfg(windows)]
+#[path = "image/windows.rs"]
+mod platform;
+
 #[cfg(not(any(
+    windows,
     target_os = "macos",
     all(
         target_os = "linux",
