@@ -314,6 +314,8 @@ for (const file of [
       expectedEnv.AI_STATE_KEY = '${{ secrets.AI_STATE_KEY }}';
     }
     if (id === 'develop' || id === 'complete') {
+      assert.equal(job.permissions.issues, 'write', id);
+      assert.equal(job.permissions['pull-requests'], 'read', id);
       Object.assign(expectedEnv, {
         AI_GITHUB_TOKEN: '${{ secrets.AI_GITHUB_TOKEN }}',
         AI_CODEX_MODEL: '${{ vars.AI_CODEX_MODEL }}',
