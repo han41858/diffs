@@ -79,9 +79,12 @@ GitHub의 기능 이름은 원어로 적어 한글 표현과 구분합니다.
 
 플랫폼 라벨이 있으면 그 선택을 우선합니다. 정식 Release의 빌드는 프리뷰 캐시를 쓰지 않으며 Release 첨부나 외부 배포는 수행하지 않습니다.
 
-- macOS 검사와 패키징은 [GitHub의 `xcode-27` 러너](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md)에서 Xcode 27.2와 macOS 27.2 SDK를 사용합니다. Apple Silicon용 `arm64` 실행 파일을 확인하고 `Diffs-mac-arm64.zip`으로 제공합니다. SDK 버전은 앱의 최소 지원 버전이나 러너의 OS 패치 버전과 별개입니다.
-- `package`는 PR HEAD와 플랫폼이 같은 캐시가 있으면 재사용합니다. 없으면 PR HEAD를 직접 체크아웃해 빌드합니다. macOS PR 프리뷰는 완성된 `Diffs.app` 번들 전체에 임시 서명하고 서명을 검증한 뒤 ditto로 압축합니다. 캐시에서 복원한 ZIP도 게시 전에 다시 풀어 실행 권한, arm64 아키텍처, `CodeResources`와 서명을 확인합니다. 정식 릴리스에는 프리뷰용 임시 서명을 적용하지 않습니다. Windows는 WebView2가 필요한 실행 파일을 제공합니다.
-- `publish`는 요청된 파일이 모두 있을 때만 같은 CI 실행에 `diffs-desktop-preview` ZIP 하나를 7일간 공개합니다. 플랫폼별 중간 산출물은 1일간 보관합니다. PR 패키징 오류는 두 필수 검사와 분리합니다. 요청한 프리뷰가 누락되면 Issue의 자동 머지 보류는 유지됩니다. Actions에서 원인을 해결하고 전체 검사를 다시 실행합니다.
+- macOS 검사와 패키징은 [GitHub의 `xcode-27` 러너](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md)에서 Xcode 27.2와 macOS 27.2 SDK를 사용합니다. Apple Silicon용 `arm64` 실행 파일을 확인하고 PR에는 `Diffs-mac-arm64.dmg`, 정식 Release에는 기존 `Diffs-mac-arm64.zip`을 제공합니다. SDK 버전은 앱의 최소 지원 버전이나 러너의 OS 패치 버전과 별개입니다.
+- `package`는 PR HEAD와 플랫폼이 같은 캐시가 있으면 재사용합니다. 없으면 PR HEAD를 직접 체크아웃해 빌드합니다. macOS PR 프리뷰는 완성된 `Diffs.app` 번들 전체에 임시 서명하고 서명을 검증한 뒤 응용 프로그램 폴더로 연결되는 링크와 함께 DMG를 만듭니다. 캐시에서 복원한 경우에도 DMG를 읽기 전용으로 마운트해 링크, 실행 권한, arm64 아키텍처, `CodeResources`와 서명을 확인합니다. 정식 릴리스에는 프리뷰용 임시 서명을 적용하지 않습니다. Windows는 WebView2가 필요한 실행 파일을 제공합니다.
+- 일반 PR에서 플랫폼 하나만 요청하면 `package`가 [단일 파일 업로드](https://github.com/actions/upload-artifact/tree/v7.0.2)를 사용해 DMG나 EXE를 7일간 직접 제공합니다. macOS는 DMG를 열고 `Diffs.app`을 Applications로 드래그합니다.
+- 자동 개발 PR은 엔진이 확인하는 고정 산출물 이름을 유지합니다. 단일 파일 업로드는 파일명이 산출물 이름이 되므로 자동 개발 PR과 두 플랫폼을 함께 요청한 PR은 통합 ZIP을 사용합니다. 한 번만 풀면 DMG나 EXE가 나옵니다.
+- 통합 프리뷰의 `publish`는 요청된 파일이 모두 있을 때만 같은 CI 실행에 `diffs-desktop-preview` ZIP 하나를 7일간 공개합니다. 플랫폼별 중간 산출물은 1일간 보관합니다. PR 패키징 오류는 두 필수 검사와 분리합니다. 요청한 프리뷰가 누락되면 Issue의 자동 머지 보류는 유지됩니다. Actions에서 원인을 해결하고 전체 검사를 다시 실행합니다.
+- 같은 커밋에서 요청 플랫폼을 바꾸고 CI를 재실행하면 이전 시도의 파일도 목록에 남을 수 있습니다. 최신 시도에서 성공한 최종 업로드 단계의 다운로드 링크를 사용합니다. 일반 PR에서 macOS 단독 요청을 양쪽 플랫폼으로 바꿨다면 기존 DMG 대신 `데스크톱 ZIP 제공`에서 게시한 `diffs-desktop-preview`를 받습니다. 최신 시도의 업로드가 실패하거나 생략되면 이전 파일을 새 결과로 간주하지 않습니다.
 - AI PR의 기준 갱신이나 CI 보완 직후에는 리뷰 기록이 늦을 수 있습니다. 프리뷰 요청이 있으면 30초 간격으로 최대 20회 더 조회합니다. 승인 확인에 실패하면 대상 확인 단계에 오류가 표시됩니다. 독립 리뷰 승인 후 최신 HEAD의 필수 검사 전체를 다시 실행합니다. 대기 중 PR의 HEAD나 기준이 바뀌면 새 커밋의 CI에서 확인합니다.
 - 저장소 관리자는 러너 이미지에서 Xcode 27.2가 제거되기 전에 검사와 패키징의 `DEVELOPER_DIR`, SDK 버전 검사, `tests/ci.mjs`와 이 문서를 함께 갱신합니다.
 - [프리뷰 요청 연결](../.github/workflows/preview-labels.yml)은 자동 개발 Issue의 플랫폼 라벨을 공통 `preview` 보류와 연결합니다. 기본 브랜치 대상의 같은 저장소 PR에서 프리뷰 라벨만 처리하며 PR 코드를 실행하지 않습니다. 최신 HEAD의 성공한 CI에 늦게 요청하면 일반 PR은 대상 확인과 후속 작업만 재실행합니다. AI PR은 공통 엔진이 최신 시도에서 필수 검사 두 개의 성공을 확인하므로 전체 CI를 재실행합니다. 진행 중인 실행은 취소하지 않습니다. 이미 대상 확인이 끝난 뒤 요청해 파일이 빠진 경우 실행이 끝나면 라벨을 다시 붙입니다.
