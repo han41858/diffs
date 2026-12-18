@@ -80,13 +80,12 @@ fn reports_collisions_and_skips_links() {
 ))]
 fn image_reads_only_bounded_regular_files_under_the_root() {
     use diffs::{read_image, read_image_file};
-    use std::os::unix::{fs::symlink, net::UnixListener};
+    use std::path::{Path, MAIN_SEPARATOR_STR};
 
     let temp = tempdir().unwrap();
-    let base = temp.path().canonicalize().unwrap();
-    let root = base.join("root");
-    fs::create_dir_all(root.join("sub")).unwrap();
-    let path = root.join("sub/pixel.PNG");
+    let root = temp.path().canonicalize().unwrap();
+    fs::create_dir(root.join("sub")).unwrap();
+    let path = root.join("sub").join("pixel.PNG");
     // This test exercises byte transport; image decoding is tested in the browser.
     let signature = b"\x89PNG\r\n\x1a\n";
     fs::write(&path, signature).unwrap();
@@ -94,54 +93,105 @@ fn image_reads_only_bounded_regular_files_under_the_root() {
         read_image(&root, "sub/pixel.PNG").unwrap().as_slice(),
         signature
     );
-
     assert_eq!(read_image_file(&path).unwrap().as_slice(), signature);
 
-    symlink(&path, root.join("link.png")).unwrap();
-    symlink(root.join("sub"), root.join("alias")).unwrap();
-    symlink(&root, base.join("root-link")).unwrap();
     fs::create_dir(root.join("directory.png")).unwrap();
-    let _socket = UnixListener::bind(root.join("socket.png")).unwrap();
+    fs::write(root.join("sub").join("unsupported.gif"), signature).unwrap();
     for key in [
-        "link.png",
-        "alias/pixel.PNG",
+        "",
         "directory.png",
-        "socket.png",
         "missing.png",
+        "sub/unsupported.gif",
         "sub/../sub/pixel.PNG",
+        "sub/./pixel.PNG",
         "/sub/pixel.PNG",
         "sub//pixel.PNG",
+        "sub/pixel.PNG/",
     ] {
         assert!(read_image(&root, key).is_err(), "{key}");
     }
-    assert!(read_image(&base.join("root-link"), "sub/pixel.PNG").is_err());
-
-    fs::write(root.join("sub/unsupported.gif"), signature).unwrap();
-    for path in [
-        root.join("link.png"),
-        root.join("alias/pixel.PNG"),
-        base.join("root-link/sub/pixel.PNG"),
-        root.join("directory.png"),
-        root.join("socket.png"),
-        root.join("sub/../sub/pixel.PNG"),
-        root.join("sub/pixel.PNG/"),
-        root.join("sub/pixel.PNG/."),
-        root.join("sub/unsupported.gif"),
-        "sub/pixel.PNG".into(),
+    assert!(read_image(Path::new("sub"), "pixel.PNG").is_err());
+    assert!(read_image_file(Path::new("sub/pixel.PNG")).is_err());
+    for key in [
+        "directory.png",
+        "sub/unsupported.gif",
+        "sub/../sub/pixel.PNG",
+        "sub/pixel.PNG/",
+        "sub/pixel.PNG/.",
     ] {
-        assert!(read_image_file(&path).is_err(), "{path:?}");
+        // Append raw components so joining a verbatim Windows path cannot normalize them.
+        let mut candidate = root.as_os_str().to_os_string();
+        candidate.push(MAIN_SEPARATOR_STR);
+        candidate.push(key.replace('/', MAIN_SEPARATOR_STR));
+        let candidate = Path::new(&candidate);
+        assert!(read_image_file(candidate).is_err(), "{candidate:?}");
     }
 
-    let file = File::options().write(true).open(&path).unwrap();
     let limit = 16 * 1024 * 1024;
-    file.set_len(limit).unwrap();
-    assert_eq!(
-        read_image(&root, "sub/pixel.PNG").unwrap().len() as u64,
-        limit
-    );
-    assert_eq!(read_image_file(&path).unwrap().len() as u64, limit);
-    file.set_len(limit + 1).unwrap();
-    assert!(read_image(&root, "sub/pixel.PNG").is_err());
+    for size in [limit, limit + 1] {
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(size)
+            .unwrap();
+        for result in [read_image(&root, "sub/pixel.PNG"), read_image_file(&path)] {
+            if size == limit {
+                assert_eq!(result.unwrap().len() as u64, limit);
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
+fn image_reads_reject_unix_symlinks_and_sockets() {
+    use diffs::{read_image, read_image_file};
+    use std::os::unix::{fs::symlink, net::UnixListener};
+
+    let temp = tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let root = base.join("root");
+    fs::create_dir_all(root.join("sub")).unwrap();
+    let path = root.join("sub/pixel.PNG");
+    fs::write(&path, [0]).unwrap();
+    symlink(&path, root.join("link.png")).unwrap();
+    symlink(root.join("sub"), root.join("alias")).unwrap();
+    symlink(&root, base.join("root-link")).unwrap();
+    let _socket = UnixListener::bind(root.join("socket.png")).unwrap();
+    for key in ["link.png", "alias/pixel.PNG", "socket.png"] {
+        assert!(read_image(&root, key).is_err(), "{key}");
+        assert!(read_image_file(&root.join(key)).is_err(), "{key}");
+    }
+    let root_link = base.join("root-link");
+    assert!(read_image(&root_link, "sub/pixel.PNG").is_err());
+    assert!(read_image_file(&root_link.join("sub/pixel.PNG")).is_err());
+}
+
+#[test]
+#[cfg(not(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+)))]
+fn image_reads_fail_on_unsupported_platforms() {
+    use diffs::{read_image, read_image_file};
+
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let path = root.join("pixel.png");
+    fs::write(&path, [0]).unwrap();
+    assert!(read_image(&root, "pixel.png").is_err());
     assert!(read_image_file(&path).is_err());
 }
 
