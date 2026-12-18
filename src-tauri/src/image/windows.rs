@@ -1,7 +1,7 @@
 use super::READ_ERROR;
 use std::{
     fs::File,
-    mem::{MaybeUninit, size_of},
+    mem::{size_of, MaybeUninit},
     os::windows::{
         fs::MetadataExt,
         io::{AsRawHandle, FromRawHandle, RawHandle},
@@ -109,12 +109,14 @@ fn volume_root(drive: u8) -> Result<String, String> {
     let device = [u16::from(drive.to_ascii_uppercase()), u16::from(b':'), 0];
     let mut targets = [0u16; 1024];
     // SAFETY: device is NUL-terminated; targets is writable for the supplied UTF-16 capacity.
-    let len = unsafe {
-        QueryDosDeviceW(device.as_ptr(), targets.as_mut_ptr(), targets.len() as u32)
-    };
+    let len =
+        unsafe { QueryDosDeviceW(device.as_ptr(), targets.as_mut_ptr(), targets.len() as u32) };
     // The first string is the current mapping; later strings can be prior mappings.
     let result = targets.get(..len as usize).ok_or(READ_ERROR)?;
-    let end = result.iter().position(|&unit| unit == 0).ok_or(READ_ERROR)?;
+    let end = result
+        .iter()
+        .position(|&unit| unit == 0)
+        .ok_or(READ_ERROR)?;
     let target = String::from_utf16(&result[..end]).map_err(|_| READ_ERROR)?;
     // Accept only a direct local disk-volume mapping, not SUBST paths or network devices.
     // Open the returned volume itself so a later drive-letter remap cannot redirect the open.

@@ -220,7 +220,12 @@ fn image_reads_windows_drive_paths_and_rejects_ambiguous_names() {
     let dotted = format!(r"{plain}\한 글\.");
     assert!(read_image(Path::new(&dotted), "중첩/pixel.PNG").is_err());
     assert!(read_image_file(Path::new(&format!(r"{dotted}\중첩\pixel.PNG"))).is_err());
-    for root in [r"C:", r"\\.\C:\", r"\\server\share\", r"\\?\UNC\server\share\"] {
+    for root in [
+        r"C:",
+        r"\\.\C:\",
+        r"\\server\share\",
+        r"\\?\UNC\server\share\",
+    ] {
         assert!(read_image(Path::new(root), "pixel.PNG").is_err(), "{root}");
         let candidate = Path::new(root).join("pixel.PNG");
         assert!(read_image_file(&candidate).is_err(), "{candidate:?}");
