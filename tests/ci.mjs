@@ -129,7 +129,18 @@ for (const [step, command] of [
 assert.equal(prettier.id, 'prettier');
 assert.equal(diagnosis.if, "failure() && steps.prettier.outcome == 'failure'");
 assert.match(diagnosis.run, /npm run format\s+git diff/);
-const { desktop, preview_plan: planner, package: caller } = workflow.jobs;
+const {
+  desktop,
+  preview_plan: planner,
+  // This job delegates to a workflow with its own package and publish jobs.
+  package: caller,
+} = workflow.jobs;
+assert.equal(desktop['runs-on'], 'xcode-27');
+assert.equal(platforms.macos.runner, desktop['runs-on']);
+assert.equal(
+  desktop.env.DEVELOPER_DIR,
+  '/Applications/Xcode_27.2.app/Contents/Developer',
+);
 const reusable = parse(read('.github/workflows/desktop-package.yml'));
 const { prepare, package: pack, publish } = reusable.jobs;
 assert.deepEqual(reusable.permissions, { contents: 'read' });
@@ -150,12 +161,6 @@ assert.equal(pack.strategy['fail-fast'], false);
 assert.equal(
   pack.strategy.matrix.include,
   '${{ fromJSON(needs.prepare.outputs.matrix) }}',
-);
-assert.equal(desktop['runs-on'], 'xcode-27');
-assert.equal(platforms.macos.runner, desktop['runs-on']);
-assert.equal(
-  desktop.env.DEVELOPER_DIR,
-  '/Applications/Xcode_27.2.app/Contents/Developer',
 );
 assert.deepEqual(planner.needs, ['ui', 'desktop']);
 assert.match(planner.if, /!github.event.pull_request.draft/);
