@@ -126,7 +126,7 @@ npm run format:check
 
 ### 필수 포맷 검사 실패 시
 
-격리 환경에서 Prettier를 불러오거나 포맷하는 데 실패하면 게시 전에 중단합니다. rustfmt는 격리 이미지에 없어 CI에서 검사합니다. UI는 브라우저 테스트 후, Rust는 테스트와 macOS 컴파일 후에 포맷을 검사합니다. 포맷만 실패해도 필수 검사는 실패하고 프리뷰 빌드는 생략합니다.
+격리 환경에서 Prettier를 불러오거나 포맷하는 데 실패하면 게시 전에 중단합니다. rustfmt는 격리 이미지에 없어 CI에서 검사합니다. UI는 npm 의존성 설치 직후 Prettier를 실행하고 Rust는 의존성 다운로드 전에 rustfmt를 실행합니다. 포맷 오류가 발생한 Job에서는 이후 빌드와 테스트를 생략합니다. 포맷만 실패해도 필수 검사는 실패하고 프리뷰 빌드는 생략합니다.
 
 고정된 [엔진의 CI 판정](https://github.com/han41858/ai-dev-workflows/blob/f8fd6f8f45b740805cb4f23b97c63a03fb101f4db8637ecf7b477de2ef914aa5/src/pipeline.ts#L80-L91)은 실패를 `ci_failed`로 기록합니다. 모델에 CI 로그를 보내거나 자동 보완을 반복하지 않습니다. 일반 재개는 같은 HEAD의 포맷을 바꾸지 않습니다.
 
