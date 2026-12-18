@@ -30,7 +30,7 @@ jobs:
       contents: read
     steps:
       - name: 대기 또는 중단된 이슈 재확인
-        uses: han41858/ai-dev-workflows@f8fd6f8f45b740805cb4f23b97c63a03fb101f4db8637ecf7b477de2ef914aa5
+        uses: han41858/ai-dev-workflows@618fd95a8966ecba541b22c45f0f76713c2363cbcf6d6ff4d86d4700efbf7f3b
         with:
           stage: reconcile
         env:
