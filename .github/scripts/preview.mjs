@@ -12,13 +12,28 @@ const aiBranch = /^ai\/issue-([1-9]\d*)$/;
 export function delivery(event, selected) {
   // The automated review flow locates one artifact by its fixed name.
   const pr = event.pull_request;
-  const direct = !!pr && !aiBranch.test(pr.head.ref) && selected.length === 1;
+  const direct =
+    !event.release &&
+    !aiBranch.test(pr?.head.ref ?? '') &&
+    selected.length === 1;
   const matrix = selected.map((os) => ({
     os,
     ...platforms[os],
-    ...(!pr && os === 'macos' ? { file: 'Diffs-mac-arm64.zip' } : {}),
+    ...(event.release && os === 'macos' ? { file: 'Diffs-mac-arm64.zip' } : {}),
   }));
   return { matrix, direct };
+}
+
+// Keep runner labels, file names and delivery policy out of caller inputs.
+export function packagePlan(event, platform) {
+  if (platform !== 'both' && !Object.hasOwn(platforms, platform))
+    throw Error('지원하지 않는 플랫폼입니다.');
+  if (event.release && (event.release.prerelease || platform !== 'both'))
+    throw Error('정식 릴리스에는 두 플랫폼이 모두 필요합니다.');
+  return delivery(
+    event,
+    platform === 'both' ? Object.keys(platforms) : [platform],
+  );
 }
 
 export function targets(labels) {
@@ -126,10 +141,15 @@ if (
     if (!response.ok) throw Error('GitHub 조회 실패 ' + response.status);
     return response.json();
   };
-  const selected = await plan(event, api);
-  const { matrix, direct } = delivery(event, selected);
-  appendFileSync(
-    process.env.GITHUB_OUTPUT,
-    'matrix=' + JSON.stringify(matrix) + '\ndirect=' + direct + '\n',
-  );
+  if (process.argv[2] === '--package') {
+    const { matrix, direct } = packagePlan(event, process.env.PLATFORM);
+    appendFileSync(
+      process.env.GITHUB_OUTPUT,
+      'matrix=' + JSON.stringify(matrix) + '\ndirect=' + direct + '\n',
+    );
+  } else {
+    const selected = await plan(event, api);
+    const platform = selected.length === 2 ? 'both' : (selected[0] ?? '');
+    appendFileSync(process.env.GITHUB_OUTPUT, 'platform=' + platform + '\n');
+  }
 }
