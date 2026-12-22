@@ -408,6 +408,7 @@ async function testFolderRefresh(browser) {
                       }
                       if (path === 'src/z.ts') choice.size = 11;
                       if (path === 'src/filler-0.ts') {
+                        choice.exists = true;
                         choice.size = 0;
                         choice.error = '비교 이후 파일이 변경되었습니다.';
                       }
@@ -521,11 +522,13 @@ async function testFolderRefresh(browser) {
       assert.equal(await focusPath(), 'src/m.ts');
       if (platform === 'MacIntel') {
         await setGlob(page, 'Include', '**/*.ts');
-        const toolbar = page.locator('.copy-bar');
+        const transfer = toolbar.locator('.copy-bar');
         const transferButton = (name) =>
-          toolbar.getByRole('button', { name, exact: true });
+          transfer.getByRole('button', { name, exact: true });
+        const clearSelection = transferButton('복사 선택 해제');
+        assert.equal(await page.locator('.copy-bar, .copy-hint').count(), 0);
         async function assertTransferTools(destination, count) {
-          const selectionCount = toolbar.getByText(`${count}개 선택`, {
+          const selectionCount = transfer.getByText(`${count}개 선택`, {
             exact: true,
           });
           await selectionCount.waitFor();
@@ -535,7 +538,11 @@ async function testFolderRefresh(browser) {
             ),
             true,
           );
+          assert.equal(await clearSelection.innerText(), '선택 취소');
           const right = destination === '오른쪽';
+          const colors = right
+            ? ['rgb(32, 87, 190)', 'rgb(237, 244, 255)']
+            : ['rgb(152, 73, 7)', 'rgb(255, 243, 230)'];
           for (const action of ['복사', '이동']) {
             const name = `${destination}으로 ${action}`;
             const button = transferButton(name);
@@ -543,6 +550,13 @@ async function testFolderRefresh(browser) {
             await button.waitFor();
             assert.equal(await button.innerText(), text);
             assert.equal(await button.getAttribute('title'), name);
+            assert.deepEqual(
+              await button.evaluate((element) => {
+                const { color, backgroundColor } = getComputedStyle(element);
+                return [color, backgroundColor];
+              }),
+              colors,
+            );
           }
         }
         const moveRight = transferButton('오른쪽으로 이동');
@@ -562,11 +576,32 @@ async function testFolderRefresh(browser) {
         const m = copy.getByRole('checkbox', { name: 'src/m.ts 덮어쓰기' });
         const a = copy.getByRole('checkbox', { name: 'src/a.ts 덮어쓰기' });
         const moveNotice = '이동에 성공한 파일은 출발 폴더에서 제거됩니다.';
+        const overwriteAll = (dialog) =>
+          dialog.getByRole('button', { name: '모두 덮어쓰기', exact: true });
+        const skipAll = (dialog) =>
+          dialog.getByRole('button', { name: '모두 건너뛰기', exact: true });
+        const executions = () =>
+          page.evaluate(() => window.folderRefreshMock.executions);
+        async function assertTransferPaths(dialog) {
+          for (const [index, label, glyph] of [
+            [0, '출발 폴더', 'folder-output'],
+            [1, '대상 폴더', 'folder-input'],
+          ]) {
+            const path = dialog.locator('.copy-paths p').filter({
+              hasText: label,
+            });
+            assert.equal(await path.locator('bdi').textContent(), roots[index]);
+            await path
+              .locator(`svg.lucide-${glyph}[aria-hidden="true"]`)
+              .waitFor();
+          }
+        }
 
         await selectLeft('src/m.ts');
         await selectLeft('src/a.ts');
         await copyRight.click();
         await copy.getByText('복사할 파일 없음', { exact: true }).waitFor();
+        await assertTransferPaths(copy);
         assert.equal(await copyButton.isDisabled(), true);
         assert.equal(await copy.getByRole('checkbox').count(), 2);
         assert.equal(await m.isChecked(), false);
@@ -605,6 +640,16 @@ async function testFolderRefresh(browser) {
         assert.equal(await copyButton.isEnabled(), true);
         assert.equal(await a.isChecked(), true);
         assert.equal(await m.isChecked(), false);
+        await overwriteAll(copy).click();
+        await copy.getByText('복사할 파일 2개 · 10 B').waitFor();
+        assert.equal(await m.isChecked(), true);
+        assert.equal(await a.isChecked(), true);
+        await skipAll(copy).click();
+        await copy.getByText('복사할 파일 없음', { exact: true }).waitFor();
+        assert.equal(await copyButton.isDisabled(), true);
+        assert.equal(await m.isChecked(), false);
+        assert.equal(await a.isChecked(), false);
+        assert.deepEqual(await executions(), []);
         await page.keyboard.press('Escape');
         await copy.waitFor({ state: 'hidden' });
 
@@ -626,11 +671,35 @@ async function testFolderRefresh(browser) {
           .getByRole('alert')
           .filter({ hasText: '비교 이후 파일이 변경되었습니다.' })
           .waitFor();
-        await m.check();
+        assert.equal(
+          await m.evaluate((input) => input.closest('td').cellIndex),
+          0,
+        );
+        await copy.getByText('src/m.ts', { exact: true }).click();
         await copy.getByText('복사할 파일 2개 · 14 B').waitFor();
+        assert.equal(await m.isChecked(), true);
+        await copy.getByText('src/M.ts', { exact: true }).click();
+        await copy.getByText('복사할 파일 1개 · 11 B').waitFor();
+        assert.equal(await m.isChecked(), false);
+        await overwriteAll(copy).click();
+        await copy.getByText('복사할 파일 3개 · 21 B').waitFor();
+        assert.equal(
+          await copy.getByRole('checkbox', { checked: true }).count(),
+          2,
+        );
+        assert.equal(await m.isChecked(), true);
+        assert.equal(await a.isChecked(), true);
+        await skipAll(copy).click();
+        await copy.getByText('복사할 파일 1개 · 11 B').waitFor();
+        assert.equal(await m.isChecked(), false);
+        assert.equal(await a.isChecked(), false);
+        assert.equal(await copyButton.isEnabled(), true);
+        assert.deepEqual(await executions(), []);
         await cancelCopy.click();
         await copy.waitFor({ state: 'hidden' });
-        await page.getByRole('button', { name: '복사 선택 해제' }).click();
+        await clearSelection.click();
+        assert.equal(await transfer.count(), 0);
+        assert.equal(await list.locator('[data-picked]').count(), 0);
 
         await selectLeft('src/z.ts');
         await selectLeft('src/filler-0.ts');
@@ -648,17 +717,15 @@ async function testFolderRefresh(browser) {
         await dialog.getByText(moveNotice).waitFor();
         await dialog.getByText('이동할 파일 2개 · 6 B').waitFor();
         assert.equal(await approve.isEnabled(), true);
-        assert.deepEqual(
-          await dialog.locator('p bdi').allTextContents(),
-          roots,
-        );
+        await assertTransferPaths(dialog);
+        await overwriteAll(dialog).click();
+        await dialog.getByText('이동할 파일 4개 · 12 B').waitFor();
+        await skipAll(dialog).click();
+        await dialog.getByText('이동할 파일 2개 · 6 B').waitFor();
         await dialog.getByRole('button', { name: '취소' }).click();
         await dialog.waitFor({ state: 'hidden' });
         assert.deepEqual(await calls(), [roots, roots]);
-        assert.deepEqual(
-          await page.evaluate(() => window.folderRefreshMock.executions),
-          [],
-        );
+        assert.deepEqual(await executions(), []);
 
         await swap.click();
         await assertTransferTools('왼쪽', 4);
@@ -762,16 +829,15 @@ async function testFolderRefresh(browser) {
         assert.deepEqual(await listState(), before);
 
         await page.getByRole('button', { name: '왼쪽으로 복사' }).click();
-        const copyDialog = page.getByRole('dialog', { name: '파일 복사 확인' });
-        for (const path of ['src/m.ts', 'src/filler-0.ts']) {
-          await copyDialog
-            .getByRole('checkbox', { name: `${path} 덮어쓰기` })
-            .check();
-        }
-        await copyDialog
-          .getByRole('button', { name: '복사', exact: true })
-          .click();
+        await overwriteAll(copy).click();
+        await copy.getByText('복사할 파일 3개 · 9 B').waitFor();
+        assert.equal((await executions()).length, 1);
+        await copyButton.click();
         await assertRefreshing();
+        assert.deepEqual((await executions()).at(-1).overwrite.sort(), [
+          'src/filler-0.ts',
+          'src/m.ts',
+        ]);
         assert.deepEqual(
           await page.evaluate(() =>
             window.folderRefreshMock.plans.at(-1).paths.slice().sort(),
@@ -795,11 +861,29 @@ async function testFolderRefresh(browser) {
         assert.deepEqual(await listState(), before);
         await assertGlob(page, 'Include', '**/*.ts');
 
+        await page.setViewportSize({ width: 360, height: 640 });
         await swap.click();
         await target.locator('.right[data-source]').click();
         await assertTransferTools('왼쪽', 1);
         await swap.click();
         await assertTransferTools('오른쪽', 1);
+        assert.equal(
+          await transfer.evaluate((element) => {
+            const bar = element.closest('.tools').getBoundingClientRect();
+            return [...element.children].every((control) => {
+              const box = control.getBoundingClientRect();
+              return (
+                box.left >= bar.left &&
+                box.right <= bar.right &&
+                box.top >= bar.top &&
+                box.bottom <= bar.bottom
+              );
+            });
+          }),
+          true,
+        );
+        await clearSelection.click();
+        assert.equal(await transfer.count(), 0);
         continue;
       }
 

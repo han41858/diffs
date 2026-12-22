@@ -12,7 +12,8 @@
 
 .zone:nth-child(2),
 .paths strong:nth-child(2),
-.row.right {
+.row.right,
+.copy-bar[data-source='right'] {
   --accent: var(--orange);
   --ink: var(--orange-ink);
   --wash: #fff3e6;
@@ -448,24 +449,29 @@ button.row:hover {
   border-color: var(--pick);
   color: white;
 }
-.copy-bar,
 .copy-dialog footer {
   display: flex;
   align-items: center;
   gap: 12px;
 }
 .copy-bar {
-  background: #f1f6ff;
-  padding: 7px 22px;
-  border-bottom: 1px solid var(--line);
-  color: var(--blue-ink);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  white-space: nowrap;
 }
-button.copy-action {
+.copy-bar button.copy-action {
+  color: var(--ink);
+  background: var(--wash);
+}
+.copy-dialog button.copy-action {
   background: var(--blue-ink);
   color: white;
   border-color: transparent;
 }
-button.copy-action:not(.row, .zone-trigger):hover {
+.copy-dialog button.copy-action:hover {
   background: #174595;
 }
 .copy-action:disabled {
@@ -498,6 +504,16 @@ button.copy-action:not(.row, .zone-trigger):hover {
 .copy-overwrite-hint {
   text-align: left;
 }
+.copy-paths svg {
+  margin-inline-end: 0.25em;
+  vertical-align: middle;
+}
+.copy-overwrite-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block: 8px;
+}
 .copy-files {
   max-height: 40vh;
   overflow: auto;
@@ -527,6 +543,10 @@ button.copy-action:not(.row, .zone-trigger):hover {
 .copy-files input {
   margin: 0;
   vertical-align: middle;
+  cursor: pointer;
+}
+.copy-files label {
+  display: block;
   cursor: pointer;
 }
 .copy-files small {
@@ -625,19 +645,4 @@ button.copy-action:not(.row, .zone-trigger):hover {
 }
 .copy-dialog footer span {
   margin-right: auto;
-}
-
-.copy-bar,
-.copy-hint {
-  display: flex;
-  align-items: center;
-  box-sizing: border-box;
-  flex: none;
-  height: 48px;
-}
-.copy-hint {
-  padding: 0 22px;
-  color: var(--muted);
-  font-size: 13px;
-  border-bottom: 1px solid var(--line);
 }
