@@ -59,8 +59,8 @@ export default function CopyTools({
     ) ?? 0;
   const left = selection.side === 'left';
   const [from, to] = left ? roots : [roots[1], roots[0]];
-  const direction = (action: string) =>
-    left !== swapped ? `오른쪽으로 ${action} →` : `← 왼쪽으로 ${action}`;
+  const destinationRight = left !== swapped;
+  const destination = destinationRight ? '오른쪽' : '왼쪽';
   const moving = operation === '이동';
   useLayoutEffect(() => {
     if (!operation) return;
@@ -135,22 +135,22 @@ export default function CopyTools({
     <>
       {selection.paths.size > 0 ? (
         <div className="copy-bar">
-          <button
-            type="button"
-            className="copy-action"
-            disabled={busy}
-            onClick={() => setOperation('복사')}
-          >
-            {direction('복사')}
-          </button>
-          <button
-            type="button"
-            className="copy-action"
-            disabled={busy}
-            onClick={() => setOperation('이동')}
-          >
-            {direction('이동')}
-          </button>
+          {(['복사', '이동'] as const).map((action) => {
+            const name = `${destination}으로 ${action}`;
+            return (
+              <button
+                key={action}
+                type="button"
+                className="copy-action"
+                disabled={busy}
+                title={name}
+                aria-label={name}
+                onClick={() => setOperation(action)}
+              >
+                {destinationRight ? `${action} →` : `← ${action}`}
+              </button>
+            );
+          })}
           <span aria-live="polite">{selection.paths.size}개 선택</span>
           <button onClick={clear} aria-label="복사 선택 해제">
             <X size={15} />
