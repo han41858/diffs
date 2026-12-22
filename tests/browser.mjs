@@ -501,7 +501,9 @@ async function testFolderRefresh(browser) {
       await target.locator('b').click();
       const rowIndex = () =>
         target.evaluate((element) =>
-          Array.from(element.parentElement.children).indexOf(element),
+          Array.from(
+            element.closest('.list').querySelectorAll('button[data-row-path]'),
+          ).indexOf(element),
         );
       const oldIndex = await rowIndex();
       const beforeShortcut = await bounds();
