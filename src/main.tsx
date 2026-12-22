@@ -35,7 +35,13 @@ import {
 import CopyTools, { type Selection } from './CopyTools';
 import ImageView from './ImageView';
 import { imageType } from './image-format';
-import { buildTree, filterTree, visibleRows, type Entry } from './tree';
+import {
+  buildTree,
+  filterTree,
+  visibleRows,
+  type Entry,
+  type TreeSort,
+} from './tree';
 import {
   defaultSettings,
   loadRecent,
@@ -278,6 +284,12 @@ function nonBlankPatterns(patterns: string[]) {
   return patterns.filter((pattern) => pattern.trim() !== '');
 }
 
+const sortColumns = { name: '이름', size: '크기 (B)', modified: '수정 일시' };
+
+function sortLabel(side: TreeSort['side'], column: TreeSort['column']) {
+  return `${side === 'left' ? '왼쪽' : '오른쪽'} ${sortColumns[column]} 정렬`;
+}
+
 function Listing({
   roots,
   rows,
@@ -444,7 +456,13 @@ function Listing({
     saveSettings({ ...settings, mode: swapped ? opposite(next) : next });
   }
   const [selected, select] = useState(lastFile);
-  const tree = useMemo(() => buildTree(rows), [rows]);
+  const [sort, setSort] = useState<TreeSort>();
+  const sortDirection = sort?.descending ? '내림차순' : '오름차순';
+  const tree = useMemo(() => {
+    const inputSort =
+      sort && swapped ? { ...sort, side: opposite(sort.side) } : sort;
+    return buildTree(rows, inputSort);
+  }, [rows, sort, swapped]);
   const [open, setOpen] = useState(() => {
     const parents = new Set<string>();
     if (
@@ -573,13 +591,42 @@ function Listing({
       </div>
       <section className="list" ref={list}>
         <div className="row heading">
-          {['left', 'right'].map((side) => (
+          {(['left', 'right'] as const).map((side) => (
             <div key={side} className={side}>
-              <span>이름</span>
-              <span>크기 (B)</span>
-              <span>수정 일시</span>
+              {(['name', 'size', 'modified'] as const).map((column) => {
+                const current = sort?.side === side && sort.column === column;
+                const label = sortLabel(side, column);
+                return (
+                  <button
+                    key={column}
+                    type="button"
+                    aria-label={current ? `${label}, ${sortDirection}` : label}
+                    onClick={(event) => {
+                      event.currentTarget.focus({ preventScroll: true });
+                      setSort((prev) => ({
+                        side,
+                        column,
+                        descending:
+                          prev?.side === side &&
+                          prev.column === column &&
+                          !prev.descending,
+                      }));
+                    }}
+                  >
+                    {sortColumns[column]}
+                    {current && (
+                      <span aria-hidden="true">
+                        {sort.descending ? '↓' : '↑'}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           ))}
+          <span className="sort-announcement" role="status">
+            {sort && `${sortLabel(sort.side, sort.column)}, ${sortDirection}`}
+          </span>
         </div>
         {!filtered ? (
           <p role="alert">잘못된 glob 패턴입니다.</p>
