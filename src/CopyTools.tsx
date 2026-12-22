@@ -156,7 +156,6 @@ export default function CopyTools({
       )}
       <TransferNotice
         report={report}
-        busy={busy}
         dismiss={dismissReport}
         restoreFocus={restoreFocus}
       />

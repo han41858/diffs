@@ -145,14 +145,18 @@ export async function testCopy(browser, url) {
       ]),
     );
     await row('src/a').locator('.right .entry').waitFor();
-    const results = page.locator('.copy-results');
-    for (const text of ['성공', '실패', '대상 변경', '건너뜀'])
-      assert.ok((await results.textContent()).includes(text));
     assert.equal(
       await page.evaluate(() => document.activeElement?.dataset.rowPath),
       'src/c',
     );
     assert.equal(await page.locator('.left[data-picked]').count(), 3);
+    const results = page.getByRole('dialog', { name: '복사 결과 상세' });
+    const details = button('상세 보기');
+    await details.click();
+    await results.waitFor();
+    for (const text of ['성공', '실패', '대상 변경', '건너뜀'])
+      assert.ok((await results.textContent()).includes(text));
+    await button('상세 닫기').click();
     await button('복사 선택 해제').click();
     await row('src/a').focus();
     await page.keyboard.press('Space');
@@ -161,7 +165,14 @@ export async function testCopy(browser, url) {
     await button('일시중지').click();
     await button('계속').waitFor();
     await button('취소').click();
+    await page
+      .locator('.transfer-notice')
+      .getByRole('status')
+      .filter({ hasText: /취소 1개/ })
+      .waitFor();
+    await details.click();
     await results.getByText('취소', { exact: true }).waitFor();
+    await button('상세 닫기').click();
     assert.equal(await page.evaluate(() => window.copyMock.scans), 3);
     // Identical relative names in another comparison must not inherit copy approval.
     await page.locator('.copy-bar').waitFor();

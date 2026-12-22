@@ -21,12 +21,10 @@ const labels = {
 
 export default function TransferNotice({
   report,
-  busy,
   dismiss,
   restoreFocus,
 }: {
   report?: TransferReport;
-  busy: boolean;
   dismiss: () => void;
   restoreFocus: () => void;
 }) {
@@ -58,7 +56,6 @@ export default function TransferNotice({
 
   return (
     <div className="transfer-notice-area">
-      {busy && <span role="status">비교 중…</span>}
       <div
         className="transfer-notice"
         data-visible={visible || undefined}

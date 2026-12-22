@@ -711,7 +711,8 @@ function App() {
   const detail = !!(text || image);
   const [key, setKey] = useState('');
   const [error, fail] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<'compare' | 'refresh' | null>(null);
+  const busy = pending !== null;
   const [hover, setHover] = useState(-1);
   const generation = useRef(0);
   const home = !rows && !detail;
@@ -797,8 +798,9 @@ function App() {
     refresh?: { swapped: boolean; beforeReplace: () => void },
   ) {
     const id = ++generation.current;
-    setBusy(true);
-    fail('');
+    setPending(refresh ? 'refresh' : 'compare');
+    // Keep an existing alert in place while refreshing the list.
+    if (!refresh) fail('');
     try {
       if (a.folder && !path) {
         const result = await (refresh?.swapped ? compare(b, a) : compare(a, b));
@@ -815,6 +817,7 @@ function App() {
             }))
           : result;
         refresh?.beforeReplace();
+        if (refresh) fail('');
         setRows(next);
       } else {
         const values = await Promise.all([read(a, path), read(b, path)]);
@@ -833,12 +836,12 @@ function App() {
     } catch (e) {
       if (id === generation.current) fail(String(e));
     } finally {
-      if (id === generation.current) setBusy(false);
+      if (id === generation.current) setPending(null);
     }
   }
   useEffect(() => {
     generation.current++;
-    setBusy(false);
+    setPending(null);
     setRows(null);
     setText(null);
     setImage(null);
@@ -857,7 +860,7 @@ function App() {
   }, [pair, initialSettings]);
   const back = useCallback(() => {
     generation.current++;
-    setBusy(false);
+    setPending(null);
     fail('');
     setText(null);
     setImage(null);
@@ -895,7 +898,7 @@ function App() {
   }, [back, home, picker]);
   const feedback = (
     <>
-      {busy && !(native && rows && !detail) && <p role="status">비교 중…</p>}
+      {pending === 'compare' && <p role="status">비교 중…</p>}
       {error && <p role="alert">{error}</p>}
     </>
   );
@@ -1121,7 +1124,7 @@ function App() {
               if (r.error) return fail(r.error);
               if (imageType(r.path) && (r.left || r.right)) {
                 generation.current++;
-                setBusy(false);
+                setPending(null);
                 fail('');
                 setKey(r.path);
                 configure((old) => ({ ...old, lastFile: r.path }));
