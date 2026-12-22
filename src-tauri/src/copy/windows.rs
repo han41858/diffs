@@ -49,6 +49,16 @@ pub fn actual(f: &File, _: &str) -> io::Result<String> {
     Ok(path.rsplit('\\').next().unwrap().into())
 }
 
+// File identity requires a handle on stable Rust. Do not request content access
+// merely to snapshot a directory entry for a later copy.
+pub(super) fn compared_revision(path: &Path) -> io::Result<String> {
+    let file = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    revision(&file)
+}
+
 fn checked(path: &Path, dir: bool) -> io::Result<File> {
     let mut options = OpenOptions::new();
     // Pin ancestors without delete sharing. Open the final component itself, never a reparse target.
@@ -117,7 +127,7 @@ impl Dir {
     pub fn publish(
         &self,
         name: &str,
-        replace: bool,
+        preview: &super::Preview,
         write: impl FnOnce(&mut File) -> io::Result<()>,
     ) -> io::Result<()> {
         let mut tmp = tempfile::Builder::new()
@@ -125,7 +135,7 @@ impl Dir {
             .tempfile_in(&self.1)?;
         write(tmp.as_file_mut())?;
         let path = self.1.join(name);
-        if replace {
+        if preview.target_revision.is_some() {
             tmp.persist(path)
         } else {
             tmp.persist_noclobber(path)

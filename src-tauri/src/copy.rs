@@ -22,6 +22,8 @@ struct Preview {
     pub path: String,
     pub target: String,
     size: u64,
+    #[cfg(unix)]
+    mode: rustix::fs::Mode,
     pub source_revision: String,
     pub target_revision: Option<String>,
     parents: Vec<String>,
@@ -78,7 +80,7 @@ pub(crate) fn compared_revision(path: &Path, m: &std::fs::Metadata) -> Option<St
     }
     #[cfg(windows)]
     {
-        revision(&File::open(path).ok()?).ok()
+        platform::compared_revision(path).ok()
     }
 }
 
@@ -120,6 +122,8 @@ fn inspect(from: &Path, to: &Path, key: &str, create: bool) -> io::Result<Inspec
         Err(e) if e.kind() == ErrorKind::NotFound => None,
         r => r?,
     };
+    #[cfg(unix)]
+    let mode = platform::ordinary_mode(existing.as_ref().unwrap_or(&source))?;
     let target_revision = if let Some(file) = existing {
         if id(&file)? == id(&source)? {
             return Err(invalid("자기 자신에게 복사할 수 없습니다."));
@@ -135,6 +139,8 @@ fn inspect(from: &Path, to: &Path, key: &str, create: bool) -> io::Result<Inspec
             path: key.into(),
             target: target.join("/"),
             size: source.metadata()?.len(),
+            #[cfg(unix)]
+            mode,
             source_revision,
             target_revision,
             parents,
@@ -144,10 +150,23 @@ fn inspect(from: &Path, to: &Path, key: &str, create: bool) -> io::Result<Inspec
     })
 }
 
+fn describe_error(e: io::Error) -> String {
+    #[cfg(windows)]
+    if matches!(e.raw_os_error(), Some(32 | 33)) {
+        return "다른 프로그램이 파일을 잠갔습니다. 잠금을 해제한 뒤 새로 고침하세요.".into();
+    }
+    e.to_string()
+}
+
 fn prepare(from: &Path, to: &Path, path: &str) -> Result<Preview, String> {
     inspect(from, to, path, false)
         .map(|s| s.preview)
-        .map_err(|e| format!("경로와 파일 상태를 확인하세요. 링크·정션은 허용하지 않습니다. {e}"))
+        .map_err(|e| {
+            format!(
+                "경로와 파일 상태를 확인하세요. 링크·정션은 허용하지 않습니다. {}",
+                describe_error(e)
+            )
+        })
 }
 
 fn copy_one(
@@ -185,7 +204,7 @@ fn copy_one(
     let name = expected.target.rsplit('/').next().unwrap();
     destination
         .ok_or_else(changed)?
-        .publish(name, expected.target_revision.is_some(), |temp| {
+        .publish(name, &preview, |temp| {
             transfer.write(key, &source, &mut *temp, size)?;
             temp.sync_all()?;
             transfer.checkpoint()?;
@@ -219,7 +238,7 @@ fn execute(
                         ("copied", None)
                     }
                     Err(e) if e.kind() == ErrorKind::Interrupted => ("cancelled", None),
-                    Err(e) => ("failed", Some(e.to_string())),
+                    Err(e) => ("failed", Some(describe_error(e))),
                 }
             };
             Outcome {

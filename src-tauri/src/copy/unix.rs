@@ -16,6 +16,11 @@ pub fn id(file: &File) -> io::Result<String> {
     let m = file.metadata()?;
     Ok(format!("{}:{}", m.dev(), m.ino()))
 }
+pub(super) fn ordinary_mode(file: &File) -> io::Result<Mode> {
+    // Never transfer setuid, setgid or sticky bits to replacement content.
+    Ok(Mode::from_raw_mode((file.metadata()?.mode() & 0o777) as _))
+}
+
 pub fn revision(m: &std::fs::Metadata) -> String {
     format!(
         "{}:{}:{}:{}:{}:{}:{}",
@@ -64,7 +69,7 @@ impl Dir {
         let open = || fs::openat(&self.0, name, FLAGS | OFlags::DIRECTORY, Mode::empty());
         let fd = match open() {
             Err(rustix::io::Errno::NOENT) if create => {
-                match fs::mkdirat(&self.0, name, Mode::RWXU) {
+                match fs::mkdirat(&self.0, name, Mode::RWXU | Mode::RWXG | Mode::RWXO) {
                     Ok(()) | Err(rustix::io::Errno::EXIST) => {}
                     Err(e) => return Err(e.into()),
                 }
@@ -80,16 +85,23 @@ impl Dir {
     pub fn publish(
         &self,
         name: &str,
-        replace: bool,
+        preview: &super::Preview,
         write: impl FnOnce(&mut File) -> io::Result<()>,
     ) -> io::Result<()> {
+        let replace = preview.target_revision.is_some();
         let random = getrandom::u64().map_err(|_| io::Error::other("임시 이름 생성 실패"))?;
         let temp = format!(".diffs-{random:016x}.tmp");
         let mut file: File = fs::openat(
             &self.0,
             temp.as_str(),
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
-            Mode::RUSR | Mode::WUSR,
+            // Let the kernel apply umask to new files. Keep replacements private
+            // until writing and final validation have both succeeded.
+            if replace {
+                Mode::RUSR | Mode::WUSR
+            } else {
+                preview.mode
+            },
         )?
         .into();
         let result = write(&mut file).and_then(|()| {
@@ -100,6 +112,7 @@ impl Dir {
                 return Err(io::Error::other("임시 파일이 변경되었습니다."));
             }
             if replace {
+                fs::fchmod(&file, preview.mode)?;
                 fs::renameat(&self.0, temp.as_str(), &self.0, name)?;
             } else {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]

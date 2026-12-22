@@ -237,3 +237,57 @@ fn root_replacement_and_destination_change_during_transfer_are_rejected() {
     assert_eq!(fs::read(b.join("x")).unwrap(), b"external change");
     assert_eq!(fs::read_dir(&b).unwrap().count(), 1);
 }
+
+#[cfg(unix)]
+#[test]
+fn unix_copy_keeps_target_permissions_and_respects_creation_mask() {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    let (_tmp, a, b) = pair();
+    let mode = |path: PathBuf| fs::metadata(path).unwrap().mode() & 0o7777;
+    // Use controls on the same volume rather than mutating the process-wide umask.
+    fs::create_dir(b.join("control")).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o755)
+        .open(b.join("control/file"))
+        .unwrap();
+    fs::create_dir(a.join("sub")).unwrap();
+    for (path, bits) in [
+        (a.join("sub/new"), 0o755),
+        (a.join("run"), 0o600),
+        (b.join("run"), 0o4755),
+        (a.join("private"), 0o600),
+    ] {
+        fs::write(&path, "content").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(bits)).unwrap();
+    }
+    let mut copies = Copies::default();
+    let id = plan(&mut copies, &a, &b, &["sub/new", "run", "private"]);
+    let result = copies
+        .execute(id, set(&["run"]), &Control::default(), |_| {})
+        .unwrap();
+    assert!(result.iter().all(|r| r.status == "copied"), "{result:?}");
+    assert_eq!(mode(b.join("run")), 0o755);
+    assert_eq!(mode(b.join("sub/new")), mode(b.join("control/file")));
+    assert_eq!(mode(b.join("sub")), mode(b.join("control")));
+    assert_eq!(mode(b.join("private")) & 0o077, 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_locked_file_is_not_reported_as_changed() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (_tmp, a, b) = pair();
+    fs::write(a.join("locked"), "source").unwrap();
+    let mut copies = Copies::default();
+    copies.compare(&a, &b).unwrap();
+    let _lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(a.join("locked"))
+        .unwrap();
+    let plan = copies.prepare(&a, &b, vec!["locked".into()]).unwrap();
+    assert!(plan.files[0].error.as_deref().unwrap().contains("잠금"));
+    assert!(!b.join("locked").exists());
+}

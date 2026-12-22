@@ -89,6 +89,9 @@ impl Copies {
                     {
                         return Err("비교 이후 폴더가 변경되었습니다. 새로 고침하세요.".into());
                     }
+                    if matches!(pair[source].entries.get(&path),Some(None)) || matches!(dest.get(&p.target),Some(None)) {
+                        return Err("비교 당시 파일 정보를 읽지 못했습니다. 잠금과 권한을 확인한 뒤 새로 고침하세요.".into());
+                    }
                     if pair[source].entries.get(&path).and_then(Option::as_ref)
                         != Some(&p.source_revision)
                         || dest.get(&p.target).and_then(Option::as_ref)

@@ -5,7 +5,7 @@ export async function testCopy(browser, url) {
   page.setDefaultTimeout(8000);
   try {
     await page.addInitScript(() => {
-      const roots = ['/left', '/right'];
+      const roots = ['/left', '/right', '/other-left', '/other-right'];
       const info = { size: 1024, modified: 1700000000000 };
       const mock = { calls: [], actions: [], scans: 0 };
       window.copyMock = mock;
@@ -163,6 +163,19 @@ export async function testCopy(browser, url) {
     await button('취소').click();
     await results.getByText('취소', { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => window.copyMock.scans), 3);
+    // Identical relative names in another comparison must not inherit copy approval.
+    await page.locator('.copy-bar').waitFor();
+    await button('뒤로 가기').click();
+    for (const side of ['왼쪽', '오른쪽']) {
+      await button(side + ' 비교 항목 선택').click();
+      await button('폴더 선택').click();
+    }
+    await row('src').click();
+    await row('src/a').waitFor();
+    assert.equal(
+      await page.locator('[data-picked], .copy-bar, .copy-results').count(),
+      0,
+    );
     console.log('Synthetic Tauri file copy and transfer controls passed');
   } finally {
     await page.close();
