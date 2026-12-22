@@ -335,7 +335,7 @@ async function testFolderRefresh(browser) {
     try {
       page.setDefaultTimeout(12000);
       await page.addInitScript(
-        ({ platform, roots, initial }) => {
+        ({ platform, roots }) => {
           Object.defineProperty(navigator, 'platform', { value: platform });
           const mock = {
             calls: [],
@@ -378,7 +378,6 @@ async function testFolderRefresh(browser) {
                   return true;
                 case 'compare':
                   mock.calls.push([args.left, args.right]);
-                  if (mock.calls.length === 1) return initial;
                   return new Promise((resolve, reject) => {
                     mock.pending = { resolve, reject };
                   });
@@ -412,7 +411,7 @@ async function testFolderRefresh(browser) {
             },
           };
         },
-        { platform, roots, initial },
+        { platform, roots },
       );
       await page.goto(url);
       for (const side of ['왼쪽', '오른쪽']) {
@@ -432,7 +431,16 @@ async function testFolderRefresh(browser) {
         exact: true,
       });
       const progress = page.getByRole('status').filter({ hasText: '비교 중' });
+      const toolbar = page.locator('.folder .tools');
+      const bounds = () =>
+        Promise.all([toolbar.boundingBox(), list.boundingBox()]);
       const calls = () => page.evaluate(() => window.folderRefreshMock.calls);
+      async function assertRefreshing(before) {
+        await page.waitForFunction(() => window.folderRefreshMock.pending);
+        await refresh.and(page.locator('[aria-disabled="true"]')).waitFor();
+        assert.equal(await progress.count(), 0);
+        if (before) assert.deepEqual(await bounds(), before);
+      }
       async function shortcut(key) {
         await page.evaluate(() => {
           window.folderRefreshMock.prevented = false;
@@ -449,9 +457,13 @@ async function testFolderRefresh(browser) {
           if (typeof result === 'string') reject(result);
           else resolve(result);
         }, result);
-        await progress.waitFor({ state: 'hidden' });
+        await refresh.and(page.locator('[aria-disabled="false"]')).waitFor();
       }
 
+      await progress.waitFor();
+      assert.equal(await list.count(), 0);
+      await respond(initial);
+      assert.equal(await progress.count(), 0);
       await row('src').click();
       const target = row('src/m.ts');
       await target.click();
@@ -460,8 +472,9 @@ async function testFolderRefresh(browser) {
           Array.from(element.parentElement.children).indexOf(element),
         );
       const oldIndex = await rowIndex();
+      const beforeShortcut = await bounds();
       await shortcut(key);
-      await progress.waitFor();
+      await assertRefreshing(beforeShortcut);
       assert.equal(await target.locator('b').textContent(), '=');
       assert.equal(await row('src/delete.ts').count(), 1);
       assert.equal(await row('src/a.ts').count(), 0);
@@ -534,7 +547,8 @@ async function testFolderRefresh(browser) {
           .getByRole('checkbox', { name: 'src/m.ts 덮어쓰기' })
           .check();
         await approve.click();
-        await progress.waitFor();
+        await assertRefreshing();
+        assert.equal(await row('src/z.ts').locator('b').textContent(), '□■');
         const reversed = [roots[1], roots[0]];
         assert.deepEqual(await calls(), [roots, roots, reversed]);
         assert.deepEqual(
@@ -590,8 +604,9 @@ async function testFolderRefresh(browser) {
       assert.ok(scrollTop > 0);
       const reversed = [roots[1], roots[0]];
       const swappedRows = [...added, file('src/z.ts', 'right')];
+      const beforeClick = await bounds();
       await refresh.click();
-      await progress.waitFor();
+      await assertRefreshing(beforeClick);
       assert.deepEqual(await calls(), [roots, roots, reversed]);
       await respond([...swappedRows, file('src/m.ts')]);
       assert.equal(
@@ -611,14 +626,15 @@ async function testFolderRefresh(browser) {
       await page.getByRole('button', { name: /^상태:.*차이만/ }).waitFor();
 
       await target.focus();
+      const beforeF5 = await bounds();
       await shortcut('F5');
-      await progress.waitFor();
+      await assertRefreshing(beforeF5);
       await respond([...swappedRows, file('src/m.ts', 'same')]);
       assert.equal(await target.count(), 0);
       assert.equal(await focusPath(), 'src/n.md');
 
       await shortcut(key);
-      await progress.waitFor();
+      await assertRefreshing();
       await respond('폴더를 읽을 수 없습니다.');
       const error = page
         .getByRole('alert')
@@ -627,8 +643,10 @@ async function testFolderRefresh(browser) {
       assert.equal(await row('src/n.md').count(), 1);
       assert.equal(await focusPath(), 'src/n.md');
 
+      const beforeRetry = await bounds();
       await shortcut('F5');
-      await progress.waitFor();
+      await assertRefreshing(beforeRetry);
+      assert.equal(await error.isVisible(), true);
       await respond([]);
       await list.getByText('표시할 파일이 없습니다.').waitFor();
       assert.equal(

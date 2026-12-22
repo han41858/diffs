@@ -89,10 +89,10 @@ export async function testCopy(browser, url) {
     await row('src/a').locator('.right').click();
     assert.equal(await page.locator('.copy-bar').count(), 0);
     await row('src/b').locator('.right').click();
-    const left = button('← 왼쪽으로 복사');
+    const left = button('왼쪽으로 복사');
     await left.waitFor();
     await button('좌우 바꾸기').click();
-    const right = button('오른쪽으로 복사 →');
+    const right = button('오른쪽으로 복사');
     await right.click();
     await page.getByText('건너뛰기', { exact: true }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.copyMock.calls[0]), {
