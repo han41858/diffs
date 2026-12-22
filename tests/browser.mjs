@@ -521,11 +521,13 @@ async function testFolderRefresh(browser) {
       assert.equal(await focusPath(), 'src/m.ts');
       if (platform === 'MacIntel') {
         await setGlob(page, 'Include', '**/*.ts');
-        const toolbar = page.locator('.copy-bar');
+        const transfer = toolbar.locator('.copy-bar');
         const transferButton = (name) =>
-          toolbar.getByRole('button', { name, exact: true });
+          transfer.getByRole('button', { name, exact: true });
+        const clearSelection = transferButton('복사 선택 해제');
+        assert.equal(await page.locator('.copy-bar, .copy-hint').count(), 0);
         async function assertTransferTools(destination, count) {
-          const selectionCount = toolbar.getByText(`${count}개 선택`, {
+          const selectionCount = transfer.getByText(`${count}개 선택`, {
             exact: true,
           });
           await selectionCount.waitFor();
@@ -535,7 +537,11 @@ async function testFolderRefresh(browser) {
             ),
             true,
           );
+          assert.equal(await clearSelection.innerText(), '선택 취소');
           const right = destination === '오른쪽';
+          const colors = right
+            ? ['rgb(32, 87, 190)', 'rgb(237, 244, 255)']
+            : ['rgb(152, 73, 7)', 'rgb(255, 243, 230)'];
           for (const action of ['복사', '이동']) {
             const name = `${destination}으로 ${action}`;
             const button = transferButton(name);
@@ -543,6 +549,13 @@ async function testFolderRefresh(browser) {
             await button.waitFor();
             assert.equal(await button.innerText(), text);
             assert.equal(await button.getAttribute('title'), name);
+            assert.deepEqual(
+              await button.evaluate((element) => {
+                const { color, backgroundColor } = getComputedStyle(element);
+                return [color, backgroundColor];
+              }),
+              colors,
+            );
           }
         }
         const moveRight = transferButton('오른쪽으로 이동');
@@ -630,7 +643,9 @@ async function testFolderRefresh(browser) {
         await copy.getByText('복사할 파일 2개 · 14 B').waitFor();
         await cancelCopy.click();
         await copy.waitFor({ state: 'hidden' });
-        await page.getByRole('button', { name: '복사 선택 해제' }).click();
+        await clearSelection.click();
+        assert.equal(await transfer.count(), 0);
+        assert.equal(await list.locator('[data-picked]').count(), 0);
 
         await selectLeft('src/z.ts');
         await selectLeft('src/filler-0.ts');
@@ -795,11 +810,29 @@ async function testFolderRefresh(browser) {
         assert.deepEqual(await listState(), before);
         await assertGlob(page, 'Include', '**/*.ts');
 
+        await page.setViewportSize({ width: 360, height: 640 });
         await swap.click();
         await target.locator('.right[data-source]').click();
         await assertTransferTools('왼쪽', 1);
         await swap.click();
         await assertTransferTools('오른쪽', 1);
+        assert.equal(
+          await transfer.evaluate((element) => {
+            const bar = element.closest('.tools').getBoundingClientRect();
+            return [...element.children].every((control) => {
+              const box = control.getBoundingClientRect();
+              return (
+                box.left >= bar.left &&
+                box.right <= bar.right &&
+                box.top >= bar.top &&
+                box.bottom <= bar.bottom
+              );
+            });
+          }),
+          true,
+        );
+        await clearSelection.click();
+        assert.equal(await transfer.count(), 0);
         continue;
       }
 

@@ -534,21 +534,21 @@ function Listing({
           </button>
         )}
         {visible.length} / {rows.length}개
+        {native && (
+          <CopyTools
+            selection={selection}
+            roots={roots}
+            swapped={swapped}
+            busy={busy}
+            clear={() => setSelection({ ...selection, paths: new Set() })}
+            restoreFocus={restoreListFocus}
+            refresh={() => {
+              restoreListFocus();
+              requestRefresh();
+            }}
+          />
+        )}
       </div>
-      {native && (
-        <CopyTools
-          selection={selection}
-          roots={roots}
-          swapped={swapped}
-          busy={busy}
-          clear={() => setSelection({ ...selection, paths: new Set() })}
-          restoreFocus={restoreListFocus}
-          refresh={() => {
-            restoreListFocus();
-            requestRefresh();
-          }}
-        />
-      )}
       <section className="list" ref={list}>
         <div className="row heading">
           {['left', 'right'].map((side) => (
