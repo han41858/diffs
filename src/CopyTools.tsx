@@ -1,6 +1,10 @@
+import TransferNotice, {
+  type TransferReport,
+  type TransferResult,
+} from './TransferNotice';
 import TransferProgress, { capacity, type Progress } from './TransferProgress';
 import { Channel, invoke } from '@tauri-apps/api/core';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 
 type Choice = {
@@ -11,18 +15,6 @@ type Choice = {
   error?: string;
 };
 type Plan = { id: number; files: Choice[] };
-type Result = {
-  path: string;
-  status: 'copied' | 'moved' | 'failed' | 'skipped' | 'cancelled';
-  error?: string;
-};
-const labels = {
-  copied: '성공',
-  moved: '성공',
-  failed: '실패',
-  skipped: '건너뜀',
-  cancelled: '취소',
-};
 export type Selection = { side: 'left' | 'right'; paths: Set<string> };
 
 export default function CopyTools({
@@ -32,6 +24,7 @@ export default function CopyTools({
   busy,
   clear,
   refresh,
+  restoreFocus,
 }: {
   selection: Selection;
   roots: [string, string];
@@ -39,16 +32,15 @@ export default function CopyTools({
   busy: boolean;
   clear: () => void;
   refresh: () => void;
+  restoreFocus: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [operation, setOperation] = useState<'복사' | '이동'>();
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
   const [plan, setPlan] = useState<Plan>();
-  const [report, setReport] = useState<{
-    operation: '복사' | '이동';
-    results: Result[];
-  }>();
+  const [report, setReport] = useState<TransferReport>();
+  const dismissReport = useCallback(() => setReport(undefined), []);
   const [overwrite, setOverwrite] = useState(new Set<string>());
   const [progress, setProgress] = useState<Progress>();
   const total =
@@ -99,7 +91,7 @@ export default function CopyTools({
     setWorking(true);
     const progress = new Channel<Progress>(setProgress);
     try {
-      const outcomes = await invoke<Result[]>('execute_copy', {
+      const outcomes = await invoke<TransferResult[]>('execute_copy', {
         progress,
         id: plan.id,
         overwrite: [...overwrite],
@@ -162,27 +154,12 @@ export default function CopyTools({
           여러 개를 선택할 수 있습니다.
         </div>
       )}
-      {report && report.results.length > 0 && (
-        <details open className="copy-results">
-          <summary>
-            {report.operation} 결과 · {report.results.length}개
-          </summary>
-          <button
-            aria-label={`${report.operation} 결과 닫기`}
-            onClick={() => setReport(undefined)}
-          >
-            <X size={14} />
-          </button>
-          <ul>
-            {report.results.map(({ path, status, error }) => (
-              <li key={path}>
-                <strong className={status}>{labels[status]}</strong> {path}{' '}
-                {error}
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
+      <TransferNotice
+        report={report}
+        busy={busy}
+        dismiss={dismissReport}
+        restoreFocus={restoreFocus}
+      />
       <dialog
         className="copy-dialog"
         aria-labelledby="copy-title"

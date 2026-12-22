@@ -494,8 +494,7 @@ button.copy-action:not(.row, .zone-trigger):hover {
 .copy-dialog bdi {
   color: #1d2940;
 }
-.copy-dialog ul,
-.copy-results ul {
+.copy-dialog ul {
   list-style: none;
   padding: 0;
   max-height: 40vh;
@@ -518,22 +517,58 @@ button.copy-action:not(.row, .zone-trigger):hover {
 .copy-dialog footer {
   justify-content: flex-end;
 }
-.copy-results {
+.native-folder {
   position: relative;
-  overflow: auto;
-  max-height: 20vh;
-  overflow-wrap: anywhere;
-  background: white;
-  border-bottom: 1px solid var(--line);
-  padding: 10px 22px;
+  padding-block-end: 5rem;
 }
-.copy-results summary {
-  cursor: pointer;
-}
-.copy-results button {
+.transfer-notice-area {
   position: absolute;
-  right: 16px;
-  top: 4px;
+  inset: auto 0 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 0 12px 8px;
+  pointer-events: none;
+  color: var(--muted);
+}
+.transfer-notice {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+}
+.transfer-notice[data-visible] {
+  gap: 8px;
+  padding: 4px 8px 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: white;
+  box-shadow: 0 4px 12px #1d294026;
+  color: #1d2940;
+  pointer-events: auto;
+}
+.transfer-notice > [role='status'] {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+.transfer-notice-actions {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+@media (max-width: 560px) {
+  .native-folder {
+    padding-block-end: 8rem;
+  }
+  .transfer-notice[data-visible] {
+    flex-direction: column;
+    gap: 4px;
+    padding: 4px 8px;
+  }
+}
+.copy-results li {
+  display: block;
 }
 .copy-results strong {
   display: inline-block;
