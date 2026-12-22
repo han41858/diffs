@@ -977,11 +977,184 @@ async function testFolderRefresh(browser) {
         reversed,
         reversed,
       ]);
+      await testFolderSorting(page, respond);
     } finally {
       await page.close();
     }
   }
   console.log('Synthetic Tauri folder refresh test passed');
+}
+
+async function testFolderSorting(page, respond) {
+  const list = page.locator('.folder .list');
+  const heading = list.locator('.heading');
+  const visibleRows = list.locator('button[data-row-path]');
+  const row = (path) => list.locator(`button[data-row-path="${path}"]`);
+  const refresh = page.getByRole('button', { name: '새로 고침', exact: true });
+  const swap = page.getByRole('button', { name: '좌우 바꾸기' });
+  const status = page.getByRole('button', { name: /^상태:/ });
+  const check = list.getByRole('checkbox', { name: '왼쪽 전송 선택: a.ts' });
+  const sortButton = (side, label) =>
+    heading
+      .locator(side === '왼쪽' ? '.left' : '.right')
+      .getByRole('button')
+      .filter({ hasText: label });
+  const paths = () =>
+    visibleRows.evaluateAll((buttons) => buttons.map((b) => b.dataset.rowPath));
+  const focused = (locator) =>
+    locator.evaluate((element) => element === document.activeElement);
+  const names = (letters) => Array.from(letters, (letter) => `${letter}.ts`);
+  const folder = (path) => ({
+    path,
+    status: 'same',
+    left_dir: true,
+    right_dir: true,
+  });
+  // All times render as the same second; sorting must use the raw timestamps.
+  const info = ([size, ms]) => ({ size, modified: 1700000000000 + ms });
+  function file(path, left, right) {
+    return {
+      path,
+      left: left ? info(left) : null,
+      right: right ? info(right) : null,
+      status: left && right ? 'changed' : left ? 'left' : 'right',
+    };
+  }
+  const rows = [
+    file('d.ts', null, [10, 100]),
+    file('b.ts', [2, 300], [10, 500]),
+    folder('zulu'),
+    file('zulu/q.ts', [2, 300], [2, 300]),
+    file('c.ts', [2, 400], null),
+    folder('alpha'),
+    file('alpha/z.ts', [1, 100], [10, 500]),
+    file('alpha/a.ts', [10, 500], [1, 100]),
+    file('a.ts', [10, 500], [2, 350]),
+    file('e.ts', [0, 100], [0, 100]),
+  ];
+  const alpha = ['alpha', 'alpha/a.ts', 'alpha/z.ts'];
+  const alphaReversed = ['alpha', 'alpha/z.ts', 'alpha/a.ts'];
+  const zulu = ['zulu', 'zulu/q.ts'];
+
+  // Reuse the refresh mock after the previous scenario has emptied the list.
+  await swap.click();
+  await setGlob(page, 'Include', '');
+  await setGlob(page, 'Exclude', '');
+  await status.click();
+  await page.getByRole('menuitemradio', { name: /전체/ }).click();
+  await refresh.click();
+  await respond(rows);
+  assert.deepEqual(await paths(), ['alpha', 'zulu', ...names('abcde')]);
+  const indicators = heading.getByRole('button').filter({ hasText: /[↑↓]/ });
+  assert.equal(await indicators.count(), 0);
+  await row('alpha').click();
+  await row('zulu').click();
+  await check.click();
+
+  const cases = [
+    ['왼쪽', '이름', 'abced', 'ecbad', alpha, alphaReversed, true],
+    ['왼쪽', '크기 (B)', 'ebcad', 'abced', alphaReversed, alpha],
+    ['왼쪽', '수정 일시', 'ebcad', 'acbed', alphaReversed, alpha],
+    ['오른쪽', '이름', 'abdec', 'edbac', alpha, alphaReversed, true],
+    ['오른쪽', '크기 (B)', 'eabdc', 'bdaec', alpha, alphaReversed],
+    ['오른쪽', '수정 일시', 'deabc', 'badec', alpha, alphaReversed],
+  ];
+  for (const [index, testCase] of cases.entries()) {
+    const [side, label, asc, desc, ascAlpha, descAlpha, reverseFolders] =
+      testCase;
+    const button = sortButton(side, label);
+    if (index === 0) await button.focus();
+    if (index === 1) await page.keyboard.press('Tab');
+    for (const descending of [false, true]) {
+      if (index < 2) {
+        assert.equal(await focused(button), true);
+        await page.keyboard.press(descending ? 'Space' : 'Enter');
+      } else {
+        await button.click();
+      }
+      const arrow = descending ? '↓' : '↑';
+      const direction = descending ? '내림차순' : '오름차순';
+      const accessibleLabel = `${side} ${label} 정렬, ${direction}`;
+      assert.deepEqual(await indicators.allTextContents(), [label + arrow]);
+      assert.equal(await button.getAttribute('aria-label'), accessibleLabel);
+      assert.equal(
+        await heading.getByRole('status').textContent(),
+        accessibleLabel,
+      );
+      const folders = descending
+        ? reverseFolders
+          ? [...zulu, ...descAlpha]
+          : [...descAlpha, ...zulu]
+        : [...ascAlpha, ...zulu];
+      assert.deepEqual(await paths(), [
+        ...folders,
+        ...names(descending ? desc : asc),
+      ]);
+    }
+  }
+  assert.equal(await row('a.ts').getAttribute('aria-pressed'), 'true');
+  assert.equal(await check.isChecked(), true);
+  assert.deepEqual(
+    await visibleRows.evaluateAll((buttons) =>
+      buttons.map((button) => [
+        button.dataset.rowPath,
+        ...['left', 'right'].map(
+          (side) =>
+            button.querySelector(`.${side} .entry > span`)?.textContent ?? null,
+        ),
+      ]),
+    ),
+    [...alphaReversed, ...zulu, ...names('badec')].map((path) => {
+      const entry = rows.find((entry) => entry.path === path);
+      const name = path.split('/').at(-1);
+      return [
+        path,
+        entry.left || entry.left_dir ? name : null,
+        entry.right || entry.right_dir ? name : null,
+      ];
+    }),
+  );
+
+  await setGlob(page, 'Include', '**/*.ts');
+  await status.click();
+  await page.getByRole('menuitemradio', { name: /차이만/ }).click();
+  await row('zulu').click();
+  await row('a.ts').locator('b').click();
+  await sortButton('왼쪽', '크기 (B)').click();
+  assert.deepEqual(await paths(), [
+    ...alphaReversed,
+    'zulu',
+    ...names('ebcad'),
+  ]);
+  await row('a.ts').focus();
+  await page.keyboard.press('F5');
+  await respond([
+    ...rows.map((entry) =>
+      entry.path === 'a.ts' ? file('a.ts', [1, 500], [2, 350]) : entry,
+    ),
+    file('hidden.md', [1, 100], [1, 100]),
+    { ...file('same.ts', [1, 100], [1, 100]), status: 'same' },
+  ]);
+  assert.deepEqual(await paths(), [
+    ...alphaReversed,
+    'zulu',
+    ...names('eabcd'),
+  ]);
+  assert.equal(await focused(row('a.ts')), true);
+  assert.equal(await row('a.ts').getAttribute('aria-pressed'), 'true');
+  assert.equal(await check.isChecked(), true);
+  assert.equal(await row('alpha').getAttribute('aria-expanded'), 'true');
+  assert.equal(await row('zulu').getAttribute('aria-expanded'), 'false');
+  assert.equal(
+    await heading.getByRole('status').textContent(),
+    '왼쪽 크기 (B) 정렬, 오름차순',
+  );
+  await status.filter({ hasText: '차이만' }).waitFor();
+  await assertGlob(page, 'Include', '**/*.ts');
+
+  await swap.click();
+  assert.deepEqual(await paths(), [...alpha, 'zulu', ...names('eabdc')]);
+  assert.deepEqual(await indicators.allTextContents(), ['크기 (B)↑']);
 }
 
 const browser = await chromium.launch({

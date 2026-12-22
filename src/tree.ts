@@ -7,7 +7,19 @@ export type Entry = Row & {
   children: Entry[];
 };
 
-export function buildTree(rows: Row[]) {
+export type TreeSort = {
+  side: 'left' | 'right';
+  column: 'name' | 'size' | 'modified';
+  descending: boolean;
+};
+
+function sortValue(node: Entry, { side, column }: TreeSort) {
+  if (column !== 'name') return node[side]?.[column];
+  const directory = side === 'left' ? node.left_dir : node.right_dir;
+  return directory || node[side] ? node.name : undefined;
+}
+
+export function buildTree(rows: Row[], sort?: TreeSort) {
   const byPath = new Map<string, Entry>();
   const roots: Entry[] = [];
   for (const row of rows) {
@@ -27,11 +39,26 @@ export function buildTree(rows: Row[]) {
     const group = parent?.children ?? roots;
     group.push(node);
   }
+  function compareSiblings(a: Entry, b: Entry) {
+    const folderFirst = Number(b.folder) - Number(a.folder);
+    if (folderFirst) return folderFirst;
+    if (sort) {
+      const x = sortValue(a, sort);
+      const y = sortValue(b, sort);
+      const missingLast = Number(x === undefined) - Number(y === undefined);
+      if (missingLast) return missingLast;
+      const order =
+        typeof x === 'number' && typeof y === 'number'
+          ? x - y
+          : typeof x === 'string' && typeof y === 'string'
+            ? x.localeCompare(y)
+            : 0;
+      if (order) return sort.descending ? -order : order;
+    }
+    return a.name.localeCompare(b.name);
+  }
   function summarize(group: Entry[]) {
-    group.sort(
-      (a, b) =>
-        Number(b.folder) - Number(a.folder) || a.name.localeCompare(b.name),
-    );
+    group.sort(compareSiblings);
     for (const node of group) {
       if (!node.folder) continue;
       summarize(node.children);
