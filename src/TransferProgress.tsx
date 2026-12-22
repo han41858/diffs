@@ -20,10 +20,12 @@ export default function TransferProgress({
   id,
   progress,
   total,
+  moving,
 }: {
   id: number;
   progress?: Progress;
   total: number;
+  moving: boolean;
 }) {
   const [state, setState] = useState<'resume' | 'pause' | 'cancel'>('resume');
   const [pending, setPending] = useState(false);
@@ -59,7 +61,9 @@ export default function TransferProgress({
             ? '일시중지됨'
             : bytes === total && total > 0
               ? '파일 확인 중…'
-              : '복사 중…'}
+              : moving
+                ? '이동 중…'
+                : '복사 중…'}
       </strong>
       <p>
         <bdi>{progress?.path}</bdi>
@@ -73,7 +77,7 @@ export default function TransferProgress({
         {capacity(bytes)} / {capacity(total)}{' '}
         {total > 0 && ' · ' + percent + '%'}
       </div>
-      <p>취소해도 이미 복사한 파일은 유지됩니다.</p>
+      <p>취소해도 이미 {moving ? '이동' : '복사'}한 파일은 유지됩니다.</p>
       {error && <p role="alert">{error}</p>}
       <footer>
         <button

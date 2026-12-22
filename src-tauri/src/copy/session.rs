@@ -26,6 +26,7 @@ struct Side {
 }
 struct Pending {
     source: usize,
+    moving: bool,
     items: Vec<Preview>,
 }
 
@@ -65,6 +66,16 @@ impl Copies {
         from: &Path,
         to: &Path,
         paths: Vec<String>,
+    ) -> Result<Confirmation, String> {
+        self.prepare_transfer(from, to, paths, false)
+    }
+
+    pub fn prepare_transfer(
+        &mut self,
+        from: &Path,
+        to: &Path,
+        paths: Vec<String>,
+        moving: bool,
     ) -> Result<Confirmation, String> {
         self.pending = None;
         let stale = "폴더 비교 결과가 변경되었습니다. 새로 고침하세요.";
@@ -125,7 +136,11 @@ impl Copies {
             })
             .collect();
         self.serial = self.serial.wrapping_add(1);
-        self.pending = Some(Pending { source, items });
+        self.pending = Some(Pending {
+            source,
+            moving,
+            items,
+        });
         Ok(Confirmation {
             id: self.serial,
             files,
@@ -139,12 +154,16 @@ impl Copies {
         control: &crate::transfer::Control,
         send: impl FnMut(crate::transfer::Progress),
     ) -> Result<Vec<Outcome>, String> {
-        let stale = "만료된 복사 요청입니다. 다시 확인하세요.";
+        let stale = "만료된 파일 전송 요청입니다. 다시 확인하세요.";
         if self.serial != id {
             return Err(stale.into());
         }
         let mut transfer = control.start(id, send)?;
-        let Pending { source, items } = self.pending.take().ok_or(stale)?;
+        let Pending {
+            source,
+            moving,
+            items,
+        } = self.pending.take().ok_or(stale)?;
         let pair = self.pair.as_ref().ok_or(stale)?;
         let requests = items
             .into_iter()
@@ -156,6 +175,7 @@ impl Copies {
         Ok(execute(
             &pair[source].root,
             &pair[1 - source].root,
+            moving,
             requests,
             &mut transfer,
         ))
