@@ -494,26 +494,50 @@ button.copy-action:not(.row, .zone-trigger):hover {
 .copy-dialog bdi {
   color: #1d2940;
 }
-.copy-dialog ul,
+.copy-paths p,
+.copy-overwrite-hint {
+  text-align: left;
+}
+.copy-files {
+  max-height: 40vh;
+  overflow: auto;
+  scroll-padding-top: 2.5em;
+}
+.copy-files table {
+  width: 100%;
+  border-spacing: 0;
+  text-align: left;
+}
+.copy-files th,
+.copy-files td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.copy-files th {
+  position: sticky;
+  top: 0;
+  background: #f4f6fa;
+}
+.copy-files th:first-child:not(:only-child),
+.copy-files td:first-child:not(:only-child) {
+  width: 1%;
+  text-align: center;
+  white-space: nowrap;
+}
+.copy-files input {
+  margin: 0;
+  vertical-align: middle;
+  cursor: pointer;
+}
+.copy-files small {
+  display: block;
+  color: var(--muted);
+}
 .copy-results ul {
   list-style: none;
   padding: 0;
   max-height: 40vh;
   overflow: auto;
-}
-.copy-dialog li {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 0;
-  border-top: 1px solid var(--line);
-}
-.copy-dialog label {
-  display: flex;
-  align-items: center;
-  white-space: nowrap;
-  cursor: pointer;
 }
 .copy-dialog footer {
   justify-content: flex-end;
