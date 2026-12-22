@@ -105,10 +105,10 @@ GitHub는 같은 동시성 그룹에서 대기 중인 실행을 새 요청으로
 ### 편집과 독립 리뷰
 
 - `src/`, `src-tauri/src/` 아래에서 허용하는 확장자는 `.ts`, `.tsx`, `.css`, `.rs`, `.md`입니다. 문서는 별도로 `README.md`와 `docs/development-spec.md`를 허용합니다. 숨김 경로, 도구 설정 패턴, 250자를 넘는 경로는 제외합니다.
-- `src-tauri/tests/` 바로 아래에는 Rust 테스트를 추가할 수 있습니다. `tests/`에서는 기존 `browser.mjs` 내용만 수정합니다. 새 파일과 삭제·이름 변경은 차단합니다.
+- `src-tauri/tests/` 바로 아래에는 Rust 테스트를 추가할 수 있습니다. `tests/`에서는 기존 `browser.mjs`와 `copy.mjs` 내용만 수정합니다. 새 파일과 삭제·이름 변경은 차단합니다.
 - 보호 파일 중 `tests/tree.test.mjs`만 독립 리뷰 모델이 후보 HEAD에서 요청해 읽을 수 있습니다. 개발 모델의 직접 조회와 두 모델의 편집은 차단합니다.
 
-워크플로, 정책·검증 파일, 의존성, Tauri 권한과 빌드 설정은 별도 PR로 검토합니다. 게시 전 네트워크가 차단된 Node 24 컨테이너에서 변경된 `src/`의 TypeScript·TSX·CSS와 `tests/browser.mjs`에 [후보 포맷 스크립트](../.github/scripts/format-candidate.mjs)로 Prettier를 적용합니다. Rust와 README, 개발 명세에는 누락된 마지막 줄바꿈만 추가합니다. 공통 엔진은 변경 범위를 다시 확인하고 폴더 트리 회귀 테스트를 거친 결과를 커밋합니다. 필수 검사에서 `npm run format:check`와 `src-tauri`의 `cargo fmt --all --check`로 포맷 위반을 차단합니다. 전체 웹 빌드·브라우저 테스트·Windows 및 macOS Rust 테스트·macOS 컴파일 검사는 PR CI가 담당합니다.
+워크플로, 정책·검증 파일, 의존성, Tauri 권한과 빌드 설정은 별도 PR로 검토합니다. 게시 전 네트워크가 차단된 Node 24 컨테이너에서 변경된 `src/`의 TypeScript·TSX·CSS와 `tests/browser.mjs`, `tests/copy.mjs`에 [후보 포맷 스크립트](../.github/scripts/format-candidate.mjs)로 Prettier를 적용합니다. Rust와 README, 개발 명세에는 누락된 마지막 줄바꿈만 추가합니다. 공통 엔진은 변경 범위를 다시 확인하고 폴더 트리 회귀 테스트를 거친 결과를 커밋합니다. 필수 검사에서 `npm run format:check`와 `src-tauri`의 `cargo fmt --all --check`로 포맷 위반을 차단합니다. 전체 웹 빌드·브라우저 테스트·Windows 및 macOS Rust 테스트·macOS 컴파일 검사는 PR CI가 담당합니다.
 
 ### 독립 리뷰 결과
 
