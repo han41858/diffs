@@ -1,0 +1,183 @@
+import assert from 'node:assert/strict';
+
+export async function testCopy(browser, url) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8000);
+  try {
+    await page.addInitScript(() => {
+      const roots = ['/left', '/right', '/other-left', '/other-right'];
+      const info = { size: 1024, modified: 1700000000000 };
+      const mock = { calls: [], actions: [], scans: 0 };
+      window.copyMock = mock;
+      window.isTauri = true;
+      window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+      window.__TAURI_INTERNALS__ = {
+        metadata: {
+          currentWindow: { label: 'main' },
+          currentWebview: { label: 'main' },
+        },
+        transformCallback: () => 0,
+        unregisterCallback() {},
+        async invoke(command, args) {
+          switch (command) {
+            case 'plugin:event|listen':
+              return 0;
+            case 'plugin:event|unlisten':
+              return;
+            case 'plugin:dialog|open':
+              return roots.shift();
+            case 'directory':
+              return true;
+            case 'compare':
+              mock.scans++;
+              return [
+                {
+                  path: 'src',
+                  left_dir: true,
+                  right_dir: true,
+                  status: 'same',
+                },
+                {
+                  path: 'src/a',
+                  left: info,
+                  right: mock.scans > 1 ? info : null,
+                  status: mock.scans > 1 ? 'same' : 'left',
+                },
+                { path: 'src/b', left: info, right: info, status: 'changed' },
+                { path: 'src/c', left: info, right: info, status: 'changed' },
+              ];
+            case 'prepare_copy':
+              mock.calls.push(args);
+              return {
+                id: 7,
+                files: args.paths.map((path) => ({
+                  path,
+                  target: path === 'src/b' ? 'src/B' : path,
+                  size: 1024,
+                  exists: path !== 'src/a',
+                })),
+              };
+            case 'execute_copy':
+              mock.overwrite = args.overwrite;
+              args.progress.onmessage({
+                bytes: 1024,
+                committed: 0,
+                path: 'src/a',
+              });
+              return new Promise((resolve) => {
+                mock.finish = resolve;
+              });
+            case 'transfer_control':
+              mock.actions.push(args.action);
+              if (args.action === 'cancel')
+                mock.finish([{ path: 'src/a', status: 'cancelled' }]);
+              return;
+            default:
+              throw Error(command);
+          }
+        },
+      };
+    });
+    await page.goto(url);
+    const button = (name) => page.getByRole('button', { name, exact: true });
+    for (const side of ['왼쪽', '오른쪽']) {
+      await button(side + ' 비교 항목 선택').click();
+      await button('폴더 선택').click();
+    }
+    const row = (path) => page.locator('[data-row-path="' + path + '"]');
+    await row('src').click();
+    await row('src/a').locator('.right').click();
+    assert.equal(await page.locator('.copy-bar').count(), 0);
+    await row('src/b').locator('.right').click();
+    const left = button('← 왼쪽으로 복사');
+    await left.waitFor();
+    await button('좌우 바꾸기').click();
+    const right = button('오른쪽으로 복사 →');
+    await right.click();
+    await page.getByText('건너뛰기', { exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.copyMock.calls[0]), {
+      from: '/right',
+      to: '/left',
+      paths: ['src/b'],
+    });
+    await page.keyboard.press('Escape');
+    await page.locator('dialog').waitFor({ state: 'hidden' });
+    await button('좌우 바꾸기').click();
+    for (const name of ['a', 'b', 'c'])
+      await row('src/' + name)
+        .locator('.left')
+        .click();
+    assert.equal(await page.locator('.left[data-picked]').count(), 3);
+    await page.getByText('3개 선택', { exact: true }).waitFor();
+    await right.click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByText('src/B', { exact: true }).waitFor();
+    await dialog.getByText('복사 용량 1 KiB').waitFor();
+    const overwrite = dialog.getByRole('checkbox', { name: 'src/b 덮어쓰기' });
+    assert.equal(await overwrite.isChecked(), false);
+    await overwrite.check();
+    await button('취소').click();
+    assert.equal(
+      await page.evaluate(() => window.copyMock.overwrite),
+      undefined,
+    );
+    await right.click();
+    assert.equal(await overwrite.isChecked(), false);
+    await overwrite.check();
+    await dialog.getByText('복사 용량 2 KiB').waitFor();
+    await button('복사 실행').click();
+    await dialog.getByText(/1 KiB \/ 2 KiB.*50%/).waitFor();
+    await button('일시중지').click();
+    await button('계속').click();
+    await button('일시중지').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.copyMock.actions), [
+      'pause',
+      'resume',
+    ]);
+    assert.deepEqual(await page.evaluate(() => window.copyMock.overwrite), [
+      'src/b',
+    ]);
+    await page.evaluate(() =>
+      window.copyMock.finish([
+        { path: 'src/a', status: 'copied' },
+        { path: 'src/b', status: 'failed', error: '대상 변경' },
+        { path: 'src/c', status: 'skipped' },
+      ]),
+    );
+    await row('src/a').locator('.right .entry').waitFor();
+    const results = page.locator('.copy-results');
+    for (const text of ['성공', '실패', '대상 변경', '건너뜀'])
+      assert.ok((await results.textContent()).includes(text));
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.dataset.rowPath),
+      'src/c',
+    );
+    assert.equal(await page.locator('.left[data-picked]').count(), 3);
+    await button('복사 선택 해제').click();
+    await row('src/a').focus();
+    await page.keyboard.press('Space');
+    await right.click();
+    await button('복사 실행').click();
+    await button('일시중지').click();
+    await button('계속').waitFor();
+    await button('취소').click();
+    await results.getByText('취소', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.copyMock.scans), 3);
+    // Identical relative names in another comparison must not inherit copy approval.
+    await page.locator('.copy-bar').waitFor();
+    await button('뒤로 가기').click();
+    for (const side of ['왼쪽', '오른쪽']) {
+      await button(side + ' 비교 항목 선택').click();
+      await button('폴더 선택').click();
+    }
+    await row('src').click();
+    await row('src/a').waitFor();
+    assert.equal(
+      await page.locator('[data-picked], .copy-bar, .copy-results').count(),
+      0,
+    );
+    console.log('Synthetic Tauri file copy and transfer controls passed');
+  } finally {
+    await page.close();
+  }
+}

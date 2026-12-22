@@ -73,7 +73,7 @@ pub(super) fn split_file_path(path: &Path) -> Option<(&Path, &str)> {
     Some((Path::new(root), key))
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     if name.is_empty()
         || name.ends_with('.')
         || name.ends_with(' ')
@@ -105,7 +105,7 @@ fn valid_name(name: &str) -> bool {
         })
 }
 
-fn volume_root(drive: u8) -> Result<String, String> {
+pub(crate) fn volume_root(drive: u8) -> Result<String, String> {
     let device = [u16::from(drive.to_ascii_uppercase()), u16::from(b':'), 0];
     let mut targets = [0u16; 1024];
     // SAFETY: device is NUL-terminated; targets is writable for the supplied UTF-16 capacity.

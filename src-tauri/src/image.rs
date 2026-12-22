@@ -140,7 +140,7 @@ mod platform {
 
 #[cfg(windows)]
 #[path = "image/windows.rs"]
-mod platform;
+pub(crate) mod platform;
 
 #[cfg(not(any(
     windows,
