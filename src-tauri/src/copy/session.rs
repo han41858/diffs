@@ -1,4 +1,6 @@
-use super::{execute, prepare, Outcome, Preview, Request};
+use super::{execute, inspect, Outcome, Preview, Request};
+mod refresh;
+pub use refresh::Patch;
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -14,6 +16,7 @@ pub struct Confirmation {
 pub struct Choice {
     pub path: String,
     pub target: String,
+    pub changed: bool,
     pub exists: bool,
     pub size: u64,
     pub error: Option<String>,
@@ -37,10 +40,13 @@ pub struct Copies {
     pair: Option<[Side; 2]>,
     pending: Option<Pending>,
     serial: u32,
+    affected: std::collections::BTreeSet<String>,
 }
 impl Copies {
     pub fn compare(&mut self, left: &Path, right: &Path) -> Result<Vec<crate::Row>, String> {
+        self.serial = self.serial.wrapping_add(1);
         self.pending = None;
+        self.affected.clear();
         let rows = crate::compare(left, right)?;
         let mut pair = [left, right].map(|root| Side {
             root: root.into(),
@@ -77,7 +83,9 @@ impl Copies {
         paths: Vec<String>,
         moving: bool,
     ) -> Result<Confirmation, String> {
+        self.serial = self.serial.wrapping_add(1);
         self.pending = None;
+        self.affected.clear();
         let stale = "폴더 비교 결과가 변경되었습니다. 새로 고침하세요.";
         let pair = self.pair.as_ref().ok_or(stale)?;
         let source = if pair[0].root == from && pair[1].root == to {
@@ -89,53 +97,30 @@ impl Copies {
         };
         let mut items = vec![];
         let mut seen = HashSet::new();
-        let files = paths
-            .into_iter()
-            .filter(|k| seen.insert(k.clone()))
-            .map(|path| {
-                let result = prepare(from, to, &path).and_then(|p| {
-                    let dest = &pair[1 - source].entries;
-                    if pair[source].identity.as_ref() != p.parents.first()
-                        || pair[1 - source].identity.as_ref() != p.parents.get(1)
-                    {
-                        return Err("비교 이후 폴더가 변경되었습니다. 새로 고침하세요.".into());
-                    }
-                    if matches!(pair[source].entries.get(&path),Some(None)) || matches!(dest.get(&p.target),Some(None)) {
-                        return Err("비교 당시 파일 정보를 읽지 못했습니다. 잠금과 권한을 확인한 뒤 새로 고침하세요.".into());
-                    }
-                    if pair[source].entries.get(&path).and_then(Option::as_ref)
-                        != Some(&p.source_revision)
-                        || dest.get(&p.target).and_then(Option::as_ref)
-                            != p.target_revision.as_ref()
-                        || (p.target_revision.is_none() && dest.contains_key(&path))
-                    {
-                        return Err("비교 이후 파일이 변경되었습니다. 새로 고침하세요.".into());
-                    }
-                    Ok(p)
-                });
-                match result {
-                    Ok(p) => {
-                        let choice = Choice {
-                            path,
-                            target: p.target.clone(),
-                            exists: p.target_revision.is_some(),
-                            size: p.size,
-                            error: None,
-                        };
-                        items.push(p);
-                        choice
-                    }
-                    Err(error) => Choice {
-                        target: path.clone(),
-                        path,
-                        exists: false,
-                        size: 0,
-                        error: Some(error),
-                    },
+        let mut files = Vec::new();
+        for path in paths.into_iter().filter(|k| seen.insert(k.clone())) {
+            let mut choice = Choice {
+                target: path.clone(),
+                path,
+                changed: false,
+                exists: false,
+                size: 0,
+                error: None,
+            };
+            match check_file(&pair[source], &pair[1 - source], &mut choice) {
+                Ok(preview) => {
+                    choice.exists = preview.target_revision.is_some();
+                    choice.size = preview.size;
+                    items.push(preview);
                 }
-            })
-            .collect();
-        self.serial = self.serial.wrapping_add(1);
+                Err(error) => choice.error = Some(error),
+            }
+            if choice.changed {
+                self.affected
+                    .extend([choice.path.clone(), choice.target.clone()]);
+            }
+            files.push(choice);
+        }
         self.pending = Some(Pending {
             source,
             moving,
@@ -172,12 +157,58 @@ impl Copies {
                 preview,
             })
             .collect();
-        Ok(execute(
+        let results = execute(
             &pair[source].root,
             &pair[1 - source].root,
             moving,
             requests,
             &mut transfer,
-        ))
+        );
+        for item in &results {
+            if item.changed || item.published {
+                self.affected
+                    .extend([item.path.clone(), item.target.clone()]);
+            } else if item.creating {
+                if let Some((parent, _)) = item.target.rsplit_once('/') {
+                    self.affected.insert(parent.to_owned());
+                }
+            }
+        }
+        Ok(results)
     }
+}
+
+fn check_file(src: &Side, dest: &Side, choice: &mut Choice) -> Result<Preview, String> {
+    let unreadable = "비교 당시 파일 정보를 읽지 못했습니다. 잠금과 권한을 확인하세요.";
+    let revision = src
+        .entries
+        .get(&choice.path)
+        .ok_or("비교한 파일만 전송할 수 있습니다.")?
+        .as_ref()
+        .ok_or(unreadable)?;
+    let p = inspect(&src.root, &dest.root, &choice.path, false)
+        .map_err(|e| {
+            choice.changed = super::external_change(&e);
+            format!(
+                "경로와 파일 상태를 확인하세요. 링크·정션은 허용하지 않습니다. {}",
+                super::describe_error(e)
+            )
+        })?
+        .preview;
+    choice.target = p.target.clone();
+    if src.identity.as_ref() != p.parents.first() || dest.identity.as_ref() != p.parents.get(1) {
+        choice.changed = true;
+        return Err("비교 이후 폴더가 변경되었습니다.".into());
+    }
+    if matches!(dest.entries.get(&p.target), Some(None)) {
+        return Err(unreadable.into());
+    }
+    if revision != &p.source_revision
+        || dest.entries.get(&p.target).and_then(Option::as_ref) != p.target_revision.as_ref()
+        || (p.target_revision.is_none() && dest.entries.contains_key(&choice.path))
+    {
+        choice.changed = true;
+        return Err("비교 이후 파일이 변경되었습니다.".into());
+    }
+    Ok(p)
 }

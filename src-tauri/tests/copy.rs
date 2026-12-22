@@ -76,6 +76,22 @@ fn move_batch_preserves_skipped_and_failed_sources_and_works_in_reverse() {
         result.iter().map(|item| item.status).collect::<Vec<_>>(),
         ["moved", "moved", "skipped", "failed"]
     );
+    assert!(result[3].changed && !result[3].published);
+    let patch = c.refresh_transfer(id, &a, &b).unwrap();
+    assert_eq!(
+        patch
+            .rows
+            .iter()
+            .map(|r| (&*r.path, r.status))
+            .collect::<Vec<_>>(),
+        [
+            ("changed", "changed"),
+            ("sub", "same"),
+            ("sub/deep", "same"),
+            ("sub/deep/a", "right"),
+            ("sub/deep/b", "right")
+        ]
+    );
     for path in ["sub/deep/a", "sub/deep/b"] {
         assert!(!a.join(path).exists());
         assert_eq!(fs::read(b.join(path)).unwrap(), b"source");
@@ -113,6 +129,11 @@ fn move_preserves_source_changed_after_destination_publication() {
         .unwrap();
     assert_eq!(result[0].status, "failed");
     assert!(result[0].error.as_deref().unwrap().contains("양쪽"));
+    assert!(result[0].published && result[0].changed);
+    assert_eq!(
+        c.refresh_transfer(id, &a, &b).unwrap().rows[0].status,
+        "changed"
+    );
     assert_eq!(fs::read(a.join("x")).unwrap(), b"new source bytes");
     assert_eq!(fs::read(b.join("x")).unwrap(), b"copied bytes");
 }
@@ -269,6 +290,8 @@ fn refuses_redirected_destination() {
             .status,
         "failed"
     );
+    let patch = c.refresh_transfer(id, &a, &b).unwrap();
+    assert!(patch.errors.iter().any(|(path, _)| path == "nested/file"));
     assert!(!outside.join("file").exists());
 }
 
@@ -405,4 +428,108 @@ fn windows_locked_file_is_not_reported_as_changed() {
     let plan = copies.prepare(&a, &b, vec!["locked".into()]).unwrap();
     assert!(plan.files[0].error.as_deref().unwrap().contains("잠금"));
     assert!(!b.join("locked").exists());
+}
+
+#[test]
+fn refresh_tracks_only_published_files_and_ancestors_in_input_order() {
+    let (_tmp, a, b) = pair();
+    fs::create_dir_all(b.join("sub/deep")).unwrap();
+    fs::write(b.join("sub/deep/test"), "new").unwrap();
+    for root in [&a, &b] {
+        fs::write(root.join("skip"), "untouched").unwrap();
+    }
+    let mut c = Copies::default();
+    let id = plan(&mut c, &b, &a, &["sub/deep/test", "skip"]);
+    fs::write(a.join("skip"), "changed elsewhere").unwrap();
+    let outcomes = c
+        .execute(id, set(&[]), &Control::default(), |_| {})
+        .unwrap();
+    assert!(outcomes[0].published && !outcomes[1].published);
+    let patch = c.refresh_transfer(id, &a, &b).unwrap();
+    assert!(patch.errors.is_empty(), "{:?}", patch.errors);
+    assert_eq!(
+        patch
+            .rows
+            .iter()
+            .map(|r| (&*r.path, r.status))
+            .collect::<Vec<_>>(),
+        [
+            ("sub", "same"),
+            ("sub/deep", "same"),
+            ("sub/deep/test", "same")
+        ]
+    );
+    let next = c
+        .prepare(&a, &b, vec!["sub/deep/test".into(), "skip".into()])
+        .unwrap();
+    assert!(next.files[0].exists && next.files[0].error.is_none());
+    assert!(next.files[1].changed);
+}
+
+#[test]
+fn changed_and_deleted_files_refresh_without_replaying_overwrites() {
+    let (_tmp, a, b) = pair();
+    for name in ["gone", "changed", "other"] {
+        fs::write(a.join(name), "original").unwrap();
+    }
+    fs::write(b.join("changed"), "old").unwrap();
+    let mut c = Copies::default();
+    c.compare(&a, &b).unwrap();
+    fs::remove_file(a.join("gone")).unwrap();
+    fs::write(b.join("changed"), "external edit").unwrap();
+    let plan = c
+        .prepare(
+            &a,
+            &b,
+            vec!["gone".into(), "changed".into(), "other".into()],
+        )
+        .unwrap();
+    assert!(plan.files[0].changed && plan.files[1].changed && !plan.files[2].changed);
+    let patch = c.refresh_transfer(plan.id, &a, &b).unwrap();
+    assert_eq!(patch.removed, ["gone"]);
+    assert_eq!(patch.rows.len(), 1);
+    assert_eq!(patch.rows[0].status, "changed");
+    fs::remove_file(a.join("other")).unwrap();
+    let control = Control::default();
+    let outcomes = c
+        .execute(plan.id, set(&["changed"]), &control, |_| {})
+        .unwrap();
+    assert_eq!(outcomes.len(), 1);
+    assert!(outcomes[0].changed && !outcomes[0].published);
+    assert_eq!(
+        c.refresh_transfer(plan.id, &a, &b).unwrap().removed,
+        ["other"]
+    );
+    assert!(c
+        .execute(plan.id, set(&["changed"]), &control, |_| {})
+        .is_err());
+    let next = c.prepare(&a, &b, vec!["changed".into()]).unwrap();
+    assert!(next.files[0].exists);
+    assert_eq!(
+        c.execute(next.id, set(&[]), &control, |_| {}).unwrap()[0].status,
+        "skipped"
+    );
+    assert_eq!(fs::read(b.join("changed")).unwrap(), b"external edit");
+    c.compare(&a, &b).unwrap();
+    assert!(c.refresh_transfer(next.id, &a, &b).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn refresh_keeps_independent_results_when_a_parent_becomes_a_link() {
+    let (tmp, a, b) = pair();
+    fs::create_dir(a.join("dir")).unwrap();
+    for key in ["dir/file", "ok"] {
+        fs::write(a.join(key), "contents").unwrap();
+    }
+    let mut c = Copies::default();
+    let id = plan(&mut c, &a, &b, &["dir/file", "ok"]);
+    c.execute(id, set(&[]), &Control::default(), |_| {})
+        .unwrap();
+    fs::rename(b.join("dir"), tmp.path().join("outside")).unwrap();
+    std::os::unix::fs::symlink(tmp.path().join("outside"), b.join("dir")).unwrap();
+    let patch = c.refresh_transfer(id, &a, &b).unwrap();
+    assert!(patch.errors.iter().any(|(path, _)| path == "dir/file"));
+    assert_eq!(patch.rows.len(), 1);
+    assert_eq!(patch.rows[0].path, "ok");
 }

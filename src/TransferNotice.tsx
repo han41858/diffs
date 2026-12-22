@@ -3,8 +3,9 @@ import { useEffect, useRef, useState } from 'react';
 
 export type TransferResult = {
   path: string;
-  status: 'copied' | 'moved' | 'failed' | 'skipped' | 'cancelled';
+  status: 'copied' | 'moved' | 'failed' | 'skipped' | 'cancelled' | 'detected';
   error?: string;
+  changed?: boolean;
 };
 export type TransferReport = {
   operation: '복사' | '이동';
@@ -12,6 +13,7 @@ export type TransferReport = {
 };
 
 const labels = {
+  detected: '파일 변경 감지',
   copied: '성공',
   moved: '성공',
   skipped: '건너뜀',
@@ -34,10 +36,13 @@ export default function TransferNotice({
   const [detailsOpen, setDetailsOpen] = useState(false);
   const visible = Boolean(report?.results.length);
   const counts = { 성공: 0, 건너뜀: 0, 실패: 0, 취소: 0 };
-  for (const result of report?.results ?? []) counts[labels[result.status]]++;
+  for (const result of report?.results ?? [])
+    if (result.status !== 'detected') counts[labels[result.status]]++;
   const allSucceeded = visible && counts.성공 === report?.results.length;
   let summary = '';
-  if (report && visible) {
+  if (visible && report?.results.every((item) => item.status === 'detected')) {
+    summary = '파일 변경 감지 · 전송을 시작하지 않았습니다';
+  } else if (report && visible) {
     summary = allSucceeded
       ? `${counts.성공}개 ${report.operation} 완료`
       : [
@@ -46,6 +51,8 @@ export default function TransferNotice({
             .filter(([, count]) => count > 0)
             .map(([label, count]) => `${label} ${count}개`),
         ].join(' · ');
+    if (report.results.some((item) => item.changed))
+      summary += ' · 파일 변경 감지';
   }
 
   useEffect(() => {
@@ -112,10 +119,11 @@ export default function TransferNotice({
               <h2 id="transfer-result-title">{report.operation} 결과 상세</h2>
               <p id="transfer-result-summary">{summary}</p>
               <ul role="list" tabIndex={0} aria-label="파일별 전송 결과">
-                {report.results.map(({ path, status, error }) => (
+                {report.results.map(({ path, status, error, changed }) => (
                   <li key={path}>
                     <strong className={status}>{labels[status]}</strong>{' '}
                     <bdi>{path}</bdi>
+                    {changed && <div>파일 변경 감지</div>}
                     {error && <div>{error}</div>}
                   </li>
                 ))}

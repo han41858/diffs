@@ -60,6 +60,24 @@ export async function testCopy(browser, url) {
                 },
                 { path: 'other/nested', left: info, status: 'left' },
               ];
+            case 'refresh_transfer':
+              if (mock.defer)
+                return new Promise((resolve) => {
+                  mock.resolvePatch = resolve;
+                });
+              if (mock.deleted)
+                return {
+                  rows: [],
+                  removed: ['src/a'],
+                  errors: [['src/c', '읽기 오류']],
+                };
+              return {
+                rows: [
+                  { path: 'src/a', left: info, right: info, status: 'same' },
+                ],
+                removed: [],
+                errors: [],
+              };
             case 'read_text':
               return args.path.startsWith('/left/') ? 'left' : 'right';
             case 'prepare_copy':
@@ -70,10 +88,16 @@ export async function testCopy(browser, url) {
                   path,
                   target: path === 'src/b' ? 'src/B' : path,
                   size: 1024,
+                  ...(mock.defer || (mock.deleted && path === 'src/a')
+                    ? { changed: true, error: '외부에서 수정됨' }
+                    : mock.deleted && path === 'src/c'
+                      ? { error: '사전 오류' }
+                      : {}),
                   exists: path !== 'src/a',
                 })),
               };
             case 'execute_copy':
+              mock.executions = (mock.executions ?? 0) + 1;
               mock.overwrite = args.overwrite;
               args.progress.onmessage({
                 bytes: 1024,
@@ -217,7 +241,7 @@ export async function testCopy(browser, url) {
     await page.evaluate(() =>
       window.copyMock.finish([
         { path: 'src/a', status: 'copied' },
-        { path: 'src/b', status: 'failed', error: '대상 변경' },
+        { path: 'src/b', status: 'failed', changed: true, error: '대상 변경' },
         { path: 'src/c', status: 'skipped' },
       ]),
     );
@@ -231,7 +255,13 @@ export async function testCopy(browser, url) {
     const details = button('상세 보기');
     await details.click();
     await results.waitFor();
-    for (const text of ['성공', '실패', '대상 변경', '건너뜀'])
+    for (const text of [
+      '성공',
+      '실패',
+      '파일 변경 감지',
+      '대상 변경',
+      '건너뜀',
+    ])
       assert.ok((await results.textContent()).includes(text));
     await button('상세 닫기').click();
     await button('복사 선택 해제').click();
@@ -262,7 +292,41 @@ export async function testCopy(browser, url) {
     await details.click();
     await results.getByText('취소', { exact: true }).waitFor();
     await button('상세 닫기').click();
-    assert.equal(await page.evaluate(() => window.copyMock.scans), 3);
+    assert.equal(await page.evaluate(() => window.copyMock.scans), 1);
+    // A vanished source changes the selection without creating a new plan.
+    await checkbox('왼쪽', 'src/b').click();
+    await checkbox('왼쪽', 'src/c').click();
+    const plans = await page.evaluate(() => {
+      window.copyMock.deleted = true;
+      return window.copyMock.calls.length;
+    });
+    await right.click();
+    await dialog.getByText(/파일 변경 감지/).waitFor();
+    await row('src/a').waitFor({ state: 'detached' });
+    assert.equal(await button('복사').isDisabled(), true);
+    await button('취소').click();
+    await page
+      .locator('.transfer-notice')
+      .getByRole('status')
+      .filter({ hasText: /^파일 변경 감지 · 전송을 시작하지 않았습니다$/ })
+      .waitFor();
+    assert.equal(
+      await page.evaluate(() => window.copyMock.calls.length),
+      plans + 1,
+    );
+    assert.equal(await page.evaluate(() => window.copyMock.executions), 2);
+    await details.click();
+    assert.equal(await results.getByRole('listitem').count(), 1);
+    await results.getByText('src/a', { exact: true }).waitFor();
+    await button('상세 닫기').click();
+    assert.equal(await row('src/c').getAttribute('title'), '읽기 오류');
+    assert.equal(await checkbox('왼쪽', 'src/b').isChecked(), true);
+    await page.evaluate(() => {
+      window.copyMock.defer = true;
+    });
+    await right.click();
+    await page.waitForFunction(() => window.copyMock.resolvePatch);
+    await button('취소').click();
     // Identical relative names in another comparison must not inherit copy approval.
     await page.locator('.copy-bar').waitFor();
     await button('뒤로 가기').click();
@@ -276,6 +340,19 @@ export async function testCopy(browser, url) {
       await page.locator('[data-picked], .copy-bar, .copy-results').count(),
       0,
     );
+    await page.evaluate(async () => {
+      window.copyMock.resolvePatch({
+        rows: [],
+        removed: ['src/a'],
+        errors: [['src/b', '이전 폴더 오류']],
+      });
+      await new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      );
+    });
+    assert.equal(await row('src/a').count(), 1);
+    assert.equal(await page.getByText('이전 폴더 오류').count(), 0);
+    assert.equal(await page.evaluate(() => window.copyMock.scans), 2);
     console.log('Synthetic Tauri file copy and transfer controls passed');
   } finally {
     await page.close();

@@ -85,7 +85,7 @@ impl Dir {
     pub fn remove_file(&self, name: &str, expected: &str) -> io::Result<()> {
         let current = self.file(name)?;
         if super::revision(&current)? != expected {
-            return Err(io::Error::other("복사한 원본과 현재 파일이 다릅니다."));
+            return Err(super::changed_error());
         }
         // Unix does not offer unlink-by-handle. Keep the parent pinned and
         // check the entry immediately before unlinking relative to it.

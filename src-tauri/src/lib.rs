@@ -99,6 +99,9 @@ fn scan(
 fn same(a: &Path, b: &Path, size: u64) -> io::Result<bool> {
     let mut a = fs::File::open(a)?;
     let mut b = fs::File::open(b)?;
+    same_bytes(&mut a, &mut b, size)
+}
+fn same_bytes(mut a: impl Read, mut b: impl Read, size: u64) -> io::Result<bool> {
     let mut x = [0; 32768];
     let mut y = [0; 32768];
     let mut remaining = size;
@@ -122,17 +125,20 @@ fn info(path: &Path, present: bool) -> Result<Option<Info>, String> {
         return Ok(None);
     }
     let m = metadata(path)?;
+    file_info(&m, copy::compared_revision(path, &m)).map(Some)
+}
+fn file_info(m: &fs::Metadata, revision: Option<String>) -> Result<Info, String> {
     let modified = m
         .modified()
         .map_err(|e| e.to_string())?
         .duration_since(UNIX_EPOCH)
         .map_err(|e| e.to_string())?
         .as_millis();
-    Ok(Some(Info {
-        revision: copy::compared_revision(path, &m),
+    Ok(Info {
+        revision,
         size: m.len(),
         modified,
-    }))
+    })
 }
 
 pub fn compare(left: &Path, right: &Path) -> Result<Vec<Row>, String> {
@@ -167,30 +173,7 @@ pub fn compare(left: &Path, right: &Path) -> Result<Vec<Row>, String> {
             let result = (|| -> Result<&'static str, String> {
                 row.left = info(&x, a.contains(key))?;
                 row.right = info(&y, b.contains(key))?;
-                if row.left_dir || row.right_dir {
-                    if row.left.is_some() || row.right.is_some() {
-                        return Err("파일과 폴더의 경로가 겹칩니다.".into());
-                    }
-                    return Ok(if !row.left_dir {
-                        "right"
-                    } else if !row.right_dir {
-                        "left"
-                    } else {
-                        "same"
-                    });
-                }
-                match (&row.left, &row.right) {
-                    (Some(l), Some(r)) => Ok(
-                        if l.size == r.size && same(&x, &y, l.size).map_err(|e| e.to_string())? {
-                            "same"
-                        } else {
-                            "changed"
-                        },
-                    ),
-                    (Some(_), None) => Ok("left"),
-                    (None, Some(_)) => Ok("right"),
-                    _ => Err("파일 정보를 확인할 수 없습니다.".into()),
-                }
+                row_status(&row, |size| same(&x, &y, size))
             })();
             match result {
                 Ok(status) => row.status = status,
@@ -199,4 +182,34 @@ pub fn compare(left: &Path, right: &Path) -> Result<Vec<Row>, String> {
             row
         })
         .collect())
+}
+
+fn row_status(
+    row: &Row,
+    equal: impl FnOnce(u64) -> io::Result<bool>,
+) -> Result<&'static str, String> {
+    if row.left_dir || row.right_dir {
+        if row.left.is_some() || row.right.is_some() {
+            return Err("파일과 폴더의 경로가 겹칩니다.".into());
+        }
+        return Ok(if !row.left_dir {
+            "right"
+        } else if !row.right_dir {
+            "left"
+        } else {
+            "same"
+        });
+    }
+    match (&row.left, &row.right) {
+        (Some(l), Some(r)) => Ok(
+            if l.size == r.size && equal(l.size).map_err(|e| e.to_string())? {
+                "same"
+            } else {
+                "changed"
+            },
+        ),
+        (Some(_), None) => Ok("left"),
+        (None, Some(_)) => Ok("right"),
+        _ => Err("파일 정보를 확인할 수 없습니다.".into()),
+    }
 }

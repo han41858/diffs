@@ -75,7 +75,10 @@ fn checked(path: &Path, dir: bool) -> io::Result<File> {
     if m.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE) != 0
         || m.is_dir() != dir
     {
-        return Err(io::Error::other("정션, 링크 또는 잘못된 파일 형식입니다."));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "정션, 링크 또는 잘못된 파일 형식입니다.",
+        ));
     }
     Ok(file)
 }
@@ -136,7 +139,7 @@ impl Dir {
             || !metadata.is_file()
             || revision(&file)? != expected
         {
-            return Err(io::Error::other("복사한 원본과 현재 파일이 다릅니다."));
+            return Err(super::changed_error());
         }
         let mut disposition = FILE_DISPOSITION_INFO::default();
         disposition.DeleteFile = true as _;

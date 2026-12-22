@@ -1,0 +1,140 @@
+use super::{Copies, Side};
+use crate::copy::{actual, id, revision, validate, Dir};
+use crate::{file_info, row_status, same_bytes, Info, Row};
+use serde::Serialize;
+use std::{
+    fs::File,
+    io::{self, ErrorKind},
+    path::Path,
+};
+
+#[derive(Default, Serialize)]
+pub struct Patch {
+    pub rows: Vec<Row>,
+    pub removed: Vec<String>,
+    pub errors: Vec<(String, String)>,
+}
+
+enum Entry {
+    Missing,
+    Folder,
+    File(File),
+}
+
+impl Side {
+    // Use the same pinned directories and no-follow opens as the transfer.
+    fn entry(&self, key: &str) -> io::Result<Entry> {
+        validate(&self.root, key)?;
+        let mut dir = Dir::root(&self.root)?;
+        if Some(&id(&dir.0)?) != self.identity.as_ref() {
+            return Err(io::Error::other("비교한 폴더가 변경되었습니다."));
+        }
+        let mut parts = key.split('/').peekable();
+        while let Some(name) = parts.next() {
+            match dir.child(name, false) {
+                Ok(child) => {
+                    if actual(&child.0, name)? != name {
+                        return Ok(Entry::Missing);
+                    }
+                    dir = child;
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Entry::Missing),
+                Err(e) if parts.peek().is_some() => return Err(e),
+                Err(_) => {
+                    let file = dir.file(name)?;
+                    if actual(&file, name)? != name {
+                        return Ok(Entry::Missing);
+                    }
+                    return Ok(Entry::File(file));
+                }
+            }
+        }
+        Ok(Entry::Folder)
+    }
+}
+
+impl Entry {
+    fn info(&self) -> Result<Option<Info>, String> {
+        let Self::File(file) = self else {
+            return Ok(None);
+        };
+        let metadata = file.metadata().map_err(|e| e.to_string())?;
+        let rev = revision(file).map_err(|e| e.to_string())?;
+        file_info(&metadata, Some(rev)).map(Some)
+    }
+}
+
+fn read_row(pair: [&Side; 2], key: &str) -> Result<Option<Row>, String> {
+    let [left, right] = pair.map(|side| side.entry(key).map_err(|e| e.to_string()));
+    let (left, right) = (left?, right?);
+    if matches!((&left, &right), (Entry::Missing, Entry::Missing)) {
+        return Ok(None);
+    }
+    let mut row = Row {
+        path: key.into(),
+        left_dir: matches!(left, Entry::Folder),
+        right_dir: matches!(right, Entry::Folder),
+        left: left.info()?,
+        right: right.info()?,
+        status: "error",
+        error: None,
+    };
+    row.status = row_status(&row, |size| match (&left, &right) {
+        (Entry::File(a), Entry::File(b)) => same_bytes(a, b, size),
+        _ => unreachable!(),
+    })?;
+    Ok(Some(row))
+}
+
+impl Copies {
+    pub fn refresh_transfer(
+        &mut self,
+        serial: u32,
+        left: &Path,
+        right: &Path,
+    ) -> Result<Patch, String> {
+        let stale = "만료된 전송 갱신 요청입니다.";
+        let pair = self.pair.as_mut().ok_or(stale)?;
+        if serial != self.serial {
+            return Err(stale.into());
+        }
+        let first = if pair[0].root == left && pair[1].root == right {
+            0
+        } else if pair[1].root == left && pair[0].root == right {
+            1
+        } else {
+            return Err(stale.into());
+        };
+        let mut keys = std::mem::take(&mut self.affected);
+        for path in keys.clone() {
+            keys.extend(path.match_indices('/').map(|(i, _)| path[..i].to_owned()));
+        }
+        let mut patch = Patch::default();
+        for key in keys {
+            let row = match read_row([&pair[first], &pair[1 - first]], &key) {
+                Ok(row) => row,
+                Err(e) => {
+                    patch.errors.push((key, e));
+                    continue;
+                }
+            };
+            for (index, info) in [
+                (first, row.as_ref().and_then(|r| r.left.as_ref())),
+                (1 - first, row.as_ref().and_then(|r| r.right.as_ref())),
+            ] {
+                let entries = &mut pair[index].entries;
+                if let Some(info) = info {
+                    entries.insert(key.clone(), info.revision.clone());
+                } else {
+                    entries.remove(&key);
+                }
+            }
+            if let Some(row) = row {
+                patch.rows.push(row);
+            } else {
+                patch.removed.push(key);
+            }
+        }
+        Ok(patch)
+    }
+}

@@ -9,6 +9,7 @@ import {
   useCallback,
   useId,
 } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { createRoot } from 'react-dom/client';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import {
@@ -296,7 +297,7 @@ function Listing({
   configure: (settings: FolderSettings) => void;
   show: (row: Row) => void;
   busy: boolean;
-  refresh?: (beforeReplace: () => void) => void;
+  refresh?: (beforeReplace: () => void, transferId?: number) => void;
 }) {
   const list = useRef<HTMLElement>(null);
   const [selection, setSelection] = useState<Selection>({
@@ -343,51 +344,54 @@ function Listing({
   const refreshButton = useRef<HTMLButtonElement>(null);
   const restoreRefreshPosition = useRef<(() => void) | null>(null);
 
-  const requestRefresh = useCallback(() => {
-    if (busy || !refresh) return;
-    refresh(() => {
-      const element = list.current;
-      if (!element) return;
-      // Capture the latest position, including any navigation during the scan.
-      const position = { top: element.scrollTop, left: element.scrollLeft };
-      const focused = document.activeElement;
-      const controls = focused?.closest('.row-controls');
-      const selector = 'button[data-row-path]';
-      const trigger =
-        controls?.parentElement === element
-          ? controls.querySelector<HTMLButtonElement>(selector)
-          : null;
-      const path = trigger?.dataset.rowPath;
-      const source =
-        focused instanceof HTMLInputElement ? focused.value : undefined;
-      const index = trigger
-        ? Array.from(element.querySelectorAll(selector)).indexOf(trigger)
-        : -1;
+  const requestRefresh = useCallback(
+    (transferId?: number) => {
+      if (busy || !refresh) return;
+      refresh(() => {
+        const element = list.current;
+        if (!element) return;
+        // Capture the latest position, including any navigation during the scan.
+        const position = { top: element.scrollTop, left: element.scrollLeft };
+        const focused = document.activeElement;
+        const controls = focused?.closest('.row-controls');
+        const selector = 'button[data-row-path]';
+        const trigger =
+          controls?.parentElement === element
+            ? controls.querySelector<HTMLButtonElement>(selector)
+            : null;
+        const path = trigger?.dataset.rowPath;
+        const source =
+          focused instanceof HTMLInputElement ? focused.value : undefined;
+        const index = trigger
+          ? Array.from(element.querySelectorAll(selector)).indexOf(trigger)
+          : -1;
 
-      restoreRefreshPosition.current = () => {
-        element.scrollTo(position);
-        if (path === undefined) return;
-        const displayed = Array.from(
-          element.querySelectorAll<HTMLButtonElement>(selector),
-        );
-        const match = displayed.find(
-          (button) => button.dataset.rowPath === path,
-        );
-        const row = match ?? displayed[Math.min(index, displayed.length - 1)];
-        const checkbox = source
-          ? Array.from(
-              match?.parentElement?.querySelectorAll<HTMLInputElement>(
-                '.copy-mark',
-              ) ?? [],
-            ).find((input) => input.value === source)
-          : undefined;
-        (checkbox ?? row ?? refreshButton.current)?.focus({
-          preventScroll: true,
-        });
-        row?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      };
-    });
-  }, [busy, refresh]);
+        restoreRefreshPosition.current = () => {
+          element.scrollTo(position);
+          if (path === undefined) return;
+          const displayed = Array.from(
+            element.querySelectorAll<HTMLButtonElement>(selector),
+          );
+          const match = displayed.find(
+            (button) => button.dataset.rowPath === path,
+          );
+          const row = match ?? displayed[Math.min(index, displayed.length - 1)];
+          const checkbox = source
+            ? Array.from(
+                match?.parentElement?.querySelectorAll<HTMLInputElement>(
+                  '.copy-mark',
+                ) ?? [],
+              ).find((input) => input.value === source)
+            : undefined;
+          (checkbox ?? row ?? refreshButton.current)?.focus({
+            preventScroll: true,
+          });
+          row?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        };
+      }, transferId);
+    },
+    [busy, refresh],
+  );
 
   useLayoutEffect(() => {
     const restore = restoreRefreshPosition.current;
@@ -423,6 +427,7 @@ function Listing({
     list.current?.scrollTo(scroll.current);
   }, [active]);
   function openRow(row: Row, trigger: HTMLButtonElement) {
+    if (busy) return;
     detailTrigger.current = trigger;
     if (list.current) {
       scroll.current = {
@@ -544,7 +549,7 @@ function Listing({
             type="button"
             ref={refreshButton}
             aria-disabled={busy}
-            onClick={requestRefresh}
+            onClick={() => requestRefresh()}
           >
             새로 고침
           </button>
@@ -558,9 +563,10 @@ function Listing({
             busy={busy}
             clear={() => setSelection({ ...selection, paths: new Set() })}
             restoreFocus={restoreListFocus}
-            refresh={() => {
-              restoreListFocus();
-              requestRefresh();
+            refresh={(id) => {
+              if (!document.querySelector('.copy-dialog[open]'))
+                restoreListFocus();
+              requestRefresh(id);
             }}
           />
         )}
@@ -794,7 +800,11 @@ function App() {
     a: Source,
     b: Source,
     path = '',
-    refresh?: { swapped: boolean; beforeReplace: () => void },
+    refresh?: {
+      swapped: boolean;
+      beforeReplace: () => void;
+      transferId?: number;
+    },
   ) {
     const id = ++generation.current;
     setPending(refresh ? 'refresh' : 'compare');
@@ -802,6 +812,43 @@ function App() {
     if (!refresh) fail('');
     try {
       if (a.folder && !path) {
+        if (refresh?.transferId !== undefined) {
+          // Rust returns only the paths recorded for this single-use transfer.
+          const patch = await invoke<{
+            rows: Row[];
+            removed: string[];
+            errors: [string, string][];
+          }>('refresh_transfer', {
+            id: refresh.transferId,
+            left: a.path,
+            right: b.path,
+          });
+          if (id !== generation.current) return;
+          if (
+            patch.rows.length ||
+            patch.removed.length ||
+            patch.errors.length
+          ) {
+            refresh.beforeReplace();
+            setRows((current) => {
+              if (!current) return current;
+              const byPath = new Map(current.map((row) => [row.path, row]));
+              for (const path of patch.removed) byPath.delete(path);
+              for (const row of patch.rows) byPath.set(row.path, row);
+              for (const [path, error] of patch.errors) {
+                const row = byPath.get(path);
+                if (row) byPath.set(path, { ...row, status: 'error', error });
+              }
+              return [...byPath.values()];
+            });
+          }
+          fail(
+            patch.errors
+              .map(([path, error]) => path + ': ' + error)
+              .join(' · '),
+          );
+          return;
+        }
         const result = await (refresh?.swapped ? compare(b, a) : compare(a, b));
         if (id !== generation.current) return;
         // Keep stored rows in input order, independent of the display direction.
@@ -1115,8 +1162,12 @@ function App() {
             busy={busy}
             refresh={
               native
-                ? (beforeReplace) =>
-                    void run(pair[0]!, pair[1]!, '', { swapped, beforeReplace })
+                ? (beforeReplace, transferId) =>
+                    void run(pair[0]!, pair[1]!, '', {
+                      swapped,
+                      beforeReplace,
+                      transferId,
+                    })
                 : undefined
             }
             show={(r) => {
