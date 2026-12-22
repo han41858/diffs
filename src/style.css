@@ -587,6 +587,32 @@ button.row:hover {
 .copy-dialog footer {
   justify-content: flex-end;
 }
+.folder-capacity {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--line);
+  background: white;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.folder-capacity strong {
+  display: block;
+}
+.folder-capacity > [role='status'] {
+  grid-area: 1 / 2;
+  text-align: center;
+  font-weight: 600;
+}
+.folder-capacity > div:nth-child(2) {
+  grid-area: 1 / 3;
+  text-align: right;
+}
 .native-folder {
   position: relative;
   padding-block-end: 4rem;

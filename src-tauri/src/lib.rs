@@ -58,6 +58,41 @@ pub fn directory(path: &Path) -> Result<bool, String> {
     Ok(metadata(path)?.is_dir())
 }
 
+pub fn available_space(path: &Path) -> io::Result<u64> {
+    if !fs::metadata(path)?.is_dir() {
+        return Err(io::Error::other("폴더를 선택하세요."));
+    }
+    volume_available_space(path)
+}
+
+#[cfg(unix)]
+fn volume_available_space(path: &Path) -> io::Result<u64> {
+    let stats = rustix::fs::statvfs(path)?;
+    stats
+        .f_bavail
+        .checked_mul(stats.f_frsize)
+        .ok_or_else(|| io::Error::other("여유 공간을 바이트로 나타낼 수 없습니다."))
+}
+
+#[cfg(windows)]
+fn volume_available_space(path: &Path) -> io::Result<u64> {
+    use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    // Pass the directory itself; a drive letter alone can miss a mounted volume.
+    let mut path: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if !matches!(path.last(), Some(47 | 92)) {
+        path.push(b'\\' as u16);
+    }
+    path.push(0);
+    let mut available = 0;
+    // SAFETY: the validated path is NUL-terminated and the output is writable.
+    if unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut available, null_mut(), null_mut()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(available)
+}
+
 pub fn read_text(path: &Path) -> Result<String, String> {
     let m = metadata(path)?;
     if !m.is_file() || m.len() > 5 * 1024 * 1024 {

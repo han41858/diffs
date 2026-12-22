@@ -6,6 +6,15 @@ fn directory(path: PathBuf) -> Result<bool, String> {
 }
 
 #[tauri::command]
+async fn available_space(path: PathBuf) -> Result<u64, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        diffs::available_space(&path).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn read_text(path: PathBuf) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || diffs::read_text(&path))
         .await
@@ -104,6 +113,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             directory,
+            available_space,
             read_text,
             read_image,
             read_image_file,
