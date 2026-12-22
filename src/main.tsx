@@ -31,6 +31,7 @@ import {
   type Source,
   type Row,
 } from './files';
+import CopyTools, { type Selection } from './CopyTools';
 import ImageView from './ImageView';
 import { imageType } from './image-format';
 import { buildTree, filterTree, visibleRows, type Entry } from './tree';
@@ -277,6 +278,7 @@ function nonBlankPatterns(patterns: string[]) {
 }
 
 function Listing({
+  roots,
   rows,
   active,
   settings,
@@ -286,6 +288,7 @@ function Listing({
   busy,
   refresh,
 }: {
+  roots: [string, string];
   rows: Row[];
   active: boolean;
   settings: FolderSettings;
@@ -296,6 +299,46 @@ function Listing({
   refresh?: (beforeReplace: () => void) => void;
 }) {
   const list = useRef<HTMLElement>(null);
+  const beforeClick = useRef<Selection | null>(null);
+  const [selection, setSelection] = useState<Selection>({
+    side: 'left',
+    paths: new Set(),
+  });
+  useEffect(() => {
+    setSelection((prev) => {
+      const paths = new Set(
+        rows
+          .filter(
+            (r) =>
+              r[prev.side] &&
+              !r.left_dir &&
+              !r.right_dir &&
+              !r.error &&
+              prev.paths.has(r.path),
+          )
+          .map((r) => r.path),
+      );
+      return paths.size === prev.paths.size ? prev : { ...prev, paths };
+    });
+  }, [rows]);
+  function choose(row: Row, side: Selection['side']) {
+    if (
+      !native ||
+      busy ||
+      row.error ||
+      row.left_dir ||
+      row.right_dir ||
+      !row[side]
+    )
+      return;
+    select(row.path);
+    setSelection((prev) => {
+      const paths = new Set(prev.side === side ? prev.paths : []);
+      if (paths.has(row.path)) paths.delete(row.path);
+      else paths.add(row.path);
+      return { side, paths };
+    });
+  }
   const scroll = useRef({ top: 0, left: 0 });
   const refreshButton = useRef<HTMLButtonElement>(null);
   const restoreRefreshPosition = useRef<(() => void) | null>(null);
@@ -351,7 +394,12 @@ function Listing({
         : !event.metaKey && (event.ctrlKey ? r : event.key === 'F5');
       if (!reload) return;
       event.preventDefault();
-      if (!event.repeat && !event.isComposing) requestRefresh();
+      if (
+        !event.repeat &&
+        !event.isComposing &&
+        !document.querySelector('.copy-dialog[open]')
+      )
+        requestRefresh();
     }
     window.addEventListener('keydown', handleRefresh);
     return () => window.removeEventListener('keydown', handleRefresh);
@@ -482,6 +530,24 @@ function Listing({
         )}
         {visible.length} / {rows.length}개
       </div>
+      {native && (
+        <CopyTools
+          selection={selection}
+          roots={roots}
+          swapped={swapped}
+          busy={busy}
+          clear={() => setSelection({ ...selection, paths: new Set() })}
+          refresh={() => {
+            const focus = Array.from(
+              list.current?.querySelectorAll<HTMLButtonElement>(
+                'button[data-row-path]',
+              ) ?? [],
+            ).find((row) => row.dataset.rowPath === selected);
+            (focus ?? refreshButton.current)?.focus({ preventScroll: true });
+            requestRefresh();
+          }}
+        />
+      )}
       <section className="list" ref={list}>
         <div className="row heading">
           {['left', 'right'].map((side) => (
@@ -513,14 +579,31 @@ function Listing({
                 ref={selected === r.path ? selectedRow : undefined}
                 aria-pressed={selected === r.path}
                 onClick={(e) => {
+                  if (e.detail === 1 && e.target instanceof Element) {
+                    beforeClick.current = selection;
+                    const side =
+                      e.target.closest<HTMLElement>('[data-source]')?.dataset
+                        .source;
+                    if (side === 'left' || side === 'right') choose(r, side);
+                  }
                   select(r.path);
                   if (expandable && e.detail < 2) toggle(r.path);
                   if (!expandable && r.folder && r.error) show(r);
                 }}
                 onDoubleClick={() => {
-                  if (!r.folder) openRow(r);
+                  if (!r.folder) {
+                    if (beforeClick.current) setSelection(beforeClick.current);
+                    beforeClick.current = null;
+                    openRow(r);
+                  }
                 }}
                 onKeyDown={(e) => {
+                  if (native && !r.folder && e.key === ' ') {
+                    e.preventDefault();
+                    if (!e.repeat)
+                      choose(r, e.shiftKey !== swapped ? 'right' : 'left');
+                    return;
+                  }
                   if (e.key === 'Enter' && !r.folder) {
                     e.preventDefault();
                     select(r.path);
@@ -540,7 +623,20 @@ function Listing({
                   const f = r[inputSide];
                   const dir = inputSide === 'left' ? r.left_dir : r.right_dir;
                   return (
-                    <div className={side} key={side}>
+                    <div
+                      className={side}
+                      key={side}
+                      data-source={
+                        native && f && !r.error && !r.folder
+                          ? inputSide
+                          : undefined
+                      }
+                      data-picked={
+                        (selection.side === inputSide &&
+                          selection.paths.has(r.path)) ||
+                        undefined
+                      }
+                    >
                       {(dir ||
                         f ||
                         (r.error &&
@@ -552,7 +648,27 @@ function Listing({
                           className="entry"
                           style={{ paddingLeft: r.depth * 18 }}
                         >
-                          {dir && expandable ? <Arrow size={15} /> : <i />}
+                          {dir && expandable ? (
+                            <Arrow size={15} />
+                          ) : native && f && !r.folder && !r.error ? (
+                            <span
+                              className="copy-mark"
+                              aria-label={
+                                (side === 'left' ? '왼쪽' : '오른쪽') +
+                                (selection.side === inputSide &&
+                                selection.paths.has(r.path)
+                                  ? ' 복사 선택됨'
+                                  : ' 복사 선택')
+                              }
+                            >
+                              {selection.side === inputSide &&
+                              selection.paths.has(r.path)
+                                ? '✓'
+                                : ''}
+                            </span>
+                          ) : (
+                            <i />
+                          )}
                           {dir ? <Icon size={16} /> : <FileText size={15} />}
                           <span>{r.name}</span>
                         </span>
@@ -757,6 +873,7 @@ function App() {
     function handleEscape(event: KeyboardEvent) {
       if (
         event.key !== 'Escape' ||
+        document.querySelector('.copy-dialog[open]') ||
         event.defaultPrevented ||
         event.repeat ||
         event.isComposing
@@ -983,6 +1100,7 @@ function App() {
       {rows && (
         <div className="folder" hidden={detail}>
           <Listing
+            roots={[pair[0]!.path, pair[1]!.path]}
             rows={rows}
             active={!detail}
             settings={settings}

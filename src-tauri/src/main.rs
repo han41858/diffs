@@ -28,22 +28,76 @@ async fn read_image_file(path: PathBuf) -> Result<tauri::ipc::Response, String> 
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+type Copies = std::sync::Arc<std::sync::Mutex<diffs::copy::Copies>>;
+async fn with_copies<T: Send + 'static>(
+    state: tauri::State<'_, Copies>,
+    action: impl FnOnce(&mut diffs::copy::Copies) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let copies = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut state = copies.lock().map_err(|_| "복사 상태를 읽을 수 없습니다.")?;
+        action(&mut state)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
-async fn compare(left: PathBuf, right: PathBuf) -> Result<Vec<diffs::Row>, String> {
-    tauri::async_runtime::spawn_blocking(move || diffs::compare(&left, &right))
-        .await
-        .map_err(|e| e.to_string())?
+async fn compare(
+    state: tauri::State<'_, Copies>,
+    left: PathBuf,
+    right: PathBuf,
+) -> Result<Vec<diffs::Row>, String> {
+    with_copies(state, move |s| s.compare(&left, &right)).await
+}
+#[tauri::command]
+async fn prepare_copy(
+    state: tauri::State<'_, Copies>,
+    from: PathBuf,
+    to: PathBuf,
+    paths: Vec<String>,
+) -> Result<diffs::copy::Confirmation, String> {
+    with_copies(state, move |s| s.prepare(&from, &to, paths)).await
+}
+#[tauri::command]
+async fn execute_copy(
+    state: tauri::State<'_, Copies>,
+    id: u32,
+    overwrite: std::collections::HashSet<String>,
+    control: tauri::State<'_, std::sync::Arc<diffs::transfer::Control>>,
+    progress: tauri::ipc::Channel<diffs::transfer::Progress>,
+) -> Result<Vec<diffs::copy::Outcome>, String> {
+    let control = control.inner().clone();
+    with_copies(state, move |s| {
+        s.execute(id, overwrite, &control, |event| {
+            let _ = progress.send(event);
+        })
+    })
+    .await
+}
+#[tauri::command]
+fn transfer_control(
+    control: tauri::State<'_, std::sync::Arc<diffs::transfer::Control>>,
+    id: u32,
+    action: diffs::transfer::Action,
+) -> Result<(), String> {
+    control.change(id, action)
 }
 
 fn main() {
     tauri::Builder::default()
+        .manage(Copies::default())
+        .manage(std::sync::Arc::new(diffs::transfer::Control::default()))
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             directory,
             read_text,
             read_image,
             read_image_file,
-            compare
+            compare,
+            prepare_copy,
+            transfer_control,
+            execute_copy
         ])
         .run(tauri::generate_context!())
         .expect("Diffs 실행 실패");

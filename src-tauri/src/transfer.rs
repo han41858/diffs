@@ -1,0 +1,120 @@
+//! A separate lock lets the UI wake a paused worker even while it owns the copy session.
+use serde::{Deserialize, Serialize};
+use std::{
+    io::{self, Read, Write},
+    sync::{Condvar, Mutex},
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Action {
+    Pause,
+    Resume,
+    Cancel,
+}
+
+#[derive(Default)]
+pub struct Control {
+    state: Mutex<Option<(u32, Action)>>,
+    wake: Condvar,
+}
+
+impl Control {
+    pub fn change(&self, id: u32, action: Action) -> Result<(), String> {
+        let mut state = self.state.lock().unwrap();
+        match state.as_mut() {
+            Some((current, mode)) if *current == id && *mode != Action::Cancel => {
+                *mode = action;
+                self.wake.notify_all();
+                Ok(())
+            }
+            _ => Err("진행 중인 전송이 없습니다.".into()),
+        }
+    }
+
+    pub fn start(
+        &self,
+        id: u32,
+        send: impl FnMut(Progress),
+    ) -> Result<Transfer<'_, impl FnMut(Progress)>, String> {
+        let mut state = self.state.lock().unwrap();
+        if state.is_some() {
+            return Err("전송이 이미 진행 중입니다.".into());
+        }
+        *state = Some((id, Action::Resume));
+        Ok(Transfer {
+            control: self,
+            committed: 0,
+            send,
+        })
+    }
+}
+
+#[derive(Serialize)]
+pub struct Progress {
+    pub path: String,
+    pub bytes: u64,
+    pub committed: u64,
+}
+
+pub struct Transfer<'a, F> {
+    control: &'a Control,
+    committed: u64,
+    send: F,
+}
+impl<F> Drop for Transfer<'_, F> {
+    fn drop(&mut self) {
+        *self.control.state.lock().unwrap() = None;
+    }
+}
+
+impl<F: FnMut(Progress)> Transfer<'_, F> {
+    pub(crate) fn checkpoint(&self) -> io::Result<()> {
+        let state = self.control.state.lock().unwrap();
+        let state = self
+            .control
+            .wake
+            .wait_while(state, |s| matches!(s, Some((_, Action::Pause))))
+            .unwrap();
+        if matches!(*state, Some((_, Action::Cancel))) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "전송 취소"));
+        }
+        Ok(())
+    }
+    fn report(&mut self, path: &str, bytes: u64) {
+        (self.send)(Progress {
+            path: path.into(),
+            bytes: self.committed + bytes,
+            committed: self.committed,
+        })
+    }
+    pub(crate) fn commit(&mut self, path: &str, bytes: u64) {
+        self.committed += bytes;
+        self.report(path, 0)
+    }
+    pub(crate) fn write(
+        &mut self,
+        path: &str,
+        mut source: impl Read,
+        mut dest: impl Write,
+        size: u64,
+    ) -> io::Result<()> {
+        let mut buf = vec![0; 256 * 1024];
+        let mut written = 0;
+        let mut last = Instant::now();
+        self.report(path, 0);
+        while written < size {
+            self.checkpoint()?;
+            let n = (size - written).min(buf.len() as u64) as usize;
+            source.read_exact(&mut buf[..n])?;
+            dest.write_all(&buf[..n])?;
+            written += n as u64;
+            if last.elapsed() >= Duration::from_millis(80) || written == size {
+                self.report(path, written);
+                last = Instant::now();
+            }
+        }
+        self.checkpoint()
+    }
+}

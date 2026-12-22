@@ -1,3 +1,4 @@
+import { testCopy } from './copy.mjs';
 import { testNativeDrops } from './native-drop.mjs';
 import { chromium } from 'playwright-core';
 import {
@@ -529,6 +530,7 @@ const browser = await chromium.launch({
 const dir = await mkdtemp(join(tmpdir(), 'diffs-'));
 try {
   await testNativeDrops(browser);
+  await testCopy(browser, url);
   await testRecentStorage(browser);
   await testFolderRefresh(browser);
   const page = await browser.newPage();

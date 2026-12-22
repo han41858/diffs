@@ -1,3 +1,5 @@
+pub mod copy;
+pub mod transfer;
 use serde::Serialize;
 
 mod image;
@@ -14,6 +16,8 @@ use std::{
 pub struct Info {
     size: u64,
     modified: u128,
+    #[serde(skip)]
+    revision: Option<String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -27,9 +31,21 @@ pub struct Row {
     pub error: Option<String>,
 }
 
+fn reparse(m: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        m.file_attributes() & 0x400 != 0
+    }
+    #[cfg(unix)]
+    {
+        m.is_symlink()
+    }
+}
+
 fn metadata(path: &Path) -> Result<fs::Metadata, String> {
     let m = fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if !m.is_dir() && !m.is_file() {
+    if reparse(&m) || (!m.is_dir() && !m.is_file()) {
         return Err(format!(
             "링크 또는 특수 파일은 지원하지 않습니다: {}",
             path.display()
@@ -70,7 +86,7 @@ fn scan(
             .unwrap()
             .to_str()
             .ok_or("UTF-8 경로가 아닙니다.")?;
-        if entry.file_type().map_err(fail)?.is_dir() {
+        if entry.file_type().map_err(fail)?.is_dir() && !reparse(&entry.metadata().map_err(fail)?) {
             dirs.insert(relative.replace(std::path::MAIN_SEPARATOR, "/"));
             scan(root, &path, files, dirs)?;
         } else {
@@ -113,6 +129,7 @@ fn info(path: &Path, present: bool) -> Result<Option<Info>, String> {
         .map_err(|e| e.to_string())?
         .as_millis();
     Ok(Some(Info {
+        revision: copy::compared_revision(path, &m),
         size: m.len(),
         modified,
     }))
