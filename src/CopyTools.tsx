@@ -43,16 +43,18 @@ export default function CopyTools({
   const dismissReport = useCallback(() => setReport(undefined), []);
   const [overwrite, setOverwrite] = useState(new Set<string>());
   const [progress, setProgress] = useState<Progress>();
-  const total =
-    plan?.files.reduce(
-      (sum, f) =>
-        sum + (f.error || (f.exists && !overwrite.has(f.path)) ? 0 : f.size),
-      0,
-    ) ?? 0;
+  const hasConflicts = plan?.files.some((file) => file.exists && !file.error);
+  let count = 0;
+  let total = 0;
+  for (const file of plan?.files ?? []) {
+    if (file.error || (file.exists && !overwrite.has(file.path))) continue;
+    count++;
+    total += file.size;
+  }
   const left = selection.side === 'left';
   const [from, to] = left ? roots : [roots[1], roots[0]];
-  const direction = (action: string) =>
-    left !== swapped ? `오른쪽으로 ${action} →` : `← 왼쪽으로 ${action}`;
+  const destinationRight = left !== swapped;
+  const destination = destinationRight ? '오른쪽' : '왼쪽';
   const moving = operation === '이동';
   useLayoutEffect(() => {
     if (!operation) return;
@@ -86,7 +88,7 @@ export default function CopyTools({
     setOverwrite(new Set());
   }
   async function execute() {
-    if (!plan || !operation || working) return;
+    if (!plan || !operation || working || count === 0) return;
     setProgress(undefined);
     setWorking(true);
     const progress = new Channel<Progress>(setProgress);
@@ -127,22 +129,22 @@ export default function CopyTools({
     <>
       {selection.paths.size > 0 ? (
         <div className="copy-bar">
-          <button
-            type="button"
-            className="copy-action"
-            disabled={busy}
-            onClick={() => setOperation('복사')}
-          >
-            {direction('복사')}
-          </button>
-          <button
-            type="button"
-            className="copy-action"
-            disabled={busy}
-            onClick={() => setOperation('이동')}
-          >
-            {direction('이동')}
-          </button>
+          {(['복사', '이동'] as const).map((action) => {
+            const name = `${destination}으로 ${action}`;
+            return (
+              <button
+                key={action}
+                type="button"
+                className="copy-action"
+                disabled={busy}
+                title={name}
+                aria-label={name}
+                onClick={() => setOperation(action)}
+              >
+                {destinationRight ? `${action} →` : `← ${action}`}
+              </button>
+            );
+          })}
           <span aria-live="polite">{selection.paths.size}개 선택</span>
           <button onClick={clear} aria-label="복사 선택 해제">
             <X size={15} />
@@ -172,15 +174,17 @@ export default function CopyTools({
           파일 {operation}
           {!working && ' 확인'}
         </h2>
-        <p>
-          출발 폴더 <bdi>{from}</bdi>
-        </p>
-        <p>
-          대상 폴더 <bdi>{to}</bdi>
-        </p>
-        {moving && !working && (
-          <p>이동에 성공한 파일은 출발 폴더에서 제거됩니다.</p>
-        )}
+        <div className="copy-paths">
+          <p>
+            출발 폴더 <bdi>{from}</bdi>
+          </p>
+          <p>
+            대상 폴더 <bdi>{to}</bdi>
+          </p>
+          {moving && !working && (
+            <p>이동에 성공한 파일은 출발 폴더에서 제거됩니다.</p>
+          )}
+        </div>
         {working && plan ? (
           <TransferProgress
             id={plan.id}
@@ -196,59 +200,78 @@ export default function CopyTools({
               <p role="status">파일 확인 중…</p>
             ) : (
               <>
-                <p>기존 파일은 건너뜁니다. 덮어쓸 파일만 체크하세요.</p>
-                <ul>
-                  {plan.files.map(({ path, target, exists, error }) => (
-                    <li key={path}>
-                      <span>
-                        <bdi>{path}</bdi>
-                        {path !== target && (
-                          <>
-                            {' '}
-                            → <bdi>{target}</bdi>
-                          </>
-                        )}
-                      </span>
-                      {error ? (
-                        <span role="alert">{error}</span>
-                      ) : exists ? (
-                        <label>
-                          <input
-                            type="checkbox"
-                            disabled={working}
-                            checked={overwrite.has(path)}
-                            aria-label={path + ' 덮어쓰기'}
-                            onChange={(e) => {
-                              const next = new Set(overwrite);
-                              if (e.target.checked) next.add(path);
-                              else next.delete(path);
-                              setOverwrite(next);
-                            }}
-                          />
-                          {overwrite.has(path) ? '덮어쓰기' : '건너뛰기'}
-                        </label>
-                      ) : (
-                        <span>새 파일</span>
-                      )}
-                    </li>
-                  ))}
-                </ul>
+                {hasConflicts && (
+                  <p className="copy-overwrite-hint">
+                    기존 파일은 기본으로 건너뜁니다. 덮어쓸 파일만 체크하세요.
+                  </p>
+                )}
+                <div className="copy-files">
+                  <table>
+                    <thead>
+                      <tr>
+                        {hasConflicts && <th scope="col">덮어쓰기</th>}
+                        <th scope="col">파일</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {plan.files.map(({ path, target, exists, error }) => (
+                        <tr key={path}>
+                          {hasConflicts && (
+                            <td>
+                              {exists && !error && (
+                                <input
+                                  type="checkbox"
+                                  checked={overwrite.has(path)}
+                                  aria-label={path + ' 덮어쓰기'}
+                                  onChange={(e) => {
+                                    const next = new Set(overwrite);
+                                    if (e.target.checked) next.add(path);
+                                    else next.delete(path);
+                                    setOverwrite(next);
+                                  }}
+                                />
+                              )}
+                            </td>
+                          )}
+                          <td>
+                            <bdi>{path}</bdi>
+                            {path !== target && (
+                              <>
+                                {' '}
+                                → <bdi>{target}</bdi>
+                              </>
+                            )}
+                            {error ? (
+                              <small role="alert">{error}</small>
+                            ) : (
+                              !exists && <small>새 파일</small>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </>
             )}
             <footer>
-              <span>
-                {operation} 용량 {capacity(total)}
-              </span>
+              {plan && (
+                <span aria-live="polite">
+                  {count === 0
+                    ? `${operation}할 파일 없음`
+                    : `${operation}할 파일 ${count}개 · ${capacity(total)}`}
+                </span>
+              )}
               <button type="button" disabled={working} onClick={close}>
                 취소
               </button>
               <button
                 className="copy-action"
                 type="button"
-                disabled={working || !plan?.files.some((f) => !f.error)}
+                disabled={working || count === 0}
                 onClick={() => void execute()}
               >
-                {operation} 실행
+                {operation}
               </button>
             </footer>
           </>
