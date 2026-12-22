@@ -2,8 +2,6 @@ name: AI 개발 설정 검사
 run-name: AI 개발 설정과 공통 엔진 버전 확인
 on:
   pull_request:
-  schedule:
-    - cron: '23 3 * * 1'
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,7 +19,7 @@ jobs:
           sparse-checkout: .github
           sparse-checkout-cone-mode: false
       - name: 워크플로 연결과 필수 검사 확인
-        uses: han41858/ai-dev-workflows@5b9c2efb7b2384e36e582f171d3c87df4284d3d1f6e8af96886731c8f7743586
+        uses: han41858/ai-dev-workflows@0ced3a5d9729ef980be60102c8bc5972d5ef88cec393a68c4bb0adeb50f3e12d
         with:
           stage: check
         env:

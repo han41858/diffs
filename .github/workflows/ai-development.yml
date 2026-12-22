@@ -14,8 +14,14 @@ on:
         description: 사람 확인 후 수동 재개
         type: boolean
         default: false
+      checkpoint:
+        description: 자동 대조 전용 상태 식별자 (수동 실행 시 비움)
+        type: string
       development_note:
         description: 수동 재개 시 개발자가 참고할 메모
+        type: string
+      manual_development_attempt:
+        description: 미게시 개발 한도 소진 후 1회 추가 승인할 실행 ID/시도 번호
         type: string
       review_head:
         description: 실행 한도 소진 후 독립 리뷰를 한 번 더 요청할 전체 HEAD SHA
@@ -30,7 +36,7 @@ on:
 permissions: {}
 concurrency:
   group: ai-issue-${{ github.event.issue.number || inputs.issue }}
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   develop:
@@ -56,7 +62,7 @@ jobs:
     steps:
       - name: 승인된 이슈 개발
         id: develop
-        uses: han41858/ai-dev-workflows@5b9c2efb7b2384e36e582f171d3c87df4284d3d1f6e8af96886731c8f7743586
+        uses: han41858/ai-dev-workflows@0ced3a5d9729ef980be60102c8bc5972d5ef88cec393a68c4bb0adeb50f3e12d
         with:
           stage: develop
         env:
@@ -67,6 +73,14 @@ jobs:
           AI_CLAUDE_MODEL: ${{ vars.AI_CLAUDE_MODEL }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - name: 자동 대조 인계 수신
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          github.actor == 'github-actions[bot]' &&
+          github.triggering_actor == 'github-actions[bot]' &&
+          inputs.checkpoint != '' &&
+          steps.develop.outputs.ready == 'true'
+        run: echo '자동 대조 인계를 확인했습니다.'
   complete:
     name: 기준 확인 및 머지
     needs: develop
@@ -76,7 +90,7 @@ jobs:
     environment: ai-development
     concurrency:
       group: ai-merge-${{ github.event.repository.default_branch }}
-      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       issues: write
@@ -85,7 +99,7 @@ jobs:
       deployments: read
     steps:
       - name: 현재 HEAD의 검증과 승인 재확인
-        uses: han41858/ai-dev-workflows@5b9c2efb7b2384e36e582f171d3c87df4284d3d1f6e8af96886731c8f7743586
+        uses: han41858/ai-dev-workflows@0ced3a5d9729ef980be60102c8bc5972d5ef88cec393a68c4bb0adeb50f3e12d
         with:
           stage: complete
         env:
