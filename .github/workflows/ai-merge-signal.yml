@@ -1,0 +1,52 @@
+name: dev 머지 후 대조 요청
+on:
+  push:
+    branches: [dev]
+
+permissions: {}
+
+jobs:
+  settle:
+    name: 이전 기준의 자동 개발 종료 확인
+    if: >-
+      github.repository == 'han41858/diffs' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      github.ref_protected && !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: 머지 이후 완료 기록 대기
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          # The merge push can precede the signed completion and issue closure.
+          [[ "$BEFORE" =~ ^[a-f0-9]{40}$ ]]
+          path="repos/$GITHUB_REPOSITORY/actions/workflows/ai-development.yml/runs"
+          for attempt in {1..12}; do
+            active=$(gh api "$path?branch=dev&head_sha=$BEFORE&per_page=100" --paginate \
+              --jq '.workflow_runs[] | select(.status == "in_progress") | .id')
+            if [[ -z "$active" ]]; then exit 0; fi
+            echo "자동 개발 종료 대기 ($attempt/12)"
+            sleep 15
+          done
+          echo '::warning::이전 기준에서 개발이 계속 진행 중입니다. 완료된 작업만 대조합니다.'
+
+  signal:
+    name: 선행 작업 재확인 요청
+    needs: settle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    # GitHub requires contents:write for repository_dispatch. No checkout or payload.
+    permissions:
+      contents: write
+    steps:
+      - name: 고정된 대조 이벤트 전달
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/$GITHUB_REPOSITORY/dispatches" -f event_type=ai-dependencies-changed-v1
