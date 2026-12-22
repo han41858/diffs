@@ -12,6 +12,7 @@ type Choice = {
   path: string;
   target: string;
   exists: boolean;
+  changed?: boolean;
   error?: string;
 };
 type Plan = { id: number; files: Choice[] };
@@ -31,11 +32,15 @@ export default function CopyTools({
   swapped: boolean;
   busy: boolean;
   clear: () => void;
-  refresh: () => void;
+  refresh: (id: number) => void;
   restoreFocus: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [operation, setOperation] = useState<'복사' | '이동'>();
+  const [request, setRequest] = useState<{
+    action: '복사' | '이동';
+    paths: string[];
+  }>();
+  const operation = request?.action;
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
   const [plan, setPlan] = useState<Plan>();
@@ -60,18 +65,20 @@ export default function CopyTools({
   const destination = destinationRight ? '오른쪽' : '왼쪽';
   const moving = operation === '이동';
   useLayoutEffect(() => {
-    if (!operation) return;
+    if (!request) return;
     const modal = dialog.current!;
     modal.showModal();
     let valid = true;
     invoke<Plan>('prepare_copy', {
       from,
       to,
-      paths: [...selection.paths],
+      paths: request.paths,
       ...(moving ? { moving: true } : {}),
     }).then(
       (data) => {
-        if (valid) setPlan(data);
+        if (!valid) return;
+        setPlan(data);
+        if (data.files.some((file) => file.changed)) refresh(data.id);
       },
       (reason) => {
         if (valid) setError(String(reason));
@@ -81,20 +88,35 @@ export default function CopyTools({
       valid = false;
       modal.close();
     };
-  }, [operation, moving, from, to, selection.paths]);
+  }, [request, moving, from, to]);
 
   function selectConflicts() {
     setOverwrite(new Set(conflicts.map(({ path }) => path)));
   }
   function close() {
     dialog.current?.close();
-    setOperation(undefined);
+    setRequest(undefined);
     setError('');
     setPlan(undefined);
     setOverwrite(new Set());
   }
+  function cancel() {
+    if (operation && plan?.files.some((file) => file.changed)) {
+      setReport({
+        operation,
+        results: plan.files.map(({ path, changed, error }) => ({
+          path,
+          changed,
+          error,
+          status: changed ? 'skipped' : error ? 'failed' : 'cancelled',
+        })),
+      });
+    }
+    close();
+    restoreFocus();
+  }
   async function execute() {
-    if (!plan || !operation || working || count === 0) return;
+    if (!plan || !operation || working || busy || count === 0) return;
     setProgress(undefined);
     setWorking(true);
     const progress = new Channel<Progress>(setProgress);
@@ -108,27 +130,29 @@ export default function CopyTools({
       setReport({
         operation,
         results: plan.files.map(
-          ({ path, error }) =>
+          ({ path, error, changed }) =>
             byPath.get(path) ?? {
               path,
+              changed,
               error: error || '결과를 확인할 수 없습니다.',
-              status: 'failed',
+              status: changed ? 'skipped' : 'failed',
             },
         ),
       });
     } catch (reason) {
       setReport({
         operation,
-        results: plan.files.map(({ path }) => ({
+        results: plan.files.map(({ path, changed, error }) => ({
           path,
-          status: 'failed',
-          error: String(reason),
+          changed,
+          status: changed ? 'skipped' : 'failed',
+          error: error || String(reason),
         })),
       });
     } finally {
       setWorking(false);
       close();
-      refresh();
+      refresh(plan.id);
     }
   }
   return (
@@ -148,7 +172,9 @@ export default function CopyTools({
                 disabled={busy}
                 title={name}
                 aria-label={name}
-                onClick={() => setOperation(action)}
+                onClick={() =>
+                  setRequest({ action, paths: [...selection.paths] })
+                }
               >
                 {destinationRight ? `${action} →` : `← ${action}`}
               </button>
@@ -171,7 +197,7 @@ export default function CopyTools({
         ref={dialog}
         onCancel={(e) => {
           e.preventDefault();
-          if (!working) close();
+          if (!working) cancel();
         }}
       >
         <h2 id="copy-title">
@@ -277,7 +303,10 @@ export default function CopyTools({
                                 names
                               )}
                               {error ? (
-                                <small role="alert">{error}</small>
+                                <small role="alert">
+                                  {file.changed && '파일 변경 감지 · '}
+                                  {error}
+                                </small>
                               ) : (
                                 !exists && <small>새 파일</small>
                               )}
@@ -298,13 +327,13 @@ export default function CopyTools({
                     : `${operation}할 파일 ${count}개 · ${capacity(total)}`}
                 </span>
               )}
-              <button type="button" disabled={working} onClick={close}>
+              <button type="button" disabled={working} onClick={cancel}>
                 취소
               </button>
               <button
                 className="copy-action"
                 type="button"
-                disabled={working || count === 0}
+                disabled={working || busy || count === 0}
                 onClick={() => void execute()}
               >
                 {operation}

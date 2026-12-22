@@ -80,6 +80,15 @@ async fn execute_copy(
     .await
 }
 #[tauri::command]
+async fn refresh_transfer(
+    state: tauri::State<'_, Copies>,
+    id: u32,
+    left: PathBuf,
+    right: PathBuf,
+) -> Result<diffs::copy::Patch, String> {
+    with_copies(state, move |s| s.refresh_transfer(id, &left, &right)).await
+}
+#[tauri::command]
 fn transfer_control(
     control: tauri::State<'_, std::sync::Arc<diffs::transfer::Control>>,
     id: u32,
@@ -101,6 +110,7 @@ fn main() {
             compare,
             prepare_copy,
             transfer_control,
+            refresh_transfer,
             execute_copy
         ])
         .run(tauri::generate_context!())

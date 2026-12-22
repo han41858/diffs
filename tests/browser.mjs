@@ -383,6 +383,16 @@ async function testFolderRefresh(browser) {
                   return new Promise((resolve, reject) => {
                     mock.pending = { resolve, reject };
                   });
+                case 'refresh_transfer':
+                  mock.patches ??= [];
+                  mock.patches.push(args);
+                  return new Promise((resolve, reject) => {
+                    mock.pending = {
+                      resolve: (rows) =>
+                        resolve({ rows, removed: [], errors: [] }),
+                      reject,
+                    };
+                  });
                 case 'prepare_copy':
                   mock.plans.push(args);
                   return {
@@ -754,8 +764,11 @@ async function testFolderRefresh(browser) {
         await approve.click();
         await assertRefreshing();
         assert.equal(await row('src/z.ts').locator('b').textContent(), '□■');
-        const reversed = [roots[1], roots[0]];
-        assert.deepEqual(await calls(), [roots, roots, reversed]);
+        assert.deepEqual(await calls(), [roots, roots]);
+        assert.deepEqual(
+          await page.evaluate(() => window.folderRefreshMock.patches),
+          [{ id: 4, left: roots[0], right: roots[1] }],
+        );
         assert.deepEqual(
           await page.evaluate(() => window.folderRefreshMock.plans.at(-1)),
           {
@@ -786,7 +799,7 @@ async function testFolderRefresh(browser) {
         assert.ok(listBox && noticeBox);
         assert.ok(noticeBox.y >= listBox.y + listBox.height - 1);
 
-        await respond([...added, file('src/m.ts'), file('src/z.ts', 'left')]);
+        await respond([file('src/m.ts'), file('src/z.ts', 'right')]);
         assert.equal(await row('src/z.ts').locator('b').textContent(), '■□');
         assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
         assert.equal(await focusPath(), 'src/m.ts');
@@ -854,11 +867,8 @@ async function testFolderRefresh(browser) {
         await success.waitFor();
         assert.equal(await focusPath(), 'src/m.ts');
         assert.deepEqual(await listState(), before);
-        await respond([
-          ...added,
-          file('src/m.ts', 'same'),
-          file('src/z.ts', 'left'),
-        ]);
+        await respond([file('src/m.ts', 'same')]);
+        assert.deepEqual(await calls(), [roots, roots]);
         await page.mouse.move(0, 0);
         await success.waitFor({ state: 'hidden' });
         assert.equal(await focusPath(), 'src/m.ts');
