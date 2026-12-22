@@ -563,7 +563,9 @@ async function testFolderRefresh(browser) {
         const moveLeft = transferButton('왼쪽으로 이동');
         const copyRight = transferButton('오른쪽으로 복사');
         const selectLeft = (path) =>
-          row(path).locator('[data-source="left"]').click();
+          list
+            .getByRole('checkbox', { name: `왼쪽 전송 선택: ${path}` })
+            .click();
         const copy = page.getByRole('dialog', { name: '파일 복사 확인' });
         const copyButton = copy.getByRole('button', {
           name: '복사',
@@ -863,7 +865,9 @@ async function testFolderRefresh(browser) {
 
         await page.setViewportSize({ width: 360, height: 640 });
         await swap.click();
-        await target.locator('.right[data-source]').click();
+        await list
+          .getByRole('checkbox', { name: '오른쪽 전송 선택: src/m.ts' })
+          .click();
         await assertTransferTools('왼쪽', 1);
         await swap.click();
         await assertTransferTools('오른쪽', 1);

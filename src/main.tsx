@@ -299,7 +299,6 @@ function Listing({
   refresh?: (beforeReplace: () => void) => void;
 }) {
   const list = useRef<HTMLElement>(null);
-  const beforeClick = useRef<Selection | null>(null);
   const [selection, setSelection] = useState<Selection>({
     side: 'left',
     paths: new Set(),
@@ -340,6 +339,7 @@ function Listing({
     });
   }
   const scroll = useRef({ top: 0, left: 0 });
+  const detailTrigger = useRef<HTMLButtonElement | null>(null);
   const refreshButton = useRef<HTMLButtonElement>(null);
   const restoreRefreshPosition = useRef<(() => void) | null>(null);
 
@@ -351,16 +351,18 @@ function Listing({
       // Capture the latest position, including any navigation during the scan.
       const position = { top: element.scrollTop, left: element.scrollLeft };
       const focused = document.activeElement;
-      const path =
-        focused instanceof HTMLButtonElement &&
-        focused.parentElement === element
-          ? focused.dataset.rowPath
-          : undefined;
+      const controls = focused?.closest('.row-controls');
       const selector = 'button[data-row-path]';
-      const index =
-        path === undefined
-          ? -1
-          : Array.from(element.querySelectorAll(selector)).indexOf(focused!);
+      const trigger =
+        controls?.parentElement === element
+          ? controls.querySelector<HTMLButtonElement>(selector)
+          : null;
+      const path = trigger?.dataset.rowPath;
+      const source =
+        focused instanceof HTMLInputElement ? focused.value : undefined;
+      const index = trigger
+        ? Array.from(element.querySelectorAll(selector)).indexOf(trigger)
+        : -1;
 
       restoreRefreshPosition.current = () => {
         element.scrollTo(position);
@@ -368,10 +370,20 @@ function Listing({
         const displayed = Array.from(
           element.querySelectorAll<HTMLButtonElement>(selector),
         );
-        const row =
-          displayed.find((button) => button.dataset.rowPath === path) ??
-          displayed[Math.min(index, displayed.length - 1)];
-        (row ?? refreshButton.current)?.focus({ preventScroll: true });
+        const match = displayed.find(
+          (button) => button.dataset.rowPath === path,
+        );
+        const row = match ?? displayed[Math.min(index, displayed.length - 1)];
+        const checkbox = source
+          ? Array.from(
+              match?.parentElement?.querySelectorAll<HTMLInputElement>(
+                '.copy-mark',
+              ) ?? [],
+            ).find((input) => input.value === source)
+          : undefined;
+        (checkbox ?? row ?? refreshButton.current)?.focus({
+          preventScroll: true,
+        });
         row?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       };
     });
@@ -405,9 +417,13 @@ function Listing({
     return () => window.removeEventListener('keydown', handleRefresh);
   }, [active, refresh, requestRefresh]);
   useLayoutEffect(() => {
-    if (active) list.current?.scrollTo(scroll.current);
+    if (!active) return;
+    detailTrigger.current?.focus({ preventScroll: true });
+    detailTrigger.current = null;
+    list.current?.scrollTo(scroll.current);
   }, [active]);
-  function openRow(row: Row) {
+  function openRow(row: Row, trigger: HTMLButtonElement) {
+    detailTrigger.current = trigger;
     if (list.current) {
       scroll.current = {
         top: list.current.scrollTop,
@@ -571,120 +587,103 @@ function Listing({
             const Icon = opened ? FolderOpen : Folder;
             const status = swapped ? opposite(r.status) : r.status;
             return (
-              <button
-                className={'row ' + status + (r.folder ? ' directory' : '')}
-                key={r.path}
-                data-row-path={r.path}
-                title={r.error || r.path}
-                aria-expanded={expandable ? opened : undefined}
-                ref={selected === r.path ? selectedRow : undefined}
-                aria-pressed={selected === r.path}
-                onClick={(e) => {
-                  if (e.detail === 1 && e.target instanceof Element) {
-                    beforeClick.current = selection;
-                    const side =
-                      e.target.closest<HTMLElement>('[data-source]')?.dataset
-                        .source;
-                    if (side === 'left' || side === 'right') choose(r, side);
-                  }
-                  select(r.path);
-                  if (expandable && e.detail < 2) toggle(r.path);
-                  if (!expandable && r.folder && r.error) show(r);
-                }}
-                onDoubleClick={() => {
-                  if (!r.folder) {
-                    if (beforeClick.current) setSelection(beforeClick.current);
-                    beforeClick.current = null;
-                    openRow(r);
-                  }
-                }}
-                onKeyDown={(e) => {
-                  if (native && !r.folder && e.key === ' ') {
-                    e.preventDefault();
-                    if (!e.repeat)
-                      choose(r, e.shiftKey !== swapped ? 'right' : 'left');
-                    return;
-                  }
-                  if (e.key === 'Enter' && !r.folder) {
-                    e.preventDefault();
+              <div className="row-controls" key={r.path}>
+                <button
+                  className={'row ' + status + (r.folder ? ' directory' : '')}
+                  data-row-path={r.path}
+                  title={r.error || r.path}
+                  aria-expanded={expandable ? opened : undefined}
+                  ref={selected === r.path ? selectedRow : undefined}
+                  aria-pressed={selected === r.path}
+                  onClick={(e) => {
+                    e.currentTarget.focus({ preventScroll: true });
                     select(r.path);
-                    openRow(r);
-                  }
-                  if (
-                    expandable &&
-                    (e.key === 'ArrowRight' || e.key === 'ArrowLeft')
-                  ) {
-                    e.preventDefault();
-                    if (opened !== (e.key === 'ArrowRight')) toggle(r.path);
-                  }
-                }}
-              >
-                {(['left', 'right'] as const).map((side) => {
-                  const inputSide = swapped ? opposite(side) : side;
-                  const f = r[inputSide];
-                  const dir = inputSide === 'left' ? r.left_dir : r.right_dir;
-                  return (
-                    <div
-                      className={side}
-                      key={side}
-                      data-source={
-                        native && f && !r.error && !r.folder
-                          ? inputSide
-                          : undefined
-                      }
-                      data-picked={
-                        (selection.side === inputSide &&
-                          selection.paths.has(r.path)) ||
-                        undefined
-                      }
-                    >
-                      {(dir ||
-                        f ||
-                        (r.error &&
-                          !r.left &&
-                          !r.right &&
-                          !r.folder &&
-                          side === 'left')) && (
-                        <span
-                          className="entry"
-                          style={{ paddingLeft: r.depth * 18 }}
-                        >
-                          {dir && expandable ? (
-                            <Arrow size={15} />
-                          ) : native && f && !r.folder && !r.error ? (
-                            <span
-                              className="copy-mark"
-                              aria-label={
-                                (side === 'left' ? '왼쪽' : '오른쪽') +
-                                (selection.side === inputSide &&
-                                selection.paths.has(r.path)
-                                  ? ' 복사 선택됨'
-                                  : ' 복사 선택')
-                              }
-                            >
-                              {selection.side === inputSide &&
-                              selection.paths.has(r.path)
-                                ? '✓'
-                                : ''}
-                            </span>
-                          ) : (
-                            <i />
-                          )}
-                          {dir ? <Icon size={16} /> : <FileText size={15} />}
-                          <span>{r.name}</span>
-                        </span>
-                      )}
-                      {f && (
-                        <>
-                          <span>{f.size.toLocaleString()}</span>
-                          <span>{date(f.modified)}</span>
-                        </>
-                      )}
-                    </div>
-                  );
-                })}
-                <b title={r.error || modes[status]}>{glyph[status]}</b>
-              </button>
+                    if (expandable && e.detail < 2) toggle(r.path);
+                    if (!expandable && r.folder && r.error) show(r);
+                  }}
+                  onDoubleClick={(e) => {
+                    if (!r.folder) openRow(r, e.currentTarget);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !r.folder) {
+                      e.preventDefault();
+                      select(r.path);
+                      openRow(r, e.currentTarget);
+                    }
+                    if (
+                      expandable &&
+                      (e.key === 'ArrowRight' || e.key === 'ArrowLeft')
+                    ) {
+                      e.preventDefault();
+                      if (opened !== (e.key === 'ArrowRight')) toggle(r.path);
+                    }
+                  }}
+                >
+                  {(['left', 'right'] as const).map((side) => {
+                    const inputSide = swapped ? opposite(side) : side;
+                    const f = r[inputSide];
+                    const dir = inputSide === 'left' ? r.left_dir : r.right_dir;
+                    return (
+                      <div
+                        className={side}
+                        key={side}
+                        data-picked={
+                          (selection.side === inputSide &&
+                            selection.paths.has(r.path)) ||
+                          undefined
+                        }
+                      >
+                        {(dir ||
+                          f ||
+                          (r.error &&
+                            !r.left &&
+                            !r.right &&
+                            !r.folder &&
+                            side === 'left')) && (
+                          <span
+                            className="entry"
+                            style={{ paddingLeft: r.depth * 18 }}
+                          >
+                            {dir && expandable ? <Arrow size={15} /> : <i />}
+                            {dir ? <Icon size={16} /> : <FileText size={15} />}
+                            <span>{r.name}</span>
+                          </span>
+                        )}
+                        {f && (
+                          <>
+                            <span>{f.size.toLocaleString()}</span>
+                            <span>{date(f.modified)}</span>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                  <b title={r.error || modes[status]}>{glyph[status]}</b>
+                </button>
+                {native &&
+                  !r.folder &&
+                  !r.error &&
+                  (['left', 'right'] as const).map((side) => {
+                    const inputSide = swapped ? opposite(side) : side;
+                    if (!r[inputSide]) return null;
+                    return (
+                      <input
+                        key={side}
+                        type="checkbox"
+                        className={`copy-mark ${side}`}
+                        style={{ marginInlineStart: 14 + r.depth * 18 }}
+                        value={inputSide}
+                        aria-label={`${side === 'left' ? '왼쪽' : '오른쪽'} 전송 선택: ${r.path}`}
+                        aria-disabled={busy}
+                        checked={
+                          selection.side === inputSide &&
+                          selection.paths.has(r.path)
+                        }
+                        onChange={() => choose(r, inputSide)}
+                      />
+                    );
+                  })}
+              </div>
             );
           })
         )}
