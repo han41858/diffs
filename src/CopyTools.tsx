@@ -5,7 +5,6 @@ import TransferNotice, {
 import TransferProgress, { capacity, type Progress } from './TransferProgress';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { X } from 'lucide-react';
 
 type Choice = {
   size: number;
@@ -127,8 +126,11 @@ export default function CopyTools({
   }
   return (
     <>
-      {selection.paths.size > 0 ? (
-        <div className="copy-bar">
+      {selection.paths.size > 0 && (
+        <div
+          className="copy-bar"
+          data-source={destinationRight ? 'left' : 'right'}
+        >
           {(['복사', '이동'] as const).map((action) => {
             const name = `${destination}으로 ${action}`;
             return (
@@ -146,14 +148,9 @@ export default function CopyTools({
             );
           })}
           <span aria-live="polite">{selection.paths.size}개 선택</span>
-          <button onClick={clear} aria-label="복사 선택 해제">
-            <X size={15} />
+          <button type="button" onClick={clear} aria-label="복사 선택 해제">
+            선택 취소
           </button>
-        </div>
-      ) : (
-        <div className="copy-hint">
-          복사하거나 이동할 파일의 왼쪽 또는 오른쪽 칸을 선택하세요. 같은 쪽에서
-          여러 개를 선택할 수 있습니다.
         </div>
       )}
       <TransferNotice
