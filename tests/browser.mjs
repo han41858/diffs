@@ -332,6 +332,8 @@ async function testFolderRefresh(browser) {
     ['Win32', 'Control+r'],
   ]) {
     const page = await browser.newPage();
+    if (platform === 'MacIntel')
+      await page.setViewportSize({ width: 760, height: 500 });
     try {
       page.setDefaultTimeout(12000);
       await page.addInitScript(
@@ -392,7 +394,13 @@ async function testFolderRefresh(browser) {
                         size: 3,
                         exists: path === 'src/m.ts',
                       };
-                      if (args.moving) return choice;
+                      if (args.moving || mock.executions.length) {
+                        choice.exists = [
+                          'src/m.ts',
+                          'src/filler-0.ts',
+                        ].includes(path);
+                        return choice;
+                      }
                       if (path === 'src/m.ts') choice.target = 'src/M.ts';
                       if (path === 'src/a.ts') {
                         choice.exists = true;
@@ -411,13 +419,22 @@ async function testFolderRefresh(browser) {
                     id: args.id,
                     overwrite: args.overwrite,
                   });
+                  const plan = mock.plans[args.id - 1];
+                  if (!plan.moving) {
+                    return plan.paths.map((path) => ({
+                      path,
+                      status: 'copied',
+                    }));
+                  }
                   return [
                     { path: 'src/z.ts', status: 'moved' },
+                    { path: 'src/filler-0.ts', status: 'skipped' },
                     {
                       path: 'src/m.ts',
                       status: 'failed',
                       error: '원본 제거 실패. 양쪽에 파일이 남았습니다.',
                     },
+                    { path: 'src/filler-1.ts', status: 'cancelled' },
                   ];
                 default:
                   throw Error(`예상하지 않은 Tauri 명령: ${command}`);
@@ -480,7 +497,7 @@ async function testFolderRefresh(browser) {
       assert.equal(await progress.count(), 0);
       await row('src').click();
       const target = row('src/m.ts');
-      await target.click();
+      await target.locator('b').click();
       const rowIndex = () =>
         target.evaluate((element) =>
           Array.from(element.parentElement.children).indexOf(element),
@@ -616,17 +633,20 @@ async function testFolderRefresh(browser) {
         await page.getByRole('button', { name: '복사 선택 해제' }).click();
 
         await selectLeft('src/z.ts');
+        await selectLeft('src/filler-0.ts');
         await selectLeft('src/m.ts');
+        await selectLeft('src/filler-1.ts');
+        await target.locator('b').click();
         const swap = page.getByRole('button', { name: '좌우 바꾸기' });
         const dialog = page.getByRole('dialog', { name: '파일 이동 확인' });
         const approve = dialog.getByRole('button', {
           name: '이동',
           exact: true,
         });
-        await assertTransferTools('오른쪽', 2);
+        await assertTransferTools('오른쪽', 4);
         await moveRight.click();
         await dialog.getByText(moveNotice).waitFor();
-        await dialog.getByText('이동할 파일 1개 · 3 B').waitFor();
+        await dialog.getByText('이동할 파일 2개 · 6 B').waitFor();
         assert.equal(await approve.isEnabled(), true);
         assert.deepEqual(
           await dialog.locator('p bdi').allTextContents(),
@@ -641,13 +661,25 @@ async function testFolderRefresh(browser) {
         );
 
         await swap.click();
-        await assertTransferTools('왼쪽', 2);
+        await assertTransferTools('왼쪽', 4);
         assert.equal(await moveRight.count(), 0);
+        await list.evaluate((element) => {
+          element.scrollTop = element.scrollHeight;
+        });
+        const listState = () =>
+          list.evaluate((element) => ({
+            width: element.clientWidth,
+            height: element.clientHeight,
+            top: element.scrollTop,
+            left: element.scrollLeft,
+          }));
+        const before = await listState();
+        assert.ok(before.top > 0);
         await moveLeft.click();
         await dialog
           .getByRole('checkbox', { name: 'src/m.ts 덮어쓰기' })
           .check();
-        await dialog.getByText('이동할 파일 2개 · 6 B').waitFor();
+        await dialog.getByText('이동할 파일 3개 · 9 B').waitFor();
         await approve.click();
         await assertRefreshing();
         assert.equal(await row('src/z.ts').locator('b').textContent(), '□■');
@@ -658,7 +690,12 @@ async function testFolderRefresh(browser) {
           {
             from: roots[0],
             to: roots[1],
-            paths: ['src/z.ts', 'src/m.ts'],
+            paths: [
+              'src/z.ts',
+              'src/filler-0.ts',
+              'src/m.ts',
+              'src/filler-1.ts',
+            ],
             moving: true,
           },
         );
@@ -666,20 +703,96 @@ async function testFolderRefresh(browser) {
           await page.evaluate(() => window.folderRefreshMock.executions),
           [{ id: 4, overwrite: ['src/m.ts'] }],
         );
+        const notice = page.locator('.transfer-notice');
+        const mixed = notice.getByRole('status').filter({
+          hasText: /^이동 결과 · 성공 1개 · 건너뜀 1개 · 실패 1개 · 취소 1개$/,
+        });
+        await mixed.waitFor();
+        assert.deepEqual(await listState(), before);
+        assert.equal(await focusPath(), 'src/m.ts');
+        const listBox = await list.boundingBox();
+        const noticeBox = await notice.boundingBox();
+        assert.ok(listBox && noticeBox);
+        assert.ok(noticeBox.y >= listBox.y + listBox.height - 1);
+
         await respond([...added, file('src/m.ts'), file('src/z.ts', 'left')]);
         assert.equal(await row('src/z.ts').locator('b').textContent(), '■□');
         assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
         assert.equal(await focusPath(), 'src/m.ts');
-        const result = page.locator('.copy-results');
-        await result.getByText('이동 결과 · 2개').waitFor();
+        assert.deepEqual(await listState(), before);
+        await page.mouse.move(0, 0);
+        await new Promise((resolve) => setTimeout(resolve, 5200));
+        assert.equal(await mixed.isVisible(), true);
+
+        const detailButton = notice.getByRole('button', { name: '상세 보기' });
+        await page.getByRole('button', { name: '복사 선택 해제' }).focus();
+        await page.keyboard.press('Tab');
+        const isFocused = (locator) =>
+          locator.evaluate((element) => element === document.activeElement);
+        assert.equal(await isFocused(detailButton), true);
+        await page.keyboard.press('Enter');
+        const result = page.getByRole('dialog', { name: '이동 결과 상세' });
+        for (const text of [
+          '성공 src/z.ts',
+          '실패 src/m.ts',
+          '건너뜀 src/filler-0.ts',
+          '취소 src/filler-1.ts',
+        ]) {
+          await result
+            .getByRole('listitem')
+            .filter({ hasText: text })
+            .waitFor();
+        }
         await result
           .getByRole('listitem')
-          .filter({ hasText: '성공 src/z.ts' })
+          .filter({ hasText: '실패 src/m.ts' })
+          .getByText('원본 제거 실패. 양쪽에 파일이 남았습니다.')
           .waitFor();
-        await result
-          .getByRole('listitem')
-          .filter({ hasText: '양쪽에 파일이 남았습니다.' })
-          .waitFor();
+        await page.keyboard.press('Escape');
+        await result.waitFor({ state: 'hidden' });
+        assert.equal(await isFocused(detailButton), true);
+        await page.keyboard.press('Tab');
+        const closeResult = notice.getByRole('button', {
+          name: '이동 결과 닫기',
+        });
+        assert.equal(await isFocused(closeResult), true);
+        await page.keyboard.press('Enter');
+        await mixed.waitFor({ state: 'hidden' });
+        assert.equal(await focusPath(), 'src/m.ts');
+        assert.deepEqual(await listState(), before);
+
+        await page.getByRole('button', { name: '왼쪽으로 복사' }).click();
+        const copyDialog = page.getByRole('dialog', { name: '파일 복사 확인' });
+        for (const path of ['src/m.ts', 'src/filler-0.ts']) {
+          await copyDialog
+            .getByRole('checkbox', { name: `${path} 덮어쓰기` })
+            .check();
+        }
+        await copyDialog
+          .getByRole('button', { name: '복사', exact: true })
+          .click();
+        await assertRefreshing();
+        assert.deepEqual(
+          await page.evaluate(() =>
+            window.folderRefreshMock.plans.at(-1).paths.slice().sort(),
+          ),
+          ['src/filler-0.ts', 'src/filler-1.ts', 'src/m.ts'],
+        );
+        const success = notice.getByRole('status').filter({
+          hasText: /^3개 복사 완료$/,
+        });
+        await success.waitFor();
+        assert.equal(await focusPath(), 'src/m.ts');
+        assert.deepEqual(await listState(), before);
+        await respond([
+          ...added,
+          file('src/m.ts', 'same'),
+          file('src/z.ts', 'left'),
+        ]);
+        await page.mouse.move(0, 0);
+        await success.waitFor({ state: 'hidden' });
+        assert.equal(await focusPath(), 'src/m.ts');
+        assert.deepEqual(await listState(), before);
         await assertGlob(page, 'Include', '**/*.ts');
 
         await swap.click();
@@ -697,7 +810,7 @@ async function testFolderRefresh(browser) {
       await page.getByRole('button', { name: /^상태:/ }).click();
       await page.getByRole('menuitemradio', { name: /차이만/ }).click();
       await row('docs').click();
-      await target.click();
+      await target.locator('b').click();
       await page.getByRole('button', { name: '좌우 바꾸기' }).click();
       const scrollTop = await list.evaluate((element) => {
         element.scrollTop = 160;

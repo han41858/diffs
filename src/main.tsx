@@ -495,6 +495,11 @@ function Listing({
     if (filtering) setCollapsed(new Set(value ? [] : folders));
     else setOpen(new Set(value ? folders : []));
   }
+  function restoreListFocus() {
+    (selectedRow.current ?? refreshButton.current)?.focus({
+      preventScroll: true,
+    });
+  }
   return (
     <>
       <div className="tools">
@@ -537,13 +542,9 @@ function Listing({
           swapped={swapped}
           busy={busy}
           clear={() => setSelection({ ...selection, paths: new Set() })}
+          restoreFocus={restoreListFocus}
           refresh={() => {
-            const focus = Array.from(
-              list.current?.querySelectorAll<HTMLButtonElement>(
-                'button[data-row-path]',
-              ) ?? [],
-            ).find((row) => row.dataset.rowPath === selected);
-            (focus ?? refreshButton.current)?.focus({ preventScroll: true });
+            restoreListFocus();
             requestRefresh();
           }}
         />
@@ -1101,7 +1102,10 @@ function App() {
       )}
       {!home && feedback}
       {rows && (
-        <div className="folder" hidden={detail}>
+        <div
+          className={native ? 'folder native-folder' : 'folder'}
+          hidden={detail}
+        >
           <Listing
             roots={[pair[0]!.path, pair[1]!.path]}
             rows={rows}
