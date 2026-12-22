@@ -518,8 +518,8 @@ button.copy-action:not(.row, .zone-trigger):hover {
   top: 0;
   background: #f4f6fa;
 }
-.copy-files th:first-child,
-.copy-files td:first-child {
+.copy-files th:first-child:not(:only-child),
+.copy-files td:first-child:not(:only-child) {
   width: 1%;
   text-align: center;
   white-space: nowrap;

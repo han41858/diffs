@@ -89,10 +89,10 @@ export async function testCopy(browser, url) {
     await row('src/a').locator('.right').click();
     assert.equal(await page.locator('.copy-bar').count(), 0);
     await row('src/b').locator('.right').click();
-    const left = button('← 왼쪽으로 복사');
+    const left = button('왼쪽으로 복사');
     await left.waitFor();
     await button('좌우 바꾸기').click();
-    const right = button('오른쪽으로 복사 →');
+    const right = button('오른쪽으로 복사');
     await right.click();
     await page.getByRole('dialog').getByText('복사할 파일 없음').waitFor();
     assert.equal(await button('복사').isDisabled(), true);
@@ -158,6 +158,9 @@ export async function testCopy(browser, url) {
     await row('src/a').focus();
     await page.keyboard.press('Space');
     await right.click();
+    await dialog.getByText('복사할 파일 1개 · 1 KiB').waitFor();
+    assert.equal(await dialog.locator('.copy-overwrite-hint').count(), 0);
+    assert.equal(await dialog.getByRole('columnheader').count(), 1);
     await button('복사').click();
     await button('일시중지').click();
     await button('계속').waitFor();

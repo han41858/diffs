@@ -504,11 +504,35 @@ async function testFolderRefresh(browser) {
       assert.equal(await focusPath(), 'src/m.ts');
       if (platform === 'MacIntel') {
         await setGlob(page, 'Include', '**/*.ts');
+        const toolbar = page.locator('.copy-bar');
+        const transferButton = (name) =>
+          toolbar.getByRole('button', { name, exact: true });
+        async function assertTransferTools(destination, count) {
+          const selectionCount = toolbar.getByText(`${count}개 선택`, {
+            exact: true,
+          });
+          await selectionCount.waitFor();
+          assert.equal(
+            await selectionCount.evaluate(
+              (element) => !element.closest('button'),
+            ),
+            true,
+          );
+          const right = destination === '오른쪽';
+          for (const action of ['복사', '이동']) {
+            const name = `${destination}으로 ${action}`;
+            const button = transferButton(name);
+            const text = right ? `${action} →` : `← ${action}`;
+            await button.waitFor();
+            assert.equal(await button.innerText(), text);
+            assert.equal(await button.getAttribute('title'), name);
+          }
+        }
+        const moveRight = transferButton('오른쪽으로 이동');
+        const moveLeft = transferButton('왼쪽으로 이동');
+        const copyRight = transferButton('오른쪽으로 복사');
         const selectLeft = (path) =>
           row(path).locator('[data-source="left"]').click();
-        const copyRight = page.getByRole('button', {
-          name: '오른쪽으로 복사 →',
-        });
         const copy = page.getByRole('dialog', { name: '파일 복사 확인' });
         const copyButton = copy.getByRole('button', {
           name: '복사',
@@ -593,16 +617,13 @@ async function testFolderRefresh(browser) {
 
         await selectLeft('src/z.ts');
         await selectLeft('src/m.ts');
-        const moveRight = page.getByRole('button', {
-          name: '오른쪽으로 이동 →',
-        });
-        const moveLeft = page.getByRole('button', { name: '← 왼쪽으로 이동' });
         const swap = page.getByRole('button', { name: '좌우 바꾸기' });
         const dialog = page.getByRole('dialog', { name: '파일 이동 확인' });
         const approve = dialog.getByRole('button', {
           name: '이동',
           exact: true,
         });
+        await assertTransferTools('오른쪽', 2);
         await moveRight.click();
         await dialog.getByText(moveNotice).waitFor();
         await dialog.getByText('이동할 파일 1개 · 3 B').waitFor();
@@ -620,7 +641,7 @@ async function testFolderRefresh(browser) {
         );
 
         await swap.click();
-        await moveLeft.waitFor();
+        await assertTransferTools('왼쪽', 2);
         assert.equal(await moveRight.count(), 0);
         await moveLeft.click();
         await dialog
@@ -660,6 +681,12 @@ async function testFolderRefresh(browser) {
           .filter({ hasText: '양쪽에 파일이 남았습니다.' })
           .waitFor();
         await assertGlob(page, 'Include', '**/*.ts');
+
+        await swap.click();
+        await target.locator('.right[data-source]').click();
+        await assertTransferTools('왼쪽', 1);
+        await swap.click();
+        await assertTransferTools('오른쪽', 1);
         continue;
       }
 

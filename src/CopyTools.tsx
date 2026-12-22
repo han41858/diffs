@@ -51,6 +51,7 @@ export default function CopyTools({
   }>();
   const [overwrite, setOverwrite] = useState(new Set<string>());
   const [progress, setProgress] = useState<Progress>();
+  const hasConflicts = plan?.files.some((file) => file.exists && !file.error);
   let count = 0;
   let total = 0;
   for (const file of plan?.files ?? []) {
@@ -60,8 +61,8 @@ export default function CopyTools({
   }
   const left = selection.side === 'left';
   const [from, to] = left ? roots : [roots[1], roots[0]];
-  const direction = (action: string) =>
-    left !== swapped ? `오른쪽으로 ${action} →` : `← 왼쪽으로 ${action}`;
+  const destinationRight = left !== swapped;
+  const destination = destinationRight ? '오른쪽' : '왼쪽';
   const moving = operation === '이동';
   useLayoutEffect(() => {
     if (!operation) return;
@@ -136,22 +137,22 @@ export default function CopyTools({
     <>
       {selection.paths.size > 0 ? (
         <div className="copy-bar">
-          <button
-            type="button"
-            className="copy-action"
-            disabled={busy}
-            onClick={() => setOperation('복사')}
-          >
-            {direction('복사')}
-          </button>
-          <button
-            type="button"
-            className="copy-action"
-            disabled={busy}
-            onClick={() => setOperation('이동')}
-          >
-            {direction('이동')}
-          </button>
+          {(['복사', '이동'] as const).map((action) => {
+            const name = `${destination}으로 ${action}`;
+            return (
+              <button
+                key={action}
+                type="button"
+                className="copy-action"
+                disabled={busy}
+                title={name}
+                aria-label={name}
+                onClick={() => setOperation(action)}
+              >
+                {destinationRight ? `${action} →` : `← ${action}`}
+              </button>
+            );
+          })}
           <span aria-live="polite">{selection.paths.size}개 선택</span>
           <button onClick={clear} aria-label="복사 선택 해제">
             <X size={15} />
@@ -223,35 +224,39 @@ export default function CopyTools({
               <p role="status">파일 확인 중…</p>
             ) : (
               <>
-                <p className="copy-overwrite-hint">
-                  기존 파일은 기본으로 건너뜁니다. 덮어쓸 파일만 체크하세요.
-                </p>
+                {hasConflicts && (
+                  <p className="copy-overwrite-hint">
+                    기존 파일은 기본으로 건너뜁니다. 덮어쓸 파일만 체크하세요.
+                  </p>
+                )}
                 <div className="copy-files">
                   <table>
                     <thead>
                       <tr>
-                        <th scope="col">덮어쓰기</th>
+                        {hasConflicts && <th scope="col">덮어쓰기</th>}
                         <th scope="col">파일</th>
                       </tr>
                     </thead>
                     <tbody>
                       {plan.files.map(({ path, target, exists, error }) => (
                         <tr key={path}>
-                          <td>
-                            {exists && !error && (
-                              <input
-                                type="checkbox"
-                                checked={overwrite.has(path)}
-                                aria-label={path + ' 덮어쓰기'}
-                                onChange={(e) => {
-                                  const next = new Set(overwrite);
-                                  if (e.target.checked) next.add(path);
-                                  else next.delete(path);
-                                  setOverwrite(next);
-                                }}
-                              />
-                            )}
-                          </td>
+                          {hasConflicts && (
+                            <td>
+                              {exists && !error && (
+                                <input
+                                  type="checkbox"
+                                  checked={overwrite.has(path)}
+                                  aria-label={path + ' 덮어쓰기'}
+                                  onChange={(e) => {
+                                    const next = new Set(overwrite);
+                                    if (e.target.checked) next.add(path);
+                                    else next.delete(path);
+                                    setOverwrite(next);
+                                  }}
+                                />
+                              )}
+                            </td>
+                          )}
                           <td>
                             <bdi>{path}</bdi>
                             {path !== target && (
