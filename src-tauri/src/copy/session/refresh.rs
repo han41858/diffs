@@ -12,7 +12,7 @@ use std::{
 pub struct Patch {
     pub rows: Vec<Row>,
     pub removed: Vec<String>,
-    pub errors: Vec<String>,
+    pub errors: Vec<(String, String)>,
 }
 
 enum Entry {
@@ -114,7 +114,7 @@ impl Copies {
             let row = match read_row([&pair[first], &pair[1 - first]], &key) {
                 Ok(row) => row,
                 Err(e) => {
-                    patch.errors.push(format!("{key}: {e}"));
+                    patch.errors.push((key, e));
                     continue;
                 }
             };

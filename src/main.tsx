@@ -817,24 +817,36 @@ function App() {
           const patch = await invoke<{
             rows: Row[];
             removed: string[];
-            errors: string[];
+            errors: [string, string][];
           }>('refresh_transfer', {
             id: refresh.transferId,
             left: a.path,
             right: b.path,
           });
           if (id !== generation.current) return;
-          if (patch.rows.length || patch.removed.length) {
+          if (
+            patch.rows.length ||
+            patch.removed.length ||
+            patch.errors.length
+          ) {
             refresh.beforeReplace();
             setRows((current) => {
               if (!current) return current;
               const byPath = new Map(current.map((row) => [row.path, row]));
               for (const path of patch.removed) byPath.delete(path);
               for (const row of patch.rows) byPath.set(row.path, row);
+              for (const [path, error] of patch.errors) {
+                const row = byPath.get(path);
+                if (row) byPath.set(path, { ...row, status: 'error', error });
+              }
               return [...byPath.values()];
             });
           }
-          fail(patch.errors.join(' · '));
+          fail(
+            patch.errors
+              .map(([path, error]) => path + ': ' + error)
+              .join(' · '),
+          );
           return;
         }
         const result = await (refresh?.swapped ? compare(b, a) : compare(a, b));

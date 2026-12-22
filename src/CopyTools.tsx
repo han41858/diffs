@@ -104,12 +104,9 @@ export default function CopyTools({
     if (operation && plan?.files.some((file) => file.changed)) {
       setReport({
         operation,
-        results: plan.files.map(({ path, changed, error }) => ({
-          path,
-          changed,
-          error,
-          status: changed ? 'skipped' : error ? 'failed' : 'cancelled',
-        })),
+        results: plan.files
+          .filter((file) => file.changed)
+          .map(({ path, error }) => ({ path, error, status: 'detected' })),
       });
     }
     close();

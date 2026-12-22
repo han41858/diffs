@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 
 export type TransferResult = {
   path: string;
-  status: 'copied' | 'moved' | 'failed' | 'skipped' | 'cancelled';
+  status: 'copied' | 'moved' | 'failed' | 'skipped' | 'cancelled' | 'detected';
   error?: string;
   changed?: boolean;
 };
@@ -13,6 +13,7 @@ export type TransferReport = {
 };
 
 const labels = {
+  detected: '파일 변경 감지',
   copied: '성공',
   moved: '성공',
   skipped: '건너뜀',
@@ -35,10 +36,13 @@ export default function TransferNotice({
   const [detailsOpen, setDetailsOpen] = useState(false);
   const visible = Boolean(report?.results.length);
   const counts = { 성공: 0, 건너뜀: 0, 실패: 0, 취소: 0 };
-  for (const result of report?.results ?? []) counts[labels[result.status]]++;
+  for (const result of report?.results ?? [])
+    if (result.status !== 'detected') counts[labels[result.status]]++;
   const allSucceeded = visible && counts.성공 === report?.results.length;
   let summary = '';
-  if (report && visible) {
+  if (visible && report?.results.every((item) => item.status === 'detected')) {
+    summary = '파일 변경 감지 · 전송을 시작하지 않았습니다';
+  } else if (report && visible) {
     summary = allSucceeded
       ? `${counts.성공}개 ${report.operation} 완료`
       : [

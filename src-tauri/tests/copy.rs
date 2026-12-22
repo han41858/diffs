@@ -291,10 +291,7 @@ fn refuses_redirected_destination() {
         "failed"
     );
     let patch = c.refresh_transfer(id, &a, &b).unwrap();
-    assert!(patch
-        .errors
-        .iter()
-        .any(|err| err.starts_with("nested/file:")));
+    assert!(patch.errors.iter().any(|(path, _)| path == "nested/file"));
     assert!(!outside.join("file").exists());
 }
 
@@ -532,7 +529,7 @@ fn refresh_keeps_independent_results_when_a_parent_becomes_a_link() {
     fs::rename(b.join("dir"), tmp.path().join("outside")).unwrap();
     std::os::unix::fs::symlink(tmp.path().join("outside"), b.join("dir")).unwrap();
     let patch = c.refresh_transfer(id, &a, &b).unwrap();
-    assert!(patch.errors.iter().any(|s| s.starts_with("dir/file:")));
+    assert!(patch.errors.iter().any(|(path, _)| path == "dir/file"));
     assert_eq!(patch.rows.len(), 1);
     assert_eq!(patch.rows[0].path, "ok");
 }
