@@ -94,7 +94,8 @@ export async function testCopy(browser, url) {
     await button('좌우 바꾸기').click();
     const right = button('오른쪽으로 복사 →');
     await right.click();
-    await page.getByText('건너뛰기', { exact: true }).waitFor();
+    await page.getByRole('dialog').getByText('복사할 파일 없음').waitFor();
+    assert.equal(await button('복사').isDisabled(), true);
     assert.deepEqual(await page.evaluate(() => window.copyMock.calls[0]), {
       from: '/right',
       to: '/left',
@@ -112,7 +113,7 @@ export async function testCopy(browser, url) {
     await right.click();
     const dialog = page.getByRole('dialog');
     await dialog.getByText('src/B', { exact: true }).waitFor();
-    await dialog.getByText('복사 용량 1 KiB').waitFor();
+    await dialog.getByText('복사할 파일 1개 · 1 KiB').waitFor();
     const overwrite = dialog.getByRole('checkbox', { name: 'src/b 덮어쓰기' });
     assert.equal(await overwrite.isChecked(), false);
     await overwrite.check();
@@ -124,8 +125,8 @@ export async function testCopy(browser, url) {
     await right.click();
     assert.equal(await overwrite.isChecked(), false);
     await overwrite.check();
-    await dialog.getByText('복사 용량 2 KiB').waitFor();
-    await button('복사 실행').click();
+    await dialog.getByText('복사할 파일 2개 · 2 KiB').waitFor();
+    await button('복사').click();
     await dialog.getByText(/1 KiB \/ 2 KiB.*50%/).waitFor();
     await button('일시중지').click();
     await button('계속').click();
@@ -157,7 +158,7 @@ export async function testCopy(browser, url) {
     await row('src/a').focus();
     await page.keyboard.press('Space');
     await right.click();
-    await button('복사 실행').click();
+    await button('복사').click();
     await button('일시중지').click();
     await button('계속').waitFor();
     await button('취소').click();
