@@ -192,11 +192,17 @@ button:not(.row, .zone-trigger):hover {
   overflow: auto;
   background: white;
 }
-.row {
+.row,
+.row-controls {
   display: grid;
   grid-template-columns: 1fr 48px 1fr;
   min-width: 840px;
   width: 100%;
+}
+.row-controls > .row {
+  grid-area: 1 / 1 / 2 / -1;
+}
+.row {
   gap: 0;
   text-align: left;
   padding: 0;
@@ -255,6 +261,7 @@ button:not(.row, .zone-trigger):hover {
 .heading {
   background: #f4f6fa;
   position: sticky;
+  z-index: 1;
   top: 0;
   font-size: 12px;
 }
@@ -420,34 +427,34 @@ button.row:hover {
   text-overflow: ellipsis;
 }
 
-.row [data-source] {
-  cursor: pointer;
-}
-.row .copy-mark {
-  flex: 0 0 15px;
+.row-controls > .copy-mark {
+  position: relative;
+  grid-row: 1;
+  place-self: center start;
   width: 15px;
   height: 15px;
-  border: 1px solid #a2acbc;
-  border-radius: 4px;
-  line-height: 13px;
-  text-align: center;
-  font-size: 12px;
-  background: white;
+  margin: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.row-controls > .copy-mark.left {
+  grid-column: 1;
+  accent-color: var(--blue-ink);
+}
+.row-controls > .copy-mark.right {
+  grid-column: 3;
+  accent-color: var(--orange-ink);
+}
+.row-controls > .copy-mark[aria-disabled='true'] {
+  cursor: not-allowed;
 }
 .row .left[data-picked] {
   background: #dceaff;
   box-shadow: inset 3px 0 var(--blue);
-  --pick: var(--blue-ink);
 }
 .row .right[data-picked] {
   background: #ffe9d4;
   box-shadow: inset -3px 0 var(--orange);
-  --pick: var(--orange-ink);
-}
-.row [data-picked] .copy-mark {
-  background: var(--pick);
-  border-color: var(--pick);
-  color: white;
 }
 .copy-dialog footer {
   display: flex;

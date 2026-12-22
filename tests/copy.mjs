@@ -45,7 +45,23 @@ export async function testCopy(browser, url) {
                 },
                 { path: 'src/b', left: info, right: info, status: 'changed' },
                 { path: 'src/c', left: info, right: info, status: 'changed' },
+                ...Array.from({ length: 32 }, (_, i) => ({
+                  path: `src/0-${i}`,
+                  left: info,
+                  right: info,
+                  status: 'changed',
+                })),
+                { path: 'src/hidden', left: info, right: info, status: 'same' },
+                {
+                  path: 'other',
+                  left_dir: true,
+                  right_dir: true,
+                  status: 'same',
+                },
+                { path: 'other/nested', left: info, status: 'left' },
               ];
+            case 'read_text':
+              return args.path.startsWith('/left/') ? 'left' : 'right';
             case 'prepare_copy':
               mock.calls.push(args);
               return {
@@ -85,11 +101,72 @@ export async function testCopy(browser, url) {
       await button('폴더 선택').click();
     }
     const row = (path) => page.locator('[data-row-path="' + path + '"]');
+    const list = page.locator('.list');
+    const checkbox = (side, path) =>
+      list.getByRole('checkbox', { name: `${side} 전송 선택: ${path}` });
+    const name = (file) =>
+      row(`src/${file}`).locator('.right').getByText(file, { exact: true });
+    const focusPath = () =>
+      page.evaluate(() => document.activeElement?.dataset.rowPath);
+    const scroll = () =>
+      list.evaluate((element) => [element.scrollLeft, element.scrollTop]);
     await row('src').click();
+    assert.equal(
+      await list.getByRole('checkbox', { name: /: src$/ }).count(),
+      0,
+    );
+    assert.equal(await checkbox('오른쪽', 'src/a').count(), 0);
     await row('src/a').locator('.right').click();
+    await name('b').click();
+    assert.equal(await focusPath(), 'src/b');
+    assert.equal(await checkbox('오른쪽', 'src/b').isChecked(), false);
+    await row('src/b').press('Space');
     assert.equal(await page.locator('.copy-bar').count(), 0);
-    await row('src/b').locator('.right').click();
+    await checkbox('오른쪽', 'src/b').click();
+    assert.equal(await checkbox('오른쪽', 'src/b').isChecked(), true);
     const left = button('왼쪽으로 복사');
+    await page.getByRole('button', { name: /^상태:/ }).click();
+    await page.getByRole('menuitemradio', { name: /차이만/ }).click();
+    await row('other').click();
+    assert.equal(await row('other').getAttribute('aria-expanded'), 'false');
+    await list.evaluate((element) => {
+      window.copyMock.pickChanges = 0;
+      new MutationObserver((records) => {
+        window.copyMock.pickChanges += records.length;
+      }).observe(element, {
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['data-picked'],
+      });
+    });
+    for (const [file, checked] of [
+      ['b', true],
+      ['c', false],
+    ]) {
+      const path = `src/${file}`;
+      await name(file).click();
+      assert.equal(await focusPath(), path);
+      assert.equal(await checkbox('오른쪽', path).isChecked(), checked);
+      const before = await scroll();
+      assert.ok(before[1] > 0);
+      if (checked) await name(file).dblclick({ delay: 100 });
+      else await row(path).press('Enter');
+      await list.waitFor({ state: 'hidden' });
+      await page.getByText('1 / 1', { exact: true }).waitFor();
+      if (checked) await button('뒤로 가기').click();
+      else await page.keyboard.press('Escape');
+      await list.waitFor();
+      assert.equal(await focusPath(), path);
+      assert.deepEqual(await scroll(), before);
+      assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
+      assert.equal(await row('other').getAttribute('aria-expanded'), 'false');
+      assert.equal(await row('src/hidden').count(), 0);
+      assert.equal(await checkbox('오른쪽', path).isChecked(), checked);
+      assert.equal(await checkbox('오른쪽', 'src/b').isChecked(), true);
+      assert.equal(await page.evaluate(() => window.copyMock.pickChanges), 0);
+    }
+    await page.getByRole('button', { name: /^상태:/ }).click();
+    await page.getByRole('menuitemradio', { name: /전체/ }).click();
     await left.waitFor();
     await button('좌우 바꾸기').click();
     const right = button('오른쪽으로 복사');
@@ -104,10 +181,9 @@ export async function testCopy(browser, url) {
     await page.keyboard.press('Escape');
     await page.locator('dialog').waitFor({ state: 'hidden' });
     await button('좌우 바꾸기').click();
-    for (const name of ['a', 'b', 'c'])
-      await row('src/' + name)
-        .locator('.left')
-        .click();
+    for (const file of ['a', 'b', 'c'])
+      await checkbox('왼쪽', `src/${file}`).click();
+    assert.equal(await checkbox('오른쪽', 'src/b').isChecked(), false);
     assert.equal(await page.locator('.left[data-picked]').count(), 3);
     await page.getByText('3개 선택', { exact: true }).waitFor();
     await right.click();
@@ -159,8 +235,17 @@ export async function testCopy(browser, url) {
       assert.ok((await results.textContent()).includes(text));
     await button('상세 닫기').click();
     await button('복사 선택 해제').click();
+    const leftA = checkbox('왼쪽', 'src/a');
     await row('src/a').focus();
-    await page.keyboard.press('Space');
+    await page.keyboard.press('Tab');
+    assert.equal(
+      await leftA.evaluate((input) => input === document.activeElement),
+      true,
+    );
+    for (const checked of [true, false, true]) {
+      await page.keyboard.press('Space');
+      assert.equal(await leftA.isChecked(), checked);
+    }
     await right.click();
     await dialog.getByText('복사할 파일 1개 · 1 KiB').waitFor();
     assert.equal(await dialog.locator('.copy-overwrite-hint').count(), 0);
