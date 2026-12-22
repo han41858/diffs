@@ -388,24 +388,32 @@ for (const file of [
         job.concurrency.group,
         'ai-merge-${{ github.event.repository.default_branch }}',
       );
-      assert.equal(job.concurrency['cancel-in-progress'], false);
+      assert.equal(job.concurrency.queue, 'max');
     }
     if (id === 'reconcile') {
-      assert.deepEqual(caller.on.schedule, [{ cron: '17,47 * * * *' }]);
+      assert.equal(caller.on.schedule, undefined);
       assert.ok('workflow_dispatch' in caller.on);
       assert.ok(workflow.name && docs.includes('`' + workflow.name + '`'));
       assert.deepEqual(caller.on.workflow_run, {
-        workflows: [workflow.name],
+        workflows: [
+          workflow.name,
+          parse(read('.github/workflows/ai-development.yml')).name,
+        ],
         types: ['completed'],
       });
       // This privileged job may only use the event as a wake-up signal.
       assert.equal(
         job.if.replace(/\s+/g, ' ').trim(),
         "github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && " +
+          "(github.event_name != 'pull_request_target' || " +
+          '(github.event.pull_request.merged && ' +
+          'github.event.pull_request.base.ref == github.event.repository.default_branch)) && ' +
           "(github.event_name != 'workflow_run' || " +
-          "(github.event.workflow_run.event == 'pull_request' && " +
-          'github.event.workflow_run.head_repository.full_name == github.repository && ' +
-          "startsWith(github.event.workflow_run.head_branch, 'ai/issue-')))",
+          '(github.event.workflow_run.head_repository.full_name == github.repository && ' +
+          "((github.event.workflow_run.event == 'pull_request' && " +
+          "startsWith(github.event.workflow_run.head_branch, 'ai/issue-')) || " +
+          '(github.event.workflow_run.head_branch == github.event.repository.default_branch && ' +
+          "github.event.workflow_run.conclusion == 'success'))))",
       );
       assert.deepEqual(caller.permissions, {});
       assert.deepEqual(job.permissions, {
@@ -413,6 +421,7 @@ for (const file of [
         issues: 'write',
         'pull-requests': 'read',
         contents: 'read',
+        deployments: 'read',
       });
       assert.deepEqual(job.steps, [action]);
       assert.deepEqual(action.with, { stage: 'reconcile' });
