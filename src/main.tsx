@@ -33,6 +33,7 @@ import {
   type Row,
 } from './files';
 import CopyTools, { type Selection } from './CopyTools';
+import { capacity } from './TransferProgress';
 import ImageView from './ImageView';
 import { imageType } from './image-format';
 import {
@@ -284,7 +285,7 @@ function nonBlankPatterns(patterns: string[]) {
   return patterns.filter((pattern) => pattern.trim() !== '');
 }
 
-const sortColumns = { name: '이름', size: '크기 (B)', modified: '수정 일시' };
+const sortColumns = { name: '이름', size: '크기', modified: '수정 일시' };
 
 function sortLabel(side: TreeSort['side'], column: TreeSort['column']) {
   return `${side === 'left' ? '왼쪽' : '오른쪽'} ${sortColumns[column]} 정렬`;
@@ -333,6 +334,42 @@ function Listing({
       return paths.size === prev.paths.size ? prev : { ...prev, paths };
     });
   }, [rows]);
+  const selectedBytes = useMemo(() => {
+    if (!selection.paths.size) return 0;
+    return rows.reduce(
+      (total, row) =>
+        total +
+        (selection.paths.has(row.path) ? (row[selection.side]?.size ?? 0) : 0),
+      0,
+    );
+  }, [rows, selection]);
+  const [leftRoot, rightRoot] = roots;
+  const [spaceRevision, setSpaceRevision] = useState(0);
+  const [space, setSpace] = useState<[number | null, number | null]>([
+    null,
+    null,
+  ]);
+  useEffect(() => {
+    if (!native) return;
+    let current = true;
+    for (const [index, path] of [leftRoot, rightRoot].entries()) {
+      const update = (bytes: number | null) => {
+        if (!current) return;
+        setSpace((previous) => {
+          const next: typeof previous = [...previous];
+          next[index] = bytes;
+          return next;
+        });
+      };
+      void invoke<number>('available_space', { path }).then(update, () =>
+        update(null),
+      );
+    }
+    return () => {
+      current = false;
+    };
+  }, [leftRoot, rightRoot, spaceRevision]);
+
   function choose(row: Row, side: Selection['side']) {
     if (
       !native ||
@@ -359,6 +396,7 @@ function Listing({
   const requestRefresh = useCallback(
     (transferId?: number) => {
       if (busy || !refresh) return;
+      setSpaceRevision((value) => value + 1);
       refresh(() => {
         const element = list.current;
         if (!element) return;
@@ -704,7 +742,7 @@ function Listing({
                         )}
                         {f && (
                           <>
-                            <span>{f.size.toLocaleString()}</span>
+                            <span>{capacity(f.size)}</span>
                             <span>{date(f.modified)}</span>
                           </>
                         )}
@@ -741,6 +779,24 @@ function Listing({
           })
         )}
       </section>
+      <footer className="folder-capacity" aria-label="폴더 용량">
+        {(['왼쪽', '오른쪽'] as const).map((label, index) => {
+          const bytes = space[swapped ? 1 - index : index];
+          return (
+            <div key={label}>
+              <strong>{label}</strong>
+              <span>
+                {bytes === null
+                  ? '여유 공간 확인 불가'
+                  : `여유 공간: ${capacity(bytes)}`}
+              </span>
+            </div>
+          );
+        })}
+        <span role="status">
+          선택 {selection.paths.size}개 · {capacity(selectedBytes)}
+        </span>
+      </footer>
     </>
   );
 }

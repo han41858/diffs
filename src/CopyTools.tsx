@@ -177,7 +177,7 @@ export default function CopyTools({
               </button>
             );
           })}
-          <span aria-live="polite">{selection.paths.size}개 선택</span>
+          <span>{selection.paths.size}개 선택</span>
           <button type="button" onClick={clear} aria-label="복사 선택 해제">
             선택 취소
           </button>

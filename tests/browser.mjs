@@ -295,12 +295,18 @@ async function testNativeDropPairs(browser, images) {
 
 async function testFolderRefresh(browser) {
   const roots = ['/sample/left', '/sample/right'];
+  const nextRoots = ['/next/left', '/next/right'];
   const info = { size: 3, modified: 1700000000000 };
   const file = (path, status = 'changed') => ({
     path,
     status,
     left: status === 'right' ? undefined : info,
-    right: status === 'left' ? undefined : info,
+    right:
+      status === 'left'
+        ? undefined
+        : path === 'src/m.ts'
+          ? { ...info, size: 11 }
+          : info,
   });
   const dir = (path) => ({
     path,
@@ -337,7 +343,7 @@ async function testFolderRefresh(browser) {
     try {
       page.setDefaultTimeout(12000);
       await page.addInitScript(
-        ({ platform, roots }) => {
+        ({ platform, roots, nextRoots }) => {
           Object.defineProperty(navigator, 'platform', { value: platform });
           const mock = {
             calls: [],
@@ -345,6 +351,7 @@ async function testFolderRefresh(browser) {
             prevented: false,
             plans: [],
             executions: [],
+            delayedSpace: [],
           };
           window.folderRefreshMock = mock;
           window.addEventListener(
@@ -358,7 +365,7 @@ async function testFolderRefresh(browser) {
             },
             true,
           );
-          const paths = [...roots];
+          const paths = [...roots, ...nextRoots];
           window.isTauri = true;
           window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
           window.__TAURI_INTERNALS__ = {
@@ -378,6 +385,22 @@ async function testFolderRefresh(browser) {
                   return paths.shift();
                 case 'directory':
                   return true;
+                case 'available_space': {
+                  const gib = 1024 ** 3;
+                  const nextIndex = nextRoots.indexOf(args.path);
+                  if (nextIndex !== -1) return (4 + nextIndex) * gib;
+                  if (mock.delaySpace) {
+                    return new Promise((resolve) => {
+                      mock.delayedSpace.push(resolve);
+                    });
+                  }
+                  if (mock.calls.length === 1) return gib;
+                  const left = args.path === roots[0];
+                  if (mock.executions.length)
+                    return left ? 0 : (2 + mock.executions.length) * gib;
+                  if (left) throw Error('볼륨을 조회할 수 없습니다.');
+                  return Math.round(5.36 * gib);
+                }
                 case 'compare':
                   mock.calls.push([args.left, args.right]);
                   return new Promise((resolve, reject) => {
@@ -453,18 +476,33 @@ async function testFolderRefresh(browser) {
             },
           };
         },
-        { platform, roots },
+        { platform, roots, nextRoots },
       );
       await page.goto(url);
-      for (const side of ['왼쪽', '오른쪽']) {
-        await page
-          .getByRole('button', { name: `${side} 비교 항목 선택` })
-          .click();
-        await page
-          .getByRole('button', { name: '폴더 선택', exact: true })
-          .click();
+      async function chooseFolders() {
+        for (const side of ['왼쪽', '오른쪽']) {
+          await page
+            .getByRole('button', { name: `${side} 비교 항목 선택` })
+            .click();
+          await page
+            .getByRole('button', { name: '폴더 선택', exact: true })
+            .click();
+        }
       }
+      await chooseFolders();
       const list = page.locator('.folder .list');
+      const footer = page.locator('.folder-capacity');
+      const selectedCapacity = footer.getByRole('status');
+      const unavailable = '여유 공간 확인 불가';
+      async function assertSpace(left, right) {
+        for (const [index, value] of [left, right].entries()) {
+          await footer
+            .locator('div')
+            .nth(index)
+            .getByText(value, { exact: true })
+            .waitFor();
+        }
+      }
       const row = (path) => list.locator(`button[data-row-path="${path}"]`);
       const focusPath = () =>
         page.evaluate(() => document.activeElement?.dataset.rowPath);
@@ -505,6 +543,7 @@ async function testFolderRefresh(browser) {
       await progress.waitFor();
       assert.equal(await list.count(), 0);
       await respond(initial);
+      await assertSpace('여유 공간: 1 GiB', '여유 공간: 1 GiB');
       assert.equal(await progress.count(), 0);
       await row('src').click();
       const target = row('src/m.ts');
@@ -526,6 +565,7 @@ async function testFolderRefresh(browser) {
       await shortcut(key);
       assert.deepEqual(await calls(), [roots, roots]);
       await respond([...added, file('src/m.ts'), file('src/z.ts', 'left')]);
+      await assertSpace(unavailable, '여유 공간: 5.36 GiB');
       assert.notEqual(await rowIndex(), oldIndex);
       assert.equal(await target.locator('b').textContent(), '≠');
       assert.equal(await target.getAttribute('aria-pressed'), 'true');
@@ -613,6 +653,15 @@ async function testFolderRefresh(browser) {
 
         await selectLeft('src/m.ts');
         await selectLeft('src/a.ts');
+        assert.equal(await selectedCapacity.textContent(), '선택 2개 · 6 B');
+        await setGlob(page, 'Exclude', '**/a.ts');
+        assert.equal(await row('src/a.ts').count(), 0);
+        assert.equal(await selectedCapacity.textContent(), '선택 2개 · 6 B');
+        await row('src').click();
+        assert.equal(await row('src/m.ts').count(), 0);
+        assert.equal(await selectedCapacity.textContent(), '선택 2개 · 6 B');
+        await row('src').click();
+        await setGlob(page, 'Exclude', '');
         await copyRight.click();
         await copy.getByText('복사할 파일 없음', { exact: true }).waitFor();
         await assertTransferPaths(copy);
@@ -714,6 +763,7 @@ async function testFolderRefresh(browser) {
         await clearSelection.click();
         assert.equal(await transfer.count(), 0);
         assert.equal(await list.locator('[data-picked]').count(), 0);
+        assert.equal(await selectedCapacity.textContent(), '선택 0개 · 0 B');
 
         await selectLeft('src/z.ts');
         await selectLeft('src/filler-0.ts');
@@ -742,6 +792,8 @@ async function testFolderRefresh(browser) {
         assert.deepEqual(await executions(), []);
 
         await swap.click();
+        await assertSpace('여유 공간: 5.36 GiB', unavailable);
+        assert.equal(await selectedCapacity.textContent(), '선택 4개 · 12 B');
         await assertTransferTools('왼쪽', 4);
         assert.equal(await moveRight.count(), 0);
         await list.evaluate((element) => {
@@ -792,12 +844,22 @@ async function testFolderRefresh(browser) {
           hasText: /^이동 결과 · 성공 1개 · 건너뜀 1개 · 실패 1개 · 취소 1개$/,
         });
         await mixed.waitFor();
+        await assertSpace('여유 공간: 3 GiB', '여유 공간: 0 B');
         assert.deepEqual(await listState(), before);
         assert.equal(await focusPath(), 'src/m.ts');
+        const viewport = page.viewportSize();
+        await page.setViewportSize({ width: 360, height: viewport.height });
         const listBox = await list.boundingBox();
+        const footerBox = await footer.boundingBox();
         const noticeBox = await notice.boundingBox();
-        assert.ok(listBox && noticeBox);
-        assert.ok(noticeBox.y >= listBox.y + listBox.height - 1);
+        const toolbarBox = await toolbar.boundingBox();
+        assert.ok(listBox && footerBox && noticeBox && toolbarBox);
+        assert.ok(listBox.height > 0);
+        assert.ok(listBox.y >= toolbarBox.y + toolbarBox.height - 1);
+        assert.ok(footerBox.y >= listBox.y + listBox.height - 1);
+        assert.ok(noticeBox.y >= footerBox.y + footerBox.height - 1);
+        assert.ok(noticeBox.y + noticeBox.height <= viewport.height);
+        await page.setViewportSize(viewport);
 
         await respond([file('src/m.ts'), file('src/z.ts', 'right')]);
         assert.equal(await row('src/z.ts').locator('b').textContent(), '■□');
@@ -978,6 +1040,27 @@ async function testFolderRefresh(browser) {
         reversed,
       ]);
       await testFolderSorting(page, respond);
+
+      // Hold both old volume responses until a different comparison is visible.
+      await page.evaluate(() => {
+        window.folderRefreshMock.delaySpace = true;
+      });
+      await refresh.click();
+      await respond([]);
+      await page.waitForFunction(
+        () => window.folderRefreshMock.delayedSpace.length === 2,
+      );
+      await page.getByRole('button', { name: '뒤로 가기' }).click();
+      await chooseFolders();
+      await respond([]);
+      await assertSpace('여유 공간: 4 GiB', '여유 공간: 5 GiB');
+      await page.evaluate(async () => {
+        for (const resolve of window.folderRefreshMock.delayedSpace) resolve(0);
+        await new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        );
+      });
+      await assertSpace('여유 공간: 4 GiB', '여유 공간: 5 GiB');
     } finally {
       await page.close();
     }
@@ -1022,14 +1105,14 @@ async function testFolderSorting(page, respond) {
   }
   const rows = [
     file('d.ts', null, [10, 100]),
-    file('b.ts', [2, 300], [10, 500]),
+    file('b.ts', [1024, 300], [10, 500]),
     folder('zulu'),
     file('zulu/q.ts', [2, 300], [2, 300]),
-    file('c.ts', [2, 400], null),
+    file('c.ts', [1025, 400], null),
     folder('alpha'),
-    file('alpha/z.ts', [1, 100], [10, 500]),
-    file('alpha/a.ts', [10, 500], [1, 100]),
-    file('a.ts', [10, 500], [2, 350]),
+    file('alpha/z.ts', [1023, 100], [10, 500]),
+    file('alpha/a.ts', [24.5 * 1024 ** 2, 500], [1, 100]),
+    file('a.ts', [24.5 * 1024 ** 2, 500], [2, 350]),
     file('e.ts', [0, 100], [0, 100]),
   ];
   const alpha = ['alpha', 'alpha/a.ts', 'alpha/z.ts'];
@@ -1049,14 +1132,24 @@ async function testFolderSorting(page, respond) {
   assert.equal(await indicators.count(), 0);
   await row('alpha').click();
   await row('zulu').click();
+  for (const [path, size] of [
+    ['e.ts', '0 B'],
+    ['alpha/z.ts', '1,023 B'],
+    ['b.ts', '1 KiB'],
+    ['c.ts', '1 KiB'],
+    ['a.ts', '24.5 MiB'],
+  ]) {
+    await row(path).locator('.left').getByText(size, { exact: true }).waitFor();
+  }
+  assert.equal(await row('d.ts').locator('.left').textContent(), '');
   await check.click();
 
   const cases = [
     ['왼쪽', '이름', 'abced', 'ecbad', alpha, alphaReversed, true],
-    ['왼쪽', '크기 (B)', 'ebcad', 'abced', alphaReversed, alpha],
+    ['왼쪽', '크기', 'ebcad', 'acbed', alphaReversed, alpha],
     ['왼쪽', '수정 일시', 'ebcad', 'acbed', alphaReversed, alpha],
     ['오른쪽', '이름', 'abdec', 'edbac', alpha, alphaReversed, true],
-    ['오른쪽', '크기 (B)', 'eabdc', 'bdaec', alpha, alphaReversed],
+    ['오른쪽', '크기', 'eabdc', 'bdaec', alpha, alphaReversed],
     ['오른쪽', '수정 일시', 'deabc', 'badec', alpha, alphaReversed],
   ];
   for (const [index, testCase] of cases.entries()) {
@@ -1120,7 +1213,7 @@ async function testFolderSorting(page, respond) {
   await page.getByRole('menuitemradio', { name: /차이만/ }).click();
   await row('zulu').click();
   await row('a.ts').locator('b').click();
-  await sortButton('왼쪽', '크기 (B)').click();
+  await sortButton('왼쪽', '크기').click();
   assert.deepEqual(await paths(), [
     ...alphaReversed,
     'zulu',
@@ -1147,14 +1240,14 @@ async function testFolderSorting(page, respond) {
   assert.equal(await row('zulu').getAttribute('aria-expanded'), 'false');
   assert.equal(
     await heading.getByRole('status').textContent(),
-    '왼쪽 크기 (B) 정렬, 오름차순',
+    '왼쪽 크기 정렬, 오름차순',
   );
   await status.filter({ hasText: '차이만' }).waitFor();
   await assertGlob(page, 'Include', '**/*.ts');
 
   await swap.click();
   assert.deepEqual(await paths(), [...alpha, 'zulu', ...names('eabdc')]);
-  assert.deepEqual(await indicators.allTextContents(), ['크기 (B)↑']);
+  assert.deepEqual(await indicators.allTextContents(), ['크기↑']);
 }
 
 const browser = await chromium.launch({
@@ -1348,6 +1441,13 @@ try {
   const nested = page.locator('button[title="dist/nested"]');
   const leaf = page.locator('button[title="dist/nested/out.ts"]');
   await dist.waitFor();
+  assert.equal(
+    await page
+      .locator('.folder-capacity')
+      .getByText('여유 공간 확인 불가', { exact: true })
+      .count(),
+    2,
+  );
   assert.equal(await dist.getAttribute('aria-expanded'), 'false');
   assert.equal(await nested.count(), 0);
   assert.equal(

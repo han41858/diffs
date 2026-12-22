@@ -3,6 +3,24 @@ use std::fs::{self, File};
 use tempfile::tempdir;
 
 #[test]
+fn queries_real_volume_space_for_directories_only() {
+    let temp = tempdir().unwrap();
+    let left = temp.path().join("왼쪽");
+    let right = temp.path().join("오른쪽");
+    fs::create_dir(&left).unwrap();
+    fs::create_dir(&right).unwrap();
+    let file = left.join("sample");
+    fs::write(&file, b"test").unwrap();
+
+    // Siblings share a volume, but other processes can change available bytes
+    // between calls, and a full volume can legitimately report zero.
+    diffs::available_space(&left).unwrap();
+    diffs::available_space(&right).unwrap();
+    assert!(diffs::available_space(&file).is_err());
+    assert!(diffs::available_space(&right.join("missing")).is_err());
+}
+
+#[test]
 fn compares_bytes_and_relative_paths() {
     let a = tempdir().unwrap();
     let b = tempdir().unwrap();
