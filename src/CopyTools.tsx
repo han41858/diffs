@@ -13,11 +13,12 @@ type Choice = {
 type Plan = { id: number; files: Choice[] };
 type Result = {
   path: string;
-  status: 'copied' | 'failed' | 'skipped' | 'cancelled';
+  status: 'copied' | 'moved' | 'failed' | 'skipped' | 'cancelled';
   error?: string;
 };
 const labels = {
   copied: '성공',
+  moved: '성공',
   failed: '실패',
   skipped: '건너뜀',
   cancelled: '취소',
@@ -40,11 +41,14 @@ export default function CopyTools({
   refresh: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [open, setOpen] = useState(false);
+  const [operation, setOperation] = useState<'복사' | '이동'>();
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
   const [plan, setPlan] = useState<Plan>();
-  const [results, setResults] = useState<Result[]>([]);
+  const [report, setReport] = useState<{
+    operation: '복사' | '이동';
+    results: Result[];
+  }>();
   const [overwrite, setOverwrite] = useState(new Set<string>());
   const [progress, setProgress] = useState<Progress>();
   const total =
@@ -55,9 +59,11 @@ export default function CopyTools({
     ) ?? 0;
   const left = selection.side === 'left';
   const [from, to] = left ? roots : [roots[1], roots[0]];
-  const direction = left !== swapped ? '오른쪽으로 복사 →' : '← 왼쪽으로 복사';
+  const direction = (action: string) =>
+    left !== swapped ? `오른쪽으로 ${action} →` : `← 왼쪽으로 ${action}`;
+  const moving = operation === '이동';
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!operation) return;
     const modal = dialog.current!;
     modal.showModal();
     let valid = true;
@@ -65,6 +71,7 @@ export default function CopyTools({
       from,
       to,
       paths: [...selection.paths],
+      ...(moving ? { moving: true } : {}),
     }).then(
       (data) => {
         if (valid) setPlan(data);
@@ -77,17 +84,17 @@ export default function CopyTools({
       valid = false;
       modal.close();
     };
-  }, [open, from, to, selection.paths]);
+  }, [operation, moving, from, to, selection.paths]);
 
   function close() {
     dialog.current?.close();
-    setOpen(false);
+    setOperation(undefined);
     setError('');
     setPlan(undefined);
     setOverwrite(new Set());
   }
-  async function copy() {
-    if (!plan || working) return;
+  async function execute() {
+    if (!plan || !operation || working) return;
     setProgress(undefined);
     setWorking(true);
     const progress = new Channel<Progress>(setProgress);
@@ -98,8 +105,9 @@ export default function CopyTools({
         overwrite: [...overwrite],
       });
       const byPath = new Map(outcomes.map((item) => [item.path, item]));
-      setResults(
-        plan.files.map(
+      setReport({
+        operation,
+        results: plan.files.map(
           ({ path, error }) =>
             byPath.get(path) ?? {
               path,
@@ -107,15 +115,16 @@ export default function CopyTools({
               status: 'failed',
             },
         ),
-      );
+      });
     } catch (reason) {
-      setResults(
-        plan.files.map(({ path }) => ({
+      setReport({
+        operation,
+        results: plan.files.map(({ path }) => ({
           path,
           status: 'failed',
           error: String(reason),
         })),
-      );
+      });
     } finally {
       setWorking(false);
       close();
@@ -130,9 +139,17 @@ export default function CopyTools({
             type="button"
             className="copy-action"
             disabled={busy}
-            onClick={() => setOpen(true)}
+            onClick={() => setOperation('복사')}
           >
-            {direction}
+            {direction('복사')}
+          </button>
+          <button
+            type="button"
+            className="copy-action"
+            disabled={busy}
+            onClick={() => setOperation('이동')}
+          >
+            {direction('이동')}
           </button>
           <span aria-live="polite">{selection.paths.size}개 선택</span>
           <button onClick={clear} aria-label="복사 선택 해제">
@@ -141,18 +158,23 @@ export default function CopyTools({
         </div>
       ) : (
         <div className="copy-hint">
-          복사할 파일의 왼쪽 또는 오른쪽 칸을 선택하세요. 같은 쪽에서 여러 개를
-          선택할 수 있습니다.
+          복사하거나 이동할 파일의 왼쪽 또는 오른쪽 칸을 선택하세요. 같은 쪽에서
+          여러 개를 선택할 수 있습니다.
         </div>
       )}
-      {results.length > 0 && (
+      {report && report.results.length > 0 && (
         <details open className="copy-results">
-          <summary>복사 결과 · {results.length}개</summary>
-          <button aria-label="복사 결과 닫기" onClick={() => setResults([])}>
+          <summary>
+            {report.operation} 결과 · {report.results.length}개
+          </summary>
+          <button
+            aria-label={`${report.operation} 결과 닫기`}
+            onClick={() => setReport(undefined)}
+          >
             <X size={14} />
           </button>
           <ul>
-            {results.map(({ path, status, error }) => (
+            {report.results.map(({ path, status, error }) => (
               <li key={path}>
                 <strong className={status}>{labels[status]}</strong> {path}{' '}
                 {error}
@@ -170,15 +192,26 @@ export default function CopyTools({
           if (!working) close();
         }}
       >
-        <h2 id="copy-title">{working ? '파일 복사' : '파일 복사 확인'}</h2>
+        <h2 id="copy-title">
+          파일 {operation}
+          {!working && ' 확인'}
+        </h2>
         <p>
           출발 폴더 <bdi>{from}</bdi>
         </p>
         <p>
           대상 폴더 <bdi>{to}</bdi>
         </p>
+        {moving && !working && (
+          <p>이동에 성공한 파일은 출발 폴더에서 제거됩니다.</p>
+        )}
         {working && plan ? (
-          <TransferProgress id={plan.id} total={total} progress={progress} />
+          <TransferProgress
+            id={plan.id}
+            total={total}
+            progress={progress}
+            moving={moving}
+          />
         ) : (
           <>
             {error ? (
@@ -227,7 +260,9 @@ export default function CopyTools({
               </>
             )}
             <footer>
-              <span>복사 용량 {capacity(total)}</span>
+              <span>
+                {operation} 용량 {capacity(total)}
+              </span>
               <button type="button" disabled={working} onClick={close}>
                 취소
               </button>
@@ -235,9 +270,9 @@ export default function CopyTools({
                 className="copy-action"
                 type="button"
                 disabled={working || !plan?.files.some((f) => !f.error)}
-                onClick={() => void copy()}
+                onClick={() => void execute()}
               >
-                복사 실행
+                {operation} 실행
               </button>
             </footer>
           </>

@@ -56,8 +56,12 @@ async fn prepare_copy(
     from: PathBuf,
     to: PathBuf,
     paths: Vec<String>,
+    moving: Option<bool>,
 ) -> Result<diffs::copy::Confirmation, String> {
-    with_copies(state, move |s| s.prepare(&from, &to, paths)).await
+    with_copies(state, move |s| {
+        s.prepare_transfer(&from, &to, paths, moving.unwrap_or(false))
+    })
+    .await
 }
 #[tauri::command]
 async fn execute_copy(

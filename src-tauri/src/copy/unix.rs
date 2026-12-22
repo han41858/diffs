@@ -82,6 +82,16 @@ impl Dir {
     pub fn file(&self, name: &str) -> io::Result<File> {
         Ok(fs::openat(&self.0, name, FLAGS, Mode::empty())?.into())
     }
+    pub fn remove_file(&self, name: &str, expected: &str) -> io::Result<()> {
+        let current = self.file(name)?;
+        if super::revision(&current)? != expected {
+            return Err(io::Error::other("복사한 원본과 현재 파일이 다릅니다."));
+        }
+        // Unix does not offer unlink-by-handle. Keep the parent pinned and
+        // check the entry immediately before unlinking relative to it.
+        fs::unlinkat(&self.0, name, AtFlags::empty())?;
+        Ok(())
+    }
     pub fn publish(
         &self,
         name: &str,

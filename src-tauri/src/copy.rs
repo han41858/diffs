@@ -26,6 +26,7 @@ struct Preview {
     mode: rustix::fs::Mode,
     pub source_revision: String,
     pub target_revision: Option<String>,
+    source_parent: String,
     parents: Vec<String>,
 }
 
@@ -143,6 +144,7 @@ fn inspect(from: &Path, to: &Path, key: &str, create: bool) -> io::Result<Inspec
             mode,
             source_revision,
             target_revision,
+            source_parent: id(&src.0)?,
             parents,
         },
         source,
@@ -174,7 +176,7 @@ fn copy_one(
     to: &Path,
     expected: &Preview,
     transfer: &mut Transfer<impl FnMut(Progress)>,
-) -> io::Result<()> {
+) -> io::Result<File> {
     let key = &expected.path;
     let changed =
         || invalid("확인 이후 원본 또는 대상이 변경되었습니다. 새로 고침 후 다시 선택하세요.");
@@ -182,6 +184,7 @@ fn copy_one(
     // Earlier items in this batch may have created previously missing directories.
     let matches = |p: &Preview| {
         p.parents.starts_with(&expected.parents)
+            && p.source_parent == expected.source_parent
             && p.source_revision == expected.source_revision
             && p.target_revision == expected.target_revision
             && p.target == expected.target
@@ -214,12 +217,35 @@ fn copy_one(
                 return Err(changed());
             }
             Ok(())
-        })
+        })?;
+    Ok(source)
+}
+
+fn remove_source(from: &Path, expected: &Preview, copied: &File) -> io::Result<()> {
+    let changed = || invalid("원본 파일 또는 상위 폴더가 변경되었습니다.");
+    let mut dir = Dir::root(from)?;
+    if expected.parents.first() != Some(&id(&dir.0)?) {
+        return Err(changed());
+    }
+    let mut parts = expected.path.split('/').peekable();
+    while let Some(name) = parts.next() {
+        if parts.peek().is_none() {
+            if id(&dir.0)? != expected.source_parent
+                || revision(copied)? != expected.source_revision
+            {
+                return Err(changed());
+            }
+            return dir.remove_file(name, &expected.source_revision);
+        }
+        dir = dir.child(name, false)?;
+    }
+    Err(changed())
 }
 
 fn execute(
     from: &Path,
     to: &Path,
+    moving: bool,
     items: Vec<Request>,
     transfer: &mut Transfer<impl FnMut(Progress)>,
 ) -> Vec<Outcome> {
@@ -233,9 +259,23 @@ fn execute(
                     .checkpoint()
                     .and_then(|_| copy_one(from, to, &preview, transfer))
                 {
-                    Ok(()) => {
+                    Ok(source) => {
+                        // Progress counts published bytes. Move success also requires removal.
                         transfer.commit(&preview.path, preview.size);
-                        ("copied", None)
+                        if moving {
+                            match remove_source(from, &preview, &source) {
+                                Ok(()) => ("moved", None),
+                                Err(e) => (
+                                    "failed",
+                                    Some(format!(
+                                        "대상은 저장했지만 원본을 제거하지 못했습니다. 양쪽에 파일이 남을 수 있습니다. {}",
+                                        describe_error(e)
+                                    )),
+                                ),
+                            }
+                        } else {
+                            ("copied", None)
+                        }
                     }
                     Err(e) if e.kind() == ErrorKind::Interrupted => ("cancelled", None),
                     Err(e) => ("failed", Some(describe_error(e))),

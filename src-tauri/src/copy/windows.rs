@@ -124,6 +124,36 @@ impl Dir {
     pub fn file(&self, name: &str) -> io::Result<File> {
         checked(&self.1.join(name), false)
     }
+    pub fn remove_file(&self, name: &str, expected: &str) -> io::Result<()> {
+        const DELETE_ACCESS: u32 = 0x0001_0000;
+        let file = OpenOptions::new()
+            .access_mode(DELETE_ACCESS | FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(self.1.join(name))?;
+        let metadata = file.metadata()?;
+        if metadata.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE) != 0
+            || !metadata.is_file()
+            || revision(&file)? != expected
+        {
+            return Err(io::Error::other("복사한 원본과 현재 파일이 다릅니다."));
+        }
+        let mut disposition = FILE_DISPOSITION_INFO::default();
+        disposition.DeleteFile = true as _;
+        // SAFETY: the checked handle and the disposition buffer live through the call.
+        if unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileDispositionInfo,
+                (&disposition as *const FILE_DISPOSITION_INFO).cast(),
+                std::mem::size_of_val(&disposition) as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
     pub fn publish(
         &self,
         name: &str,

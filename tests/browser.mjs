@@ -337,7 +337,13 @@ async function testFolderRefresh(browser) {
       await page.addInitScript(
         ({ platform, roots, initial }) => {
           Object.defineProperty(navigator, 'platform', { value: platform });
-          const mock = { calls: [], pending: null, prevented: false };
+          const mock = {
+            calls: [],
+            pending: null,
+            prevented: false,
+            moves: [],
+            executions: [],
+          };
           window.folderRefreshMock = mock;
           window.addEventListener(
             'keydown',
@@ -376,6 +382,30 @@ async function testFolderRefresh(browser) {
                   return new Promise((resolve, reject) => {
                     mock.pending = { resolve, reject };
                   });
+                case 'prepare_copy':
+                  mock.moves.push(args);
+                  return {
+                    id: mock.moves.length,
+                    files: args.paths.map((path) => ({
+                      path,
+                      target: path,
+                      size: 3,
+                      exists: path === 'src/m.ts',
+                    })),
+                  };
+                case 'execute_copy':
+                  mock.executions.push({
+                    id: args.id,
+                    overwrite: args.overwrite,
+                  });
+                  return [
+                    { path: 'src/z.ts', status: 'moved' },
+                    {
+                      path: 'src/m.ts',
+                      status: 'failed',
+                      error: '원본 제거 실패. 양쪽에 파일이 남았습니다.',
+                    },
+                  ];
                 default:
                   throw Error(`예상하지 않은 Tauri 명령: ${command}`);
               }
@@ -445,7 +475,75 @@ async function testFolderRefresh(browser) {
       assert.equal(await row('src/delete.ts').count(), 0);
       assert.equal(await row('src/a.ts').count(), 1);
       assert.equal(await focusPath(), 'src/m.ts');
-      if (platform === 'MacIntel') continue;
+      if (platform === 'MacIntel') {
+        await setGlob(page, 'Include', '**/*.ts');
+        await row('src/z.ts').locator('[data-source="left"]').click();
+        await target.locator('[data-source="left"]').click();
+        const moveRight = page.getByRole('button', {
+          name: '오른쪽으로 이동 →',
+        });
+        const moveLeft = page.getByRole('button', { name: '← 왼쪽으로 이동' });
+        const swap = page.getByRole('button', { name: '좌우 바꾸기' });
+        const dialog = page.getByRole('dialog', { name: '파일 이동 확인' });
+        const approve = dialog.getByRole('button', { name: '이동 실행' });
+        await moveRight.click();
+        await approve.waitFor();
+        await dialog
+          .getByText('이동에 성공한 파일은 출발 폴더에서 제거됩니다.')
+          .waitFor();
+        assert.deepEqual(
+          await dialog.locator('p bdi').allTextContents(),
+          roots,
+        );
+        await dialog.getByRole('button', { name: '취소' }).click();
+        await dialog.waitFor({ state: 'hidden' });
+        assert.deepEqual(await calls(), [roots, roots]);
+        assert.deepEqual(
+          await page.evaluate(() => window.folderRefreshMock.executions),
+          [],
+        );
+
+        await swap.click();
+        await moveLeft.waitFor();
+        assert.equal(await moveRight.count(), 0);
+        await moveLeft.click();
+        await dialog
+          .getByRole('checkbox', { name: 'src/m.ts 덮어쓰기' })
+          .check();
+        await approve.click();
+        await progress.waitFor();
+        const reversed = [roots[1], roots[0]];
+        assert.deepEqual(await calls(), [roots, roots, reversed]);
+        assert.deepEqual(
+          await page.evaluate(() => window.folderRefreshMock.moves.at(-1)),
+          {
+            from: roots[0],
+            to: roots[1],
+            paths: ['src/z.ts', 'src/m.ts'],
+            moving: true,
+          },
+        );
+        assert.deepEqual(
+          await page.evaluate(() => window.folderRefreshMock.executions),
+          [{ id: 2, overwrite: ['src/m.ts'] }],
+        );
+        await respond([...added, file('src/m.ts'), file('src/z.ts', 'left')]);
+        assert.equal(await row('src/z.ts').locator('b').textContent(), '□■');
+        assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
+        assert.equal(await focusPath(), 'src/m.ts');
+        const result = page.locator('.copy-results');
+        await result.getByText('이동 결과 · 2개').waitFor();
+        await result
+          .getByRole('listitem')
+          .filter({ hasText: '성공 src/z.ts' })
+          .waitFor();
+        await result
+          .getByRole('listitem')
+          .filter({ hasText: '양쪽에 파일이 남았습니다.' })
+          .waitFor();
+        await assertGlob(page, 'Include', '**/*.ts');
+        continue;
+      }
 
       const include = '**/*.ts\n**/*.md';
       const exclude = '**/dist/**\n**/tmp/**';

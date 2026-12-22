@@ -33,6 +33,105 @@ fn set(keys: &[&str]) -> HashSet<String> {
     keys.iter().map(|s| s.to_string()).collect()
 }
 
+fn move_plan(c: &mut Copies, from: &Path, to: &Path, paths: &[&str]) -> u32 {
+    c.compare(from, to).unwrap();
+    let plan = c
+        .prepare_transfer(from, to, paths.iter().map(|s| s.to_string()).collect(), true)
+        .unwrap();
+    for file in &plan.files {
+        assert_eq!(file.error, None, "{}", file.path);
+    }
+    plan.id
+}
+
+#[test]
+fn move_batch_preserves_skipped_and_failed_sources_and_works_in_reverse() {
+    let (_tmp, a, b) = pair();
+    fs::create_dir_all(a.join("sub/deep")).unwrap();
+    for path in ["sub/deep/a", "sub/deep/b", "conflict", "changed"] {
+        fs::write(a.join(path), "source").unwrap();
+    }
+    fs::write(b.join("conflict"), "target").unwrap();
+    fs::write(b.join("changed"), "target").unwrap();
+    let mut c = Copies::default();
+    let id = move_plan(&mut c, &a, &b, &["sub/deep/a", "sub/deep/b", "conflict", "changed"]);
+    let result = c
+        .execute(id, set(&["changed"]), &Control::default(), |p| {
+            if p.path == "changed" && p.bytes > p.committed {
+                fs::write(b.join("changed"), "changed during transfer").unwrap();
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        result.iter().map(|item| item.status).collect::<Vec<_>>(),
+        ["moved", "moved", "skipped", "failed"]
+    );
+    for path in ["sub/deep/a", "sub/deep/b"] {
+        assert!(!a.join(path).exists());
+        assert_eq!(fs::read(b.join(path)).unwrap(), b"source");
+    }
+    assert_eq!(fs::read(a.join("changed")).unwrap(), b"source");
+    assert_eq!(fs::read(b.join("changed")).unwrap(), b"changed during transfer");
+    assert_eq!(fs::read(a.join("conflict")).unwrap(), b"source");
+    assert_eq!(fs::read(b.join("conflict")).unwrap(), b"target");
+
+    let id = move_plan(&mut c, &b, &a, &["conflict"]);
+    let result = c
+        .execute(id, set(&["conflict"]), &Control::default(), |_| {})
+        .unwrap();
+    assert_eq!(result[0].status, "moved");
+    assert_eq!(fs::read(a.join("conflict")).unwrap(), b"target");
+    assert!(!b.join("conflict").exists());
+}
+
+#[test]
+fn move_preserves_source_changed_after_destination_publication() {
+    let (_tmp, a, b) = pair();
+    fs::write(a.join("x"), "copied bytes").unwrap();
+    let mut c = Copies::default();
+    let id = move_plan(&mut c, &a, &b, &["x"]);
+    let result = c
+        .execute(id, set(&[]), &Control::default(), |p| {
+            if p.committed > 0 {
+                assert_eq!(fs::read(b.join("x")).unwrap(), b"copied bytes");
+                fs::write(a.join("x"), "new source bytes").unwrap();
+            }
+        })
+        .unwrap();
+    assert_eq!(result[0].status, "failed");
+    assert!(result[0].error.as_deref().unwrap().contains("양쪽"));
+    assert_eq!(fs::read(a.join("x")).unwrap(), b"new source bytes");
+    assert_eq!(fs::read(b.join("x")).unwrap(), b"copied bytes");
+}
+
+#[cfg(unix)]
+#[test]
+fn move_reports_real_unix_unlink_denial_where_permissions_are_enforced() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_tmp, a, b) = pair();
+    fs::write(a.join("probe"), "probe").unwrap();
+    fs::write(a.join("x"), "source").unwrap();
+    let mut c = Copies::default();
+    let id = move_plan(&mut c, &a, &b, &["x"]);
+    let permissions = fs::metadata(&a).unwrap().permissions();
+    fs::set_permissions(&a, fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = fs::remove_file(a.join("probe"));
+    if probe.is_ok() {
+        fs::set_permissions(&a, permissions).unwrap();
+        eprintln!("skipped: runner can unlink in a read-only directory");
+        return;
+    }
+    let result = c.execute(id, set(&[]), &Control::default(), |_| {});
+    fs::set_permissions(&a, permissions).unwrap();
+    assert_eq!(probe.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+    let result = result.unwrap();
+    assert_eq!(result[0].status, "failed");
+    assert!(result[0].error.as_deref().unwrap().contains("양쪽"));
+    assert_eq!(fs::read(a.join("x")).unwrap(), b"source");
+    assert_eq!(fs::read(b.join("x")).unwrap(), b"source");
+}
+
 #[test]
 fn batch_both_directions_and_explicit_overwrite() {
     let (_tmp, a, b) = pair();

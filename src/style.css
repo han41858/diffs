@@ -540,7 +540,8 @@ button.copy-action:not(.row, .zone-trigger):hover {
   min-width: 5em;
   color: var(--muted);
 }
-.copy-results .copied {
+.copy-results .copied,
+.copy-results .moved {
   color: #137049;
 }
 .copy-results .failed,
