@@ -97,10 +97,13 @@ assert.deepEqual(policy.edits.extensions, [
   '.rs',
   '.md',
 ]);
-assert.deepEqual(policy.edits.extraFiles, ['tests/browser.mjs']);
+assert.deepEqual(policy.edits.extraFiles, [
+  'tests/browser.mjs',
+  'tests/copy.mjs',
+]);
 assert.deepEqual(policy.edits.existingOnly, ['tests/']);
 assert.deepEqual(policy.edits.patterns, {
-  'tests/': ['browser.mjs'],
+  'tests/': ['browser.mjs', 'copy.mjs'],
   'src-tauri/tests/': ['*.rs'],
 });
 assert.equal(policy.edits.excludeHidden, true);

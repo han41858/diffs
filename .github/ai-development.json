@@ -12,9 +12,9 @@
   },
   "edits": {
     "extensions": [".ts", ".tsx", ".css", ".rs", ".md"],
-    "extraFiles": ["tests/browser.mjs"],
+    "extraFiles": ["tests/browser.mjs", "tests/copy.mjs"],
     "patterns": {
-      "tests/": ["browser.mjs"],
+      "tests/": ["browser.mjs", "copy.mjs"],
       "src-tauri/tests/": ["*.rs"]
     },
     "existingOnly": ["tests/"],
