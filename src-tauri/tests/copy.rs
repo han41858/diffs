@@ -36,7 +36,12 @@ fn set(keys: &[&str]) -> HashSet<String> {
 fn move_plan(c: &mut Copies, from: &Path, to: &Path, paths: &[&str]) -> u32 {
     c.compare(from, to).unwrap();
     let plan = c
-        .prepare_transfer(from, to, paths.iter().map(|s| s.to_string()).collect(), true)
+        .prepare_transfer(
+            from,
+            to,
+            paths.iter().map(|s| s.to_string()).collect(),
+            true,
+        )
         .unwrap();
     for file in &plan.files {
         assert_eq!(file.error, None, "{}", file.path);
@@ -54,7 +59,12 @@ fn move_batch_preserves_skipped_and_failed_sources_and_works_in_reverse() {
     fs::write(b.join("conflict"), "target").unwrap();
     fs::write(b.join("changed"), "target").unwrap();
     let mut c = Copies::default();
-    let id = move_plan(&mut c, &a, &b, &["sub/deep/a", "sub/deep/b", "conflict", "changed"]);
+    let id = move_plan(
+        &mut c,
+        &a,
+        &b,
+        &["sub/deep/a", "sub/deep/b", "conflict", "changed"],
+    );
     let result = c
         .execute(id, set(&["changed"]), &Control::default(), |p| {
             if p.path == "changed" && p.bytes > p.committed {
@@ -71,7 +81,10 @@ fn move_batch_preserves_skipped_and_failed_sources_and_works_in_reverse() {
         assert_eq!(fs::read(b.join(path)).unwrap(), b"source");
     }
     assert_eq!(fs::read(a.join("changed")).unwrap(), b"source");
-    assert_eq!(fs::read(b.join("changed")).unwrap(), b"changed during transfer");
+    assert_eq!(
+        fs::read(b.join("changed")).unwrap(),
+        b"changed during transfer"
+    );
     assert_eq!(fs::read(a.join("conflict")).unwrap(), b"source");
     assert_eq!(fs::read(b.join("conflict")).unwrap(), b"target");
 
@@ -124,7 +137,10 @@ fn move_reports_real_unix_unlink_denial_where_permissions_are_enforced() {
     }
     let result = c.execute(id, set(&[]), &Control::default(), |_| {});
     fs::set_permissions(&a, permissions).unwrap();
-    assert_eq!(probe.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        probe.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
     let result = result.unwrap();
     assert_eq!(result[0].status, "failed");
     assert!(result[0].error.as_deref().unwrap().contains("양쪽"));

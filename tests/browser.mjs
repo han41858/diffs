@@ -528,7 +528,7 @@ async function testFolderRefresh(browser) {
           [{ id: 2, overwrite: ['src/m.ts'] }],
         );
         await respond([...added, file('src/m.ts'), file('src/z.ts', 'left')]);
-        assert.equal(await row('src/z.ts').locator('b').textContent(), '□■');
+        assert.equal(await row('src/z.ts').locator('b').textContent(), '■□');
         assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
         assert.equal(await focusPath(), 'src/m.ts');
         const result = page.locator('.copy-results');
