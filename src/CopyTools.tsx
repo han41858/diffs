@@ -4,7 +4,8 @@ import TransferNotice, {
 } from './TransferNotice';
 import TransferProgress, { capacity, type Progress } from './TransferProgress';
 import { Channel, invoke } from '@tauri-apps/api/core';
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
+import { FolderInput, FolderOutput } from 'lucide-react';
 
 type Choice = {
   size: number;
@@ -41,8 +42,11 @@ export default function CopyTools({
   const [report, setReport] = useState<TransferReport>();
   const dismissReport = useCallback(() => setReport(undefined), []);
   const [overwrite, setOverwrite] = useState(new Set<string>());
+  const overwritePrefix = useId();
   const [progress, setProgress] = useState<Progress>();
-  const hasConflicts = plan?.files.some((file) => file.exists && !file.error);
+  const conflicts =
+    plan?.files.filter((file) => file.exists && !file.error) ?? [];
+  const hasConflicts = conflicts.length > 0;
   let count = 0;
   let total = 0;
   for (const file of plan?.files ?? []) {
@@ -79,6 +83,9 @@ export default function CopyTools({
     };
   }, [operation, moving, from, to, selection.paths]);
 
+  function selectConflicts() {
+    setOverwrite(new Set(conflicts.map(({ path }) => path)));
+  }
   function close() {
     dialog.current?.close();
     setOperation(undefined);
@@ -173,9 +180,11 @@ export default function CopyTools({
         </h2>
         <div className="copy-paths">
           <p>
+            <FolderOutput size={16} aria-hidden="true" />
             출발 폴더 <bdi>{from}</bdi>
           </p>
           <p>
+            <FolderInput size={16} aria-hidden="true" />
             대상 폴더 <bdi>{to}</bdi>
           </p>
           {moving && !working && (
@@ -198,9 +207,22 @@ export default function CopyTools({
             ) : (
               <>
                 {hasConflicts && (
-                  <p className="copy-overwrite-hint">
-                    기존 파일은 기본으로 건너뜁니다. 덮어쓸 파일만 체크하세요.
-                  </p>
+                  <>
+                    <p className="copy-overwrite-hint">
+                      기존 파일은 기본으로 건너뜁니다. 덮어쓸 파일만 체크하세요.
+                    </p>
+                    <div className="copy-overwrite-actions">
+                      <button type="button" onClick={selectConflicts}>
+                        모두 덮어쓰기
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setOverwrite(new Set())}
+                      >
+                        모두 건너뛰기
+                      </button>
+                    </div>
+                  </>
                 )}
                 <div className="copy-files">
                   <table>
@@ -211,26 +233,14 @@ export default function CopyTools({
                       </tr>
                     </thead>
                     <tbody>
-                      {plan.files.map(({ path, target, exists, error }) => (
-                        <tr key={path}>
-                          {hasConflicts && (
-                            <td>
-                              {exists && !error && (
-                                <input
-                                  type="checkbox"
-                                  checked={overwrite.has(path)}
-                                  aria-label={path + ' 덮어쓰기'}
-                                  onChange={(e) => {
-                                    const next = new Set(overwrite);
-                                    if (e.target.checked) next.add(path);
-                                    else next.delete(path);
-                                    setOverwrite(next);
-                                  }}
-                                />
-                              )}
-                            </td>
-                          )}
-                          <td>
+                      {plan.files.map((file, index) => {
+                        const { path, target, exists, error } = file;
+                        const checkboxId =
+                          exists && !error
+                            ? `${overwritePrefix}-${index}`
+                            : undefined;
+                        const names = (
+                          <>
                             <bdi>{path}</bdi>
                             {path !== target && (
                               <>
@@ -238,14 +248,43 @@ export default function CopyTools({
                                 → <bdi>{target}</bdi>
                               </>
                             )}
-                            {error ? (
-                              <small role="alert">{error}</small>
-                            ) : (
-                              !exists && <small>새 파일</small>
+                          </>
+                        );
+                        return (
+                          <tr key={path}>
+                            {hasConflicts && (
+                              <td>
+                                {checkboxId && (
+                                  <input
+                                    id={checkboxId}
+                                    type="checkbox"
+                                    checked={overwrite.has(path)}
+                                    aria-label={path + ' 덮어쓰기'}
+                                    onChange={(e) => {
+                                      const next = new Set(overwrite);
+                                      if (e.target.checked) next.add(path);
+                                      else next.delete(path);
+                                      setOverwrite(next);
+                                    }}
+                                  />
+                                )}
+                              </td>
                             )}
-                          </td>
-                        </tr>
-                      ))}
+                            <td>
+                              {checkboxId ? (
+                                <label htmlFor={checkboxId}>{names}</label>
+                              ) : (
+                                names
+                              )}
+                              {error ? (
+                                <small role="alert">{error}</small>
+                              ) : (
+                                !exists && <small>새 파일</small>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
