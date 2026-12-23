@@ -729,6 +729,9 @@ button.row:hover {
 .copy-dialog footer {
   margin-top: 20px;
 }
-.copy-dialog footer span {
+.copy-dialog footer > span {
   margin-right: auto;
+}
+.copy-size-number[data-over-limit] {
+  color: #ad392a;
 }

@@ -7,18 +7,27 @@ export type Progress = {
   bytes: number;
   committed: number;
 };
-export function capacity(bytes: number) {
+export function capacityParts(bytes: number): [string, string] {
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
   let unit = 0;
   while (bytes >= 1024 && unit < units.length - 1) {
     bytes /= 1024;
     unit++;
   }
-  return (
-    bytes.toLocaleString('ko-KR', { maximumFractionDigits: 2 }) +
-    ' ' +
-    units[unit]
-  );
+  return [
+    bytes.toLocaleString('ko-KR', { maximumFractionDigits: 2 }),
+    units[unit],
+  ];
+}
+
+export function capacity(bytes: number) {
+  return capacityParts(bytes).join(' ');
+}
+
+export function spaceLabel(bytes: number | null, label = '여유 공간') {
+  return bytes === null
+    ? '여유 공간 확인 불가'
+    : `${label}: ${capacity(bytes)}`;
 }
 
 export default function TransferProgress({

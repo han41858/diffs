@@ -35,7 +35,7 @@ import {
   type Row,
 } from './files';
 import CopyTools, { type Selection } from './CopyTools';
-import { capacity } from './TransferProgress';
+import { capacity, spaceLabel } from './TransferProgress';
 import ImageView from './ImageView';
 import { imageType } from './image-format';
 import {
@@ -958,11 +958,7 @@ function Listing({
           return (
             <div key={label}>
               <strong>{label}</strong>
-              <span>
-                {bytes === null
-                  ? '여유 공간 확인 불가'
-                  : `여유 공간: ${capacity(bytes)}`}
-              </span>
+              <span>{spaceLabel(bytes)}</span>
             </div>
           );
         })}

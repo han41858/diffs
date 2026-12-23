@@ -2,7 +2,11 @@ import TransferNotice, {
   type TransferReport,
   type TransferResult,
 } from './TransferNotice';
-import TransferProgress, { capacity, type Progress } from './TransferProgress';
+import TransferProgress, {
+  capacityParts,
+  spaceLabel,
+  type Progress,
+} from './TransferProgress';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import {
   useCallback,
@@ -62,6 +66,7 @@ export default function CopyTools({
   }>();
   const [error, setError] = useState('');
   const [plan, setPlan] = useState<Plan>();
+  const [available, setAvailable] = useState<number | null>();
   const [report, setReport] = useState<TransferReport>();
   const dismissReport = useCallback(() => setReport(undefined), []);
   const [overwrite, setOverwrite] = useState(new Set<string>());
@@ -74,8 +79,11 @@ export default function CopyTools({
   for (const file of plan?.files ?? []) {
     if (file.error || (file.exists && !overwrite.has(file.path))) continue;
     count++;
+    // Charge each full write without assuming any earlier space was freed.
     total += file.size;
   }
+  const overLimit = available != null && total > available;
+  const [amount, unit] = capacityParts(total);
   const left = selection.side === 'left';
   const [from, to] = left ? roots : [roots[1], roots[0]];
   const destinationRight = left !== swapped;
@@ -106,6 +114,23 @@ export default function CopyTools({
       modal.close();
     };
   }, [request, moving, from, to]);
+
+  useLayoutEffect(() => {
+    if (!request) return;
+    let valid = true;
+    setAvailable(undefined);
+    void invoke<number>('available_space', { path: to }).then(
+      (bytes) => {
+        if (valid) setAvailable(bytes);
+      },
+      () => {
+        if (valid) setAvailable(null);
+      },
+    );
+    return () => {
+      valid = false;
+    };
+  }, [request, to]);
 
   function selectConflicts() {
     setOverwrite(new Set(conflicts.map(({ path }) => path)));
@@ -336,13 +361,34 @@ export default function CopyTools({
               </>
             )}
             <footer>
-              {plan && (
-                <span aria-live="polite">
-                  {count === 0
-                    ? `${operation}할 파일 없음`
-                    : `${operation}할 파일 ${count}개 · ${capacity(total)}`}
+              <span aria-live="polite">
+                {plan && (
+                  <>
+                    <span>
+                      {count === 0 ? (
+                        `${operation}할 파일 없음`
+                      ) : (
+                        <>
+                          {`${operation}할 파일 ${count}개 · `}
+                          <span
+                            className="copy-size-number"
+                            data-over-limit={overLimit || undefined}
+                          >
+                            {amount}
+                          </span>{' '}
+                          {unit}
+                        </>
+                      )}
+                    </span>
+                    {' · '}
+                  </>
+                )}
+                <span>
+                  {available === undefined
+                    ? '대상 여유 공간 확인 중…'
+                    : spaceLabel(available, '대상 여유 공간')}
                 </span>
-              )}
+              </span>
               <button type="button" onClick={cancel}>
                 취소
               </button>

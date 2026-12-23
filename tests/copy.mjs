@@ -31,8 +31,19 @@ export async function testCopy(browser, url) {
               return true;
             case 'double_click_interval_ms':
               return 1200;
-            case 'available_space':
+            case 'available_space': {
+              const next = mock.nextSpace;
+              if (next?.path === args.path) {
+                delete mock.nextSpace;
+                if (next.defer)
+                  return new Promise((resolve) => {
+                    mock.resolveSpace = resolve;
+                  });
+                if (next.fail) throw Error('볼륨을 조회할 수 없습니다.');
+                return next.bytes;
+              }
               return args.path === '/left' ? 4096 : 8192;
+            }
             case 'compare':
               mock.scans++;
               return [
@@ -225,14 +236,45 @@ export async function testCopy(browser, url) {
     await left.waitFor();
     await button('좌우 바꾸기').click();
     const right = button('오른쪽으로 복사');
+    const dialog = page.getByRole('dialog');
+    const summary = dialog.locator('footer > span');
+    const number = summary.locator('.copy-size-number');
+    const overwrite = dialog.getByRole('checkbox', { name: 'src/b 덮어쓰기' });
+    const space = (text) => summary.getByText(text, { exact: true });
+    const nextSpace = (options) =>
+      page.evaluate((value) => (window.copyMock.nextSpace = value), options);
+    const sizeColor = async (red = false) => {
+      const [value, surrounding] = await number.evaluate((element) => [
+        getComputedStyle(element).color,
+        getComputedStyle(element.parentElement).color,
+      ]);
+      assert.equal(value, red ? 'rgb(173, 57, 42)' : surrounding);
+    };
+    const footerColors = () =>
+      dialog
+        .locator('footer > span > span, footer > button')
+        .evaluateAll((elements) =>
+          elements.map((element) => getComputedStyle(element).color),
+        );
+    const bulk = (name) => dialog.getByRole('button', { name, exact: true });
+
+    await nextSpace({ path: '/left', defer: true });
     await right.click();
-    await page.getByRole('dialog').getByText('복사할 파일 없음').waitFor();
+    await dialog.getByText('복사할 파일 없음').waitFor();
+    await space('대상 여유 공간 확인 중…').waitFor();
+    await page.waitForFunction(() => window.copyMock.resolveSpace);
     assert.equal(await button('복사').isDisabled(), true);
     assert.deepEqual(await page.evaluate(() => window.copyMock.calls[0]), {
       from: '/right',
       to: '/left',
       paths: ['src/b', 'src/c'],
     });
+    await overwrite.check();
+    await dialog
+      .getByText('복사할 파일 1개 · 1 KiB', { exact: true })
+      .waitFor();
+    await sizeColor();
+    assert.equal(await button('복사').isEnabled(), true);
     await page.keyboard.press('Escape');
     await page.locator('dialog').waitFor({ state: 'hidden' });
     await button('좌우 바꾸기').click();
@@ -241,22 +283,67 @@ export async function testCopy(browser, url) {
     assert.equal(await picked(cell('오른쪽', 'src/b')), false);
     assert.equal(await page.locator('.left[data-picked]').count(), 3);
     await page.getByText('3개 선택', { exact: true }).waitFor();
+    await nextSpace({ path: '/right', bytes: 2048 });
     await right.click();
-    const dialog = page.getByRole('dialog');
     await dialog.getByText('src/B', { exact: true }).waitFor();
-    await dialog.getByText('복사할 파일 1개 · 1 KiB').waitFor();
-    const overwrite = dialog.getByRole('checkbox', { name: 'src/b 덮어쓰기' });
+    await space('대상 여유 공간: 2 KiB').waitFor();
+    await dialog
+      .getByText('복사할 파일 1개 · 1 KiB', { exact: true })
+      .waitFor();
     assert.equal(await overwrite.isChecked(), false);
+    await sizeColor();
+    await page.evaluate(async () => {
+      window.copyMock.resolveSpace(0);
+      await new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      );
+    });
+    assert.equal(await space('대상 여유 공간: 2 KiB').count(), 1);
+    await sizeColor();
+
+    await overwrite.check();
+    await dialog
+      .getByText('복사할 파일 2개 · 2 KiB', { exact: true })
+      .waitFor();
+    await sizeColor();
+    const unchangedColors = await footerColors();
+    await bulk('모두 덮어쓰기').click();
+    await dialog
+      .getByText('복사할 파일 3개 · 3 KiB', { exact: true })
+      .waitFor();
+    await sizeColor(true);
+    assert.equal(await number.textContent(), '3');
+    assert.deepEqual(await footerColors(), unchangedColors);
+    assert.equal(
+      await summary.textContent(),
+      '복사할 파일 3개 · 3 KiB · 대상 여유 공간: 2 KiB',
+    );
+    assert.equal(await dialog.locator('footer svg, [role="alert"]').count(), 0);
+    assert.equal(await dialog.getByText(/부족|초과/).count(), 0);
+    assert.equal(await button('복사').isEnabled(), true);
+    await bulk('모두 건너뛰기').click();
+    await dialog
+      .getByText('복사할 파일 1개 · 1 KiB', { exact: true })
+      .waitFor();
+    await sizeColor();
     await overwrite.check();
     await button('취소').click();
     assert.equal(
       await page.evaluate(() => window.copyMock.overwrite),
       undefined,
     );
+    // One byte short even though both displayed values round to 2 KiB.
+    await nextSpace({ path: '/right', bytes: 2047 });
     await right.click();
+    await space('대상 여유 공간: 2 KiB').waitFor();
     assert.equal(await overwrite.isChecked(), false);
     await overwrite.check();
     await dialog.getByText('복사할 파일 2개 · 2 KiB').waitFor();
+    await sizeColor(true);
+    await overwrite.uncheck();
+    await sizeColor();
+    await overwrite.check();
+    await sizeColor(true);
     const beforeTransfer = await scroll();
     const listHeight = () => list.evaluate((element) => element.clientHeight);
     const height = await listHeight();
@@ -390,6 +477,18 @@ export async function testCopy(browser, url) {
       await page.keyboard.press('Space');
       assert.equal(await picked(leftA), checked);
     }
+    for (const [result, label, red] of [
+      [{ bytes: 0 }, '대상 여유 공간: 0 B', true],
+      [{ fail: true }, '여유 공간 확인 불가', false],
+    ]) {
+      await nextSpace({ path: '/right', ...result });
+      await button('오른쪽으로 이동').click();
+      await space(label).waitFor();
+      await dialog.getByText('이동할 파일 1개 · 1 KiB').waitFor();
+      await sizeColor(red);
+      assert.equal(await button('이동').isEnabled(), true);
+      await button('취소').click();
+    }
     await right.click();
     await dialog.getByText('복사할 파일 1개 · 1 KiB').waitFor();
     assert.equal(await dialog.locator('.copy-overwrite-hint').count(), 0);
@@ -431,10 +530,18 @@ export async function testCopy(browser, url) {
       window.copyMock.deleted = true;
       return window.copyMock.calls.length;
     });
+    await nextSpace({ path: '/right', bytes: 1024 });
     await right.click();
     await dialog.getByText(/파일 변경 감지/).waitFor();
+    await dialog.getByText('사전 오류', { exact: true }).waitFor();
     await row('src/a').waitFor({ state: 'detached' });
     assert.equal(await button('복사').isDisabled(), true);
+    await space('대상 여유 공간: 1 KiB').waitFor();
+    await bulk('모두 덮어쓰기').click();
+    await dialog
+      .getByText('복사할 파일 1개 · 1 KiB', { exact: true })
+      .waitFor();
+    await sizeColor();
     await button('취소').click();
     await page
       .locator('.transfer-notice')
