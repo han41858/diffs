@@ -29,6 +29,8 @@ export async function testCopy(browser, url) {
               return roots.shift();
             case 'directory':
               return true;
+            case 'double_click_interval_ms':
+              return 1200;
             case 'compare':
               mock.scans++;
               return [
@@ -150,6 +152,17 @@ export async function testCopy(browser, url) {
     await name('b').click();
     assert.equal(await focusPath(), 'src/b');
     const rightB = cell('오른쪽', 'src/b');
+    assert.equal(await row('src/b').getAttribute('aria-label'), 'src/b');
+    assert.match(
+      await rightB.evaluate((button) =>
+        button
+          .getAttribute('aria-describedby')
+          .split(' ')
+          .map((id) => document.getElementById(id).textContent)
+          .join(' '),
+      ),
+      /^1 KiB 2023-11-\d{2} \d{2}:\d{2}:\d{2}$/,
+    );
     assert.equal(await picked(rightB), true);
     await rightB.press('Space');
     assert.equal(await page.locator('.copy-bar').count(), 0);
@@ -179,8 +192,14 @@ export async function testCopy(browser, url) {
       await trigger.focus();
       const before = await scroll();
       assert.ok(before[1] > 0);
-      if (file === 'b') await name(file).dblclick({ delay: 100 });
-      else await trigger.press('Enter');
+      if (file === 'b') {
+        // Simulate a WebView recognizing a slow double-click under a 1.2s setting.
+        await name(file).click();
+        await new Promise((resolve) => setTimeout(resolve, 650));
+        assert.equal(await list.locator('[data-picked]').count(), 2);
+        await page.mouse.down({ clickCount: 2 });
+        await page.mouse.up({ clickCount: 2 });
+      } else await trigger.press('Enter');
       await list.waitFor({ state: 'hidden' });
       await page.getByText('1 / 1', { exact: true }).waitFor();
       if (file === 'b') await button('뒤로 가기').click();

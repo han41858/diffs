@@ -375,9 +375,10 @@ function Listing({
     };
   }, [leftRoot, rightRoot, spaceRevision]);
 
-  const collapse = useRef<number | undefined>(undefined);
+  const metadataPrefix = useId();
+  const collapse = useRef<{ timer?: number } | undefined>(undefined);
   function cancelCollapse() {
-    window.clearTimeout(collapse.current);
+    window.clearTimeout(collapse.current?.timer);
     collapse.current = undefined;
   }
   useLayoutEffect(
@@ -428,10 +429,18 @@ function Listing({
       selection.paths.size > 1 &&
       selection.paths.has(row.path)
     ) {
-      collapse.current = window.setTimeout(() => {
-        collapse.current = undefined;
-        setSelection({ side, paths: new Set([row.path]) });
-      }, 500);
+      const pending: { timer?: number } = {};
+      collapse.current = pending;
+      void invoke<number>('double_click_interval_ms')
+        .catch(() => 500)
+        .then((interval) => {
+          // The second click or a focus change can arrive before the IPC response.
+          if (collapse.current !== pending) return;
+          pending.timer = window.setTimeout(() => {
+            collapse.current = undefined;
+            setSelection({ side, paths: new Set([row.path]) });
+          }, interval);
+        });
       return;
     }
     setSelection({ side, paths: new Set([row.path]) });
@@ -719,7 +728,7 @@ function Listing({
         ) : !filtered.length ? (
           <p>표시할 파일이 없습니다.</p>
         ) : (
-          visible.map((r) => {
+          visible.map((r, index) => {
             const selectable =
               native && !r.folder && !r.error && !!(r.left || r.right);
             const RowTag = selectable ? 'div' : 'button';
@@ -732,6 +741,7 @@ function Listing({
               <div className="row-controls" key={r.path}>
                 <RowTag
                   role={selectable ? 'group' : undefined}
+                  aria-label={selectable ? r.path : undefined}
                   tabIndex={selectable ? -1 : undefined}
                   data-current={selected === r.path || undefined}
                   className={'row ' + status + (r.folder ? ' directory' : '')}
@@ -781,6 +791,7 @@ function Listing({
                     const f = r[inputSide];
                     const dir = inputSide === 'left' ? r.left_dir : r.right_dir;
                     const canPick = selectable && !!f;
+                    const metadataId = `${metadataPrefix}-${index}-${side}`;
                     const Cell = canPick ? 'button' : 'div';
                     const picked =
                       canPick &&
@@ -796,6 +807,11 @@ function Listing({
                         aria-label={
                           canPick
                             ? `${side === 'left' ? '왼쪽' : '오른쪽'} 전송 선택: ${r.path}`
+                            : undefined
+                        }
+                        aria-describedby={
+                          canPick
+                            ? `${metadataId}-size ${metadataId}-modified`
                             : undefined
                         }
                         aria-disabled={canPick ? busy : undefined}
@@ -874,8 +890,12 @@ function Listing({
                         )}
                         {f && (
                           <>
-                            <span>{capacity(f.size)}</span>
-                            <span>{date(f.modified)}</span>
+                            <span id={`${metadataId}-size`}>
+                              {capacity(f.size)}
+                            </span>
+                            <span id={`${metadataId}-modified`}>
+                              {date(f.modified)}
+                            </span>
                           </>
                         )}
                       </Cell>

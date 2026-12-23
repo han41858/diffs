@@ -416,6 +416,8 @@ async function testFolderRefresh(browser) {
                       reject,
                     };
                   });
+                case 'double_click_interval_ms':
+                  return 500;
                 case 'prepare_copy':
                   mock.plans.push(args);
                   return {

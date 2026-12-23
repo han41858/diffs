@@ -12,6 +12,22 @@ use std::{
     time::UNIX_EPOCH,
 };
 
+pub fn double_click_interval_ms() -> u32 {
+    #[cfg(target_os = "macos")]
+    {
+        (objc2_app_kit::NSEvent::doubleClickInterval() * 1000.0).ceil() as u32
+    }
+    #[cfg(windows)]
+    {
+        // SAFETY: GetDoubleClickTime reads a system setting and has no preconditions.
+        unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        500
+    }
+}
+
 #[derive(Serialize, Debug)]
 pub struct Info {
     size: u64,

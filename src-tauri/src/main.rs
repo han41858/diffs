@@ -106,6 +106,11 @@ fn transfer_control(
     control.change(id, action)
 }
 
+#[tauri::command]
+fn double_click_interval_ms() -> u32 {
+    diffs::double_click_interval_ms()
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(Copies::default())
@@ -113,6 +118,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             directory,
+            double_click_interval_ms,
             available_space,
             read_text,
             read_image,
