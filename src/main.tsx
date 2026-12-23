@@ -13,6 +13,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { createRoot } from 'react-dom/client';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import {
+  Check,
   ChevronRight,
   ChevronDown,
   FileText,
@@ -313,10 +314,14 @@ function Listing({
   refresh?: (beforeReplace: () => void, transferId?: number) => void;
 }) {
   const list = useRef<HTMLElement>(null);
+  const anchor = useRef<string | null>(null);
   const [selection, setSelection] = useState<Selection>({
     side: 'left',
     paths: new Set(),
   });
+  useEffect(() => {
+    if (!selection.paths.size) anchor.current = null;
+  }, [selection]);
   useEffect(() => {
     setSelection((prev) => {
       const paths = new Set(
@@ -370,26 +375,69 @@ function Listing({
     };
   }, [leftRoot, rightRoot, spaceRevision]);
 
-  function choose(row: Row, side: Selection['side']) {
-    if (
-      !native ||
-      busy ||
-      row.error ||
-      row.left_dir ||
-      row.right_dir ||
-      !row[side]
-    )
-      return;
+  const collapse = useRef<number | undefined>(undefined);
+  function cancelCollapse() {
+    window.clearTimeout(collapse.current);
+    collapse.current = undefined;
+  }
+  useLayoutEffect(
+    () => cancelCollapse,
+    [rows, active, swapped, busy, selection],
+  );
+
+  function choose(
+    row: Row,
+    side: Selection['side'],
+    action: 'single' | 'toggle' | 'range',
+  ) {
+    cancelCollapse();
+    if (busy) return;
     select(row.path);
-    setSelection((prev) => {
-      const paths = new Set(prev.side === side ? prev.paths : []);
+    const sameSide = selection.side === side;
+    if (action === 'range' && sameSide && anchor.current) {
+      const files = visible.filter(
+        (item) => item[side] && !item.folder && !item.error,
+      );
+      const start = files.findIndex((item) => item.path === anchor.current);
+      const end = files.findIndex((item) => item.path === row.path);
+      if (start >= 0 && end >= 0) {
+        setSelection({
+          side,
+          paths: new Set(
+            files
+              .slice(Math.min(start, end), Math.max(start, end) + 1)
+              .map((item) => item.path),
+          ),
+        });
+        return;
+      }
+    }
+    anchor.current = row.path;
+    if (action === 'toggle' && sameSide) {
+      const paths = new Set(selection.paths);
       if (paths.has(row.path)) paths.delete(row.path);
       else paths.add(row.path);
-      return { side, paths };
-    });
+      if (!paths.size) anchor.current = null;
+      setSelection({ side, paths });
+      return;
+    }
+    // Wait for the second click before narrowing an existing multi-selection.
+    if (
+      action === 'single' &&
+      sameSide &&
+      selection.paths.size > 1 &&
+      selection.paths.has(row.path)
+    ) {
+      collapse.current = window.setTimeout(() => {
+        collapse.current = undefined;
+        setSelection({ side, paths: new Set([row.path]) });
+      }, 500);
+      return;
+    }
+    setSelection({ side, paths: new Set([row.path]) });
   }
   const scroll = useRef({ top: 0, left: 0 });
-  const detailTrigger = useRef<HTMLButtonElement | null>(null);
+  const detailTrigger = useRef<HTMLElement | null>(null);
   const refreshButton = useRef<HTMLButtonElement>(null);
   const restoreRefreshPosition = useRef<(() => void) | null>(null);
 
@@ -404,14 +452,14 @@ function Listing({
         const position = { top: element.scrollTop, left: element.scrollLeft };
         const focused = document.activeElement;
         const controls = focused?.closest('.row-controls');
-        const selector = 'button[data-row-path]';
+        const selector = '[data-row-path]';
         const trigger =
           controls?.parentElement === element
-            ? controls.querySelector<HTMLButtonElement>(selector)
+            ? controls.querySelector<HTMLElement>(selector)
             : null;
         const path = trigger?.dataset.rowPath;
         const source =
-          focused instanceof HTMLInputElement ? focused.value : undefined;
+          focused instanceof HTMLElement ? focused.dataset.source : undefined;
         const index = trigger
           ? Array.from(element.querySelectorAll(selector)).indexOf(trigger)
           : -1;
@@ -420,20 +468,16 @@ function Listing({
           element.scrollTo(position);
           if (path === undefined) return;
           const displayed = Array.from(
-            element.querySelectorAll<HTMLButtonElement>(selector),
+            element.querySelectorAll<HTMLElement>(selector),
           );
           const match = displayed.find(
             (button) => button.dataset.rowPath === path,
           );
           const row = match ?? displayed[Math.min(index, displayed.length - 1)];
-          const checkbox = source
-            ? Array.from(
-                match?.parentElement?.querySelectorAll<HTMLInputElement>(
-                  '.copy-mark',
-                ) ?? [],
-              ).find((input) => input.value === source)
-            : undefined;
-          (checkbox ?? row ?? refreshButton.current)?.focus({
+          const cell = source
+            ? match?.querySelector<HTMLElement>(`[data-source="${source}"]`)
+            : null;
+          (cell ?? row ?? refreshButton.current)?.focus({
             preventScroll: true,
           });
           row?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -476,7 +520,8 @@ function Listing({
     detailTrigger.current = null;
     list.current?.scrollTo(scroll.current);
   }, [active]);
-  function openRow(row: Row, trigger: HTMLButtonElement) {
+  function openRow(row: Row, trigger: HTMLElement) {
+    cancelCollapse();
     if (busy) return;
     detailTrigger.current = trigger;
     if (list.current) {
@@ -519,7 +564,7 @@ function Listing({
     }
     return parents;
   });
-  const selectedRow = useRef<HTMLButtonElement>(null);
+  const selectedRow = useRef<HTMLElement>(null);
   useEffect(() => {
     selectedRow.current?.scrollIntoView({ block: 'nearest' });
   }, []);
@@ -617,7 +662,10 @@ function Listing({
             roots={roots}
             swapped={swapped}
             busy={busy}
-            clear={() => setSelection({ ...selection, paths: new Set() })}
+            clear={() => {
+              anchor.current = null;
+              setSelection({ ...selection, paths: new Set() });
+            }}
             restoreFocus={restoreListFocus}
             refresh={(id) => {
               if (!document.querySelector('.copy-dialog[open]'))
@@ -672,6 +720,9 @@ function Listing({
           <p>표시할 파일이 없습니다.</p>
         ) : (
           visible.map((r) => {
+            const selectable =
+              native && !r.folder && !r.error && !!(r.left || r.right);
+            const RowTag = selectable ? 'div' : 'button';
             const expandable = r.children.length > 0;
             const opened = expandable && expanded(r);
             const Arrow = opened ? ChevronDown : ChevronRight;
@@ -679,13 +730,22 @@ function Listing({
             const status = swapped ? opposite(r.status) : r.status;
             return (
               <div className="row-controls" key={r.path}>
-                <button
+                <RowTag
+                  role={selectable ? 'group' : undefined}
+                  tabIndex={selectable ? -1 : undefined}
+                  data-current={selected === r.path || undefined}
                   className={'row ' + status + (r.folder ? ' directory' : '')}
                   data-row-path={r.path}
                   title={r.error || r.path}
                   aria-expanded={expandable ? opened : undefined}
-                  ref={selected === r.path ? selectedRow : undefined}
-                  aria-pressed={selected === r.path}
+                  ref={
+                    selected === r.path
+                      ? (el: HTMLElement | null) => {
+                          selectedRow.current = el;
+                        }
+                      : undefined
+                  }
+                  aria-pressed={selectable ? undefined : selected === r.path}
                   onClick={(e) => {
                     e.currentTarget.focus({ preventScroll: true });
                     select(r.path);
@@ -693,13 +753,19 @@ function Listing({
                     if (!expandable && r.folder && r.error) show(r);
                   }}
                   onDoubleClick={(e) => {
-                    if (!r.folder) openRow(r, e.currentTarget);
+                    if (!r.folder)
+                      openRow(
+                        r,
+                        (e.target as HTMLElement).closest<HTMLElement>(
+                          '[data-source]',
+                        ) ?? e.currentTarget,
+                      );
                   }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !r.folder) {
                       e.preventDefault();
                       select(r.path);
-                      openRow(r, e.currentTarget);
+                      openRow(r, e.target as HTMLElement);
                     }
                     if (
                       expandable &&
@@ -714,14 +780,74 @@ function Listing({
                     const inputSide = swapped ? opposite(side) : side;
                     const f = r[inputSide];
                     const dir = inputSide === 'left' ? r.left_dir : r.right_dir;
+                    const canPick = selectable && !!f;
+                    const Cell = canPick ? 'button' : 'div';
+                    const picked =
+                      canPick &&
+                      selection.side === inputSide &&
+                      selection.paths.has(r.path);
                     return (
-                      <div
+                      <Cell
                         className={side}
                         key={side}
-                        data-picked={
-                          (selection.side === inputSide &&
-                            selection.paths.has(r.path)) ||
-                          undefined
+                        data-picked={picked || undefined}
+                        data-source={canPick ? inputSide : undefined}
+                        aria-pressed={canPick ? picked : undefined}
+                        aria-label={
+                          canPick
+                            ? `${side === 'left' ? '왼쪽' : '오른쪽'} 전송 선택: ${r.path}`
+                            : undefined
+                        }
+                        aria-disabled={canPick ? busy : undefined}
+                        onMouseDown={
+                          canPick
+                            ? (e) => {
+                                // Keep focus on the button during a second click in WebKit.
+                                if (e.button === 0 && e.detail > 1) {
+                                  e.preventDefault();
+                                  cancelCollapse();
+                                }
+                              }
+                            : undefined
+                        }
+                        onClick={
+                          canPick
+                            ? (e) => {
+                                e.stopPropagation();
+                                e.currentTarget.focus({ preventScroll: true });
+                                if (e.detail > 1) {
+                                  cancelCollapse();
+                                  return;
+                                }
+                                const toggle = navigator.platform.startsWith(
+                                  'Mac',
+                                )
+                                  ? e.metaKey
+                                  : e.ctrlKey;
+                                choose(
+                                  r,
+                                  inputSide,
+                                  e.shiftKey
+                                    ? 'range'
+                                    : toggle || e.detail === 0
+                                      ? 'toggle'
+                                      : 'single',
+                                );
+                              }
+                            : undefined
+                        }
+                        onBlur={
+                          canPick
+                            ? () => {
+                                if (collapse.current !== undefined) {
+                                  cancelCollapse();
+                                  setSelection({
+                                    side: inputSide,
+                                    paths: new Set([r.path]),
+                                  });
+                                }
+                              }
+                            : undefined
                         }
                       >
                         {(dir ||
@@ -735,7 +861,13 @@ function Listing({
                             className="entry"
                             style={{ paddingLeft: r.depth * 18 }}
                           >
-                            {dir && expandable ? <Arrow size={15} /> : <i />}
+                            {dir && expandable ? (
+                              <Arrow size={15} />
+                            ) : picked ? (
+                              <Check size={15} aria-hidden="true" />
+                            ) : (
+                              <i />
+                            )}
                             {dir ? <Icon size={16} /> : <FileText size={15} />}
                             <span>{r.name}</span>
                           </span>
@@ -746,34 +878,11 @@ function Listing({
                             <span>{date(f.modified)}</span>
                           </>
                         )}
-                      </div>
+                      </Cell>
                     );
                   })}
                   <b title={r.error || modes[status]}>{glyph[status]}</b>
-                </button>
-                {native &&
-                  !r.folder &&
-                  !r.error &&
-                  (['left', 'right'] as const).map((side) => {
-                    const inputSide = swapped ? opposite(side) : side;
-                    if (!r[inputSide]) return null;
-                    return (
-                      <input
-                        key={side}
-                        type="checkbox"
-                        className={`copy-mark ${side}`}
-                        style={{ marginInlineStart: 14 + r.depth * 18 }}
-                        value={inputSide}
-                        aria-label={`${side === 'left' ? '왼쪽' : '오른쪽'} 전송 선택: ${r.path}`}
-                        aria-disabled={busy}
-                        checked={
-                          selection.side === inputSide &&
-                          selection.paths.has(r.path)
-                        }
-                        onChange={() => choose(r, inputSide)}
-                      />
-                    );
-                  })}
+                </RowTag>
               </div>
             );
           })
