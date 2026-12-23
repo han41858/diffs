@@ -3,8 +3,8 @@ run-name: AI 후속 실행과 실제 이슈 대조
 on:
   issues:
     types: [closed, reopened, edited]
-  pull_request_target:
-    types: [closed]
+  push:
+    branches: ['dev']
   repository_dispatch:
     types: [ai-preview-ready-v1, ai-dependencies-changed-v1]
   workflow_dispatch:
@@ -20,8 +20,8 @@ jobs:
     name: 누락된 실행 찾기
     if: >-
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
-      (github.event_name != 'pull_request_target' ||
-       (github.event.pull_request.merged && github.event.pull_request.base.ref == github.event.repository.default_branch)) &&
+      github.ref_protected &&
+      (github.event_name != 'push' || github.event.deleted == false) &&
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.head_repository.full_name == github.repository &&
         ((github.event.workflow_run.event == 'pull_request' &&
@@ -39,7 +39,7 @@ jobs:
       deployments: read
     steps:
       - name: 대기 또는 중단된 이슈 재확인
-        uses: han41858/ai-dev-workflows@0ced3a5d9729ef980be60102c8bc5972d5ef88cec393a68c4bb0adeb50f3e12d
+        uses: han41858/ai-dev-workflows@38b8408c26f192b984d9b52e9614a86da0823950b57876a59d0ff354787a7653
         with:
           stage: reconcile
         env:
