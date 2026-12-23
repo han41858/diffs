@@ -302,6 +302,8 @@ function Listing({
   configure: saveSettings,
   show,
   busy,
+  transferring,
+  onTransferChange,
   refresh,
 }: {
   roots: [string, string];
@@ -312,9 +314,12 @@ function Listing({
   configure: (settings: FolderSettings) => void;
   show: (row: Row) => void;
   busy: boolean;
+  transferring: boolean;
+  onTransferChange: (active: boolean) => void;
   refresh?: (beforeReplace: () => void, transferId?: number) => void;
 }) {
   const list = useRef<HTMLElement>(null);
+  const progressSlot = useRef<HTMLDivElement>(null);
   const anchor = useRef<string | null>(null);
   const [selection, setSelection] = useState<Selection>({
     side: 'left',
@@ -451,7 +456,8 @@ function Listing({
 
   const requestRefresh = useCallback(
     (transferId?: number) => {
-      if (busy || !refresh) return;
+      if (busy || !refresh || (transferring && transferId === undefined))
+        return;
       setSpaceRevision((value) => value + 1);
       refresh(() => {
         const element = list.current;
@@ -488,11 +494,12 @@ function Listing({
           (cell ?? row ?? refreshButton.current)?.focus({
             preventScroll: true,
           });
-          row?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          if (transferId === undefined || !match)
+            row?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
         };
       }, transferId);
     },
-    [busy, refresh],
+    [busy, refresh, transferring],
   );
 
   useLayoutEffect(() => {
@@ -530,7 +537,7 @@ function Listing({
   }, [active]);
   function openRow(row: Row, trigger: HTMLElement) {
     cancelCollapse();
-    if (busy) return;
+    if (busy || transferring) return;
     detailTrigger.current = trigger;
     if (list.current) {
       scroll.current = {
@@ -697,7 +704,7 @@ function Listing({
           <button
             type="button"
             ref={refreshButton}
-            aria-disabled={busy}
+            aria-disabled={busy || transferring}
             onClick={() => requestRefresh()}
           >
             새로 고침
@@ -715,11 +722,9 @@ function Listing({
               setSelection({ ...selection, paths: new Set() });
             }}
             restoreFocus={restoreListFocus}
-            refresh={(id) => {
-              if (!document.querySelector('.copy-dialog[open]'))
-                restoreListFocus();
-              requestRefresh(id);
-            }}
+            progressSlot={progressSlot}
+            onTransferChange={onTransferChange}
+            refresh={requestRefresh}
           />
         )}
       </div>
@@ -965,6 +970,7 @@ function Listing({
           선택 {selection.paths.size}개 · {capacity(selectedBytes)}
         </span>
       </footer>
+      {native && <div className="transfer-slot" ref={progressSlot} />}
     </>
   );
 }
@@ -989,10 +995,17 @@ function App() {
   const [error, fail] = useState('');
   const [pending, setPending] = useState<'compare' | 'refresh' | null>(null);
   const busy = pending !== null;
+  const [transferring, setTransferring] = useState(false);
+  const transferLock = useRef(false);
+  function onTransferChange(active: boolean) {
+    transferLock.current = active;
+    setTransferring(active);
+  }
   const [hover, setHover] = useState(-1);
   const generation = useRef(0);
   const home = !rows && !detail;
   const setSide = useCallback((i: number, s: Source | null) => {
+    if (transferLock.current) return;
     setPicker(-1);
     fail('');
     setInput(({ pair: old }) => ({
@@ -1002,6 +1015,7 @@ function App() {
   }, []);
   const applyDrop = useCallback(
     (i: number, [first, second]: Source[]) => {
+      if (transferLock.current) return;
       if (!first) throw Error('놓은 항목을 확인할 수 없습니다.');
       if (!second) return setSide(i, first);
       const error = pairError(first, second);
@@ -1176,6 +1190,7 @@ function App() {
     void run(a, b);
   }, [pair, initialSettings]);
   const back = useCallback(() => {
+    if (transferLock.current) return;
     generation.current++;
     setPending(null);
     fail('');
@@ -1236,6 +1251,7 @@ function App() {
             type="button"
             aria-label="뒤로 가기"
             title="뒤로 가기"
+            disabled={transferring}
             onClick={back}
           >
             <ArrowLeft size={15} aria-hidden="true" />
@@ -1245,7 +1261,11 @@ function App() {
         {!home && (
           <>
             <span className="spacer" />
-            <button type="button" onClick={() => setSwapped((value) => !value)}>
+            <button
+              type="button"
+              disabled={transferring}
+              onClick={() => setSwapped((value) => !value)}
+            >
               좌우 바꾸기
             </button>
           </>
@@ -1431,6 +1451,8 @@ function App() {
             swapped={swapped}
             configure={configure}
             busy={busy}
+            transferring={transferring}
+            onTransferChange={onTransferChange}
             refresh={
               native
                 ? (beforeReplace, transferId) =>
