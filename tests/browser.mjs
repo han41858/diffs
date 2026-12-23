@@ -293,6 +293,115 @@ async function testNativeDropPairs(browser, images) {
   }
 }
 
+async function testVisibleSelectAll(page, list, platform) {
+  const mac = platform === 'MacIntel';
+  const modifier = mac ? 'Meta' : 'Control';
+  const selectAll = `${modifier}+a`;
+  const row = (path) => list.locator(`[data-row-path="${path}"]`);
+  const cell = (path, side) => row(path).locator(`button.${side}`);
+  const capacity = page.locator('.folder-capacity').getByRole('status');
+  const clear = page.getByRole('button', { name: '복사 선택 해제' });
+
+  await row('src').focus();
+  await page.keyboard.press(selectAll);
+  assert.equal(await capacity.textContent(), '선택 0개 · 0 B');
+  await row('src').click();
+  await row('docs').click();
+  await cell('docs/guide.md', 'left').click();
+  await cell('src/n.md', 'left').click({ modifiers: [modifier] });
+  await setGlob(page, 'Include', 'src/**/*.ts\n**/*.md');
+
+  await globButton(page, 'Exclude').click();
+  const editor = globEditor(page, 'Exclude');
+  const exclude = '**/n.md\n**/tmp/**';
+  await editor.fill(exclude);
+  assert.equal(
+    await editor.evaluate((element, mac) => {
+      element.setSelectionRange(0, 0);
+      return element.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'a',
+          bubbles: true,
+          cancelable: true,
+          metaKey: mac,
+          ctrlKey: !mac,
+        }),
+      );
+    }, mac),
+    true,
+  );
+  // The real text-editing shortcut follows Chromium's host, not navigator.platform.
+  await page.keyboard.press('ControlOrMeta+a');
+  assert.deepEqual(
+    await editor.evaluate((element) => [
+      element.selectionStart,
+      element.selectionEnd,
+    ]),
+    [0, exclude.length],
+  );
+  assert.equal(await capacity.textContent(), '선택 2개 · 6 B');
+  await page.keyboard.press('Escape');
+  await row('docs').click();
+  assert.equal(await row('docs/guide.md').count(), 0);
+  assert.equal(await row('src/n.md').count(), 0);
+  assert.equal(await row('src/unreadable.ts').count(), 1);
+
+  const right = cell('src/delete.ts', 'right');
+  const rightPaths = [
+    'src/delete.ts',
+    'src/m.ts',
+    ...Array.from({ length: 40 }, (_, i) => `src/filler-${i}.ts`),
+  ];
+  async function assertPicked(side, paths) {
+    const picked = await list
+      .locator('[data-picked]')
+      .evaluateAll((cells) =>
+        cells.map((cell) => [
+          cell.className,
+          cell.closest('[data-row-path]').dataset.rowPath,
+        ]),
+      );
+    assert.deepEqual(new Set(picked.map(([side]) => side)), new Set([side]));
+    assert.deepEqual(new Set(picked.map(([, path]) => path)), new Set(paths));
+    assert.equal(picked.length, paths.length);
+  }
+  const position = () =>
+    list.evaluate((element) => [element.scrollTop, element.scrollLeft]);
+  await right.focus();
+  await list.evaluate((element) => element.scrollTo(20, 48));
+  const before = await position();
+  assert.ok(before[0] > 0);
+  assert.equal(
+    await row('src/filler-39.ts').evaluate(
+      (element) =>
+        element.getBoundingClientRect().top >=
+        element.closest('.list').getBoundingClientRect().bottom,
+    ),
+    true,
+  );
+  await page.keyboard.press(selectAll);
+  await assertPicked('left', [...rightPaths, 'src/z.ts']);
+  assert.equal(await capacity.textContent(), '선택 43개 · 129 B');
+  await page.getByRole('button', { name: '오른쪽으로 복사' }).waitFor();
+  assert.deepEqual(await position(), before);
+  assert.equal(
+    await right.evaluate((el) => el === document.activeElement),
+    true,
+  );
+
+  await clear.click();
+  await right.focus();
+  await page.keyboard.press(selectAll);
+  await assertPicked('right', rightPaths);
+  assert.equal(await capacity.textContent(), '선택 42개 · 134 B');
+  await page.getByRole('button', { name: '왼쪽으로 이동' }).waitFor();
+
+  await clear.click();
+  await setGlob(page, 'Include', '');
+  await setGlob(page, 'Exclude', '');
+  await row('docs').click();
+}
+
 async function testFolderRefresh(browser) {
   const roots = ['/sample/left', '/sample/right'];
   const nextRoots = ['/next/left', '/next/right'];
@@ -329,6 +438,7 @@ async function testFolderRefresh(browser) {
   const initial = [
     ...unchanged,
     file('src/delete.ts'),
+    { ...file('src/unreadable.ts', 'error'), error: '읽을 수 없습니다.' },
     file('src/m.ts', 'same'),
     file('src/z.ts', 'left'),
   ];
@@ -547,7 +657,7 @@ async function testFolderRefresh(browser) {
       await respond(initial);
       await assertSpace('여유 공간: 1 GiB', '여유 공간: 1 GiB');
       assert.equal(await progress.count(), 0);
-      await row('src').click();
+      await testVisibleSelectAll(page, list, platform);
       const target = row('src/m.ts');
       await target.locator('b').click();
       const rowIndex = () =>
