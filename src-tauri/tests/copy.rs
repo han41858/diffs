@@ -67,6 +67,15 @@ fn move_batch_preserves_skipped_and_failed_sources_and_works_in_reverse() {
     );
     let result = c
         .execute(id, set(&["changed"]), &Control::default(), |p| {
+            assert_eq!(
+                p.index,
+                match p.path.as_str() {
+                    "sub/deep/a" => 1,
+                    "sub/deep/b" => 2,
+                    "changed" => 3,
+                    path => panic!("unexpected progress for {path}"),
+                }
+            );
             if p.path == "changed" && p.bytes > p.committed {
                 fs::write(b.join("changed"), "changed during transfer").unwrap();
             }

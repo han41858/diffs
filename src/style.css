@@ -615,7 +615,12 @@ button.row:hover {
 }
 .native-folder {
   position: relative;
-  padding-block-end: 4rem;
+}
+.transfer-slot {
+  display: flex;
+  align-items: center;
+  flex: 0 0 6rem;
+  padding: 4px 12px;
 }
 .transfer-notice-area {
   position: absolute;
@@ -654,8 +659,8 @@ button.row:hover {
   gap: 6px;
 }
 @media (max-width: 560px) {
-  .native-folder {
-    padding-block-end: 7rem;
+  .transfer-slot {
+    flex-basis: 8rem;
   }
   .transfer-notice[data-visible] {
     flex-direction: column;
@@ -680,16 +685,46 @@ button.row:hover {
   color: #ad392a;
 }
 .transfer {
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 12px;
+  width: 100%;
+  max-height: 100%;
+  overflow: auto;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: white;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.transfer-info {
+  display: grid;
+  min-width: 0;
+}
+.transfer-file {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .transfer progress {
   width: 100%;
   accent-color: var(--blue-ink);
 }
-.transfer div {
-  font-variant-numeric: tabular-nums;
-  color: var(--blue-ink);
+.transfer footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.transfer button[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: default;
+}
+@media (max-width: 560px) {
+  .transfer {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .copy-dialog footer {
   margin-top: 20px;

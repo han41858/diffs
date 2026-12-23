@@ -4,7 +4,15 @@ import TransferNotice, {
 } from './TransferNotice';
 import TransferProgress, { capacity, type Progress } from './TransferProgress';
 import { Channel, invoke } from '@tauri-apps/api/core';
-import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react';
+import { createPortal } from 'react-dom';
 import { FolderInput, FolderOutput } from 'lucide-react';
 
 type Choice = {
@@ -26,6 +34,8 @@ export default function CopyTools({
   clear,
   refresh,
   restoreFocus,
+  progressSlot,
+  onTransferChange,
 }: {
   selection: Selection;
   roots: [string, string];
@@ -34,6 +44,8 @@ export default function CopyTools({
   clear: () => void;
   refresh: (id: number) => void;
   restoreFocus: () => void;
+  progressSlot: RefObject<HTMLDivElement | null>;
+  onTransferChange: (active: boolean) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [request, setRequest] = useState<{
@@ -41,14 +53,19 @@ export default function CopyTools({
     paths: string[];
   }>();
   const operation = request?.action;
-  const [working, setWorking] = useState(false);
+  const [transfer, setTransfer] = useState<{
+    id: number;
+    total: number;
+    count: number;
+    moving: boolean;
+    progress?: Progress;
+  }>();
   const [error, setError] = useState('');
   const [plan, setPlan] = useState<Plan>();
   const [report, setReport] = useState<TransferReport>();
   const dismissReport = useCallback(() => setReport(undefined), []);
   const [overwrite, setOverwrite] = useState(new Set<string>());
   const overwritePrefix = useId();
-  const [progress, setProgress] = useState<Progress>();
   const conflicts =
     plan?.files.filter((file) => file.exists && !file.error) ?? [];
   const hasConflicts = conflicts.length > 0;
@@ -113,15 +130,24 @@ export default function CopyTools({
     restoreFocus();
   }
   async function execute() {
-    if (!plan || !operation || working || busy || count === 0) return;
-    setProgress(undefined);
-    setWorking(true);
-    const progress = new Channel<Progress>(setProgress);
+    if (!plan || !operation || transfer || busy || count === 0) return;
+    const { id } = plan;
+    const approved = [...overwrite];
+    onTransferChange(true);
+    setReport(undefined);
+    setTransfer({ id, total, count, moving });
+    close();
+    restoreFocus();
+    const progress = new Channel<Progress>((update) => {
+      setTransfer((current) =>
+        current?.id === id ? { ...current, progress: update } : current,
+      );
+    });
     try {
       const outcomes = await invoke<TransferResult[]>('execute_copy', {
         progress,
-        id: plan.id,
-        overwrite: [...overwrite],
+        id,
+        overwrite: approved,
       });
       const byPath = new Map(outcomes.map((item) => [item.path, item]));
       setReport({
@@ -147,9 +173,11 @@ export default function CopyTools({
         })),
       });
     } finally {
-      setWorking(false);
-      close();
-      refresh(plan.id);
+      if (progressSlot.current?.contains(document.activeElement))
+        restoreFocus();
+      setTransfer(undefined);
+      refresh(id);
+      onTransferChange(false);
     }
   }
   return (
@@ -166,7 +194,7 @@ export default function CopyTools({
                 key={action}
                 type="button"
                 className="copy-action"
-                disabled={busy}
+                disabled={busy || !!transfer}
                 title={name}
                 aria-label={name}
                 onClick={() =>
@@ -183,6 +211,9 @@ export default function CopyTools({
           </button>
         </div>
       )}
+      {transfer &&
+        progressSlot.current &&
+        createPortal(<TransferProgress {...transfer} />, progressSlot.current)}
       <TransferNotice
         report={report}
         dismiss={dismissReport}
@@ -194,13 +225,10 @@ export default function CopyTools({
         ref={dialog}
         onCancel={(e) => {
           e.preventDefault();
-          if (!working) cancel();
+          cancel();
         }}
       >
-        <h2 id="copy-title">
-          파일 {operation}
-          {!working && ' 확인'}
-        </h2>
+        <h2 id="copy-title">파일 {operation} 확인</h2>
         <div className="copy-paths">
           <p>
             <FolderOutput size={16} aria-hidden="true" />
@@ -210,18 +238,9 @@ export default function CopyTools({
             <FolderInput size={16} aria-hidden="true" />
             대상 폴더 <bdi>{to}</bdi>
           </p>
-          {moving && !working && (
-            <p>이동에 성공한 파일은 출발 폴더에서 제거됩니다.</p>
-          )}
+          {moving && <p>이동에 성공한 파일은 출발 폴더에서 제거됩니다.</p>}
         </div>
-        {working && plan ? (
-          <TransferProgress
-            id={plan.id}
-            total={total}
-            progress={progress}
-            moving={moving}
-          />
-        ) : (
+        {request && (
           <>
             {error ? (
               <p role="alert">{error}</p>
@@ -324,13 +343,13 @@ export default function CopyTools({
                     : `${operation}할 파일 ${count}개 · ${capacity(total)}`}
                 </span>
               )}
-              <button type="button" disabled={working} onClick={cancel}>
+              <button type="button" onClick={cancel}>
                 취소
               </button>
               <button
                 className="copy-action"
                 type="button"
-                disabled={working || busy || count === 0}
+                disabled={!!transfer || busy || count === 0}
                 onClick={() => void execute()}
               >
                 {operation}

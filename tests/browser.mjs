@@ -567,10 +567,21 @@ async function testFolderRefresh(browser) {
                   });
                   const plan = mock.plans[args.id - 1];
                   if (!plan.moving) {
-                    return plan.paths.map((path) => ({
-                      path,
-                      status: 'copied',
-                    }));
+                    args.progress.onmessage({
+                      index: 1,
+                      path: plan.paths[0],
+                      bytes: 3,
+                      committed: 0,
+                    });
+                    return new Promise((resolve) => {
+                      mock.finishCopy = () =>
+                        resolve(
+                          plan.paths.map((path) => ({
+                            path,
+                            status: 'copied',
+                          })),
+                        );
+                    });
                   }
                   return [
                     { path: 'src/z.ts', status: 'moved' },
@@ -1063,6 +1074,14 @@ async function testFolderRefresh(browser) {
         await copy.getByText('복사할 파일 3개 · 9 B').waitFor();
         assert.equal((await executions()).length, 1);
         await copyButton.click();
+        await copy.waitFor({ state: 'hidden' });
+        const progress = page.getByRole('region', { name: '파일 전송 진행' });
+        await progress.getByText(/1 \/ 3번째 파일/).waitFor();
+        await progress.getByText(/3 B \/ 9 B.*33%/).waitFor();
+        assert.deepEqual(await listState(), before);
+        assert.equal(await focusPath(), 'src/m.ts');
+        await page.evaluate(() => window.folderRefreshMock.finishCopy());
+        await progress.waitFor({ state: 'hidden' });
         await assertRefreshing();
         assert.deepEqual((await executions()).at(-1).overwrite.sort(), [
           'src/filler-0.ts',

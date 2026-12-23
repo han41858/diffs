@@ -306,10 +306,12 @@ fn execute(
             error: None,
         };
         if preview.target_revision.is_none() || overwrite {
-            match transfer
-                .checkpoint()
-                .and_then(|_| copy_one(from, to, &preview, &mut created, &mut item, transfer))
-            {
+            let result = transfer.checkpoint().and_then(|_| {
+                transfer.begin(&preview.path);
+                transfer.checkpoint()?;
+                copy_one(from, to, &preview, &mut created, &mut item, transfer)
+            });
+            match result {
                 Ok(file) => {
                     item.published = true;
                     item.status = "copied";

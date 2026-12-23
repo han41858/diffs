@@ -46,6 +46,7 @@ impl Control {
         Ok(Transfer {
             control: self,
             committed: 0,
+            index: 0,
             send,
         })
     }
@@ -53,6 +54,7 @@ impl Control {
 
 #[derive(Serialize)]
 pub struct Progress {
+    pub index: usize,
     pub path: String,
     pub bytes: u64,
     pub committed: u64,
@@ -61,6 +63,7 @@ pub struct Progress {
 pub struct Transfer<'a, F> {
     control: &'a Control,
     committed: u64,
+    index: usize,
     send: F,
 }
 impl<F> Drop for Transfer<'_, F> {
@@ -82,8 +85,13 @@ impl<F: FnMut(Progress)> Transfer<'_, F> {
         }
         Ok(())
     }
+    pub(crate) fn begin(&mut self, path: &str) {
+        self.index += 1;
+        self.report(path, 0);
+    }
     fn report(&mut self, path: &str, bytes: u64) {
         (self.send)(Progress {
+            index: self.index,
             path: path.into(),
             bytes: self.committed + bytes,
             committed: self.committed,
@@ -103,7 +111,6 @@ impl<F: FnMut(Progress)> Transfer<'_, F> {
         let mut buf = vec![0; 256 * 1024];
         let mut written = 0;
         let mut last = Instant::now();
-        self.report(path, 0);
         while written < size {
             self.checkpoint()?;
             let n = (size - written).min(buf.len() as u64) as usize;

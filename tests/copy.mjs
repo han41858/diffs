@@ -31,6 +31,8 @@ export async function testCopy(browser, url) {
               return true;
             case 'double_click_interval_ms':
               return 1200;
+            case 'available_space':
+              return args.path === '/left' ? 4096 : 8192;
             case 'compare':
               mock.scans++;
               return [
@@ -102,7 +104,9 @@ export async function testCopy(browser, url) {
             case 'execute_copy':
               mock.executions = (mock.executions ?? 0) + 1;
               mock.overwrite = args.overwrite;
-              args.progress.onmessage({
+              mock.sendProgress = (event) => args.progress.onmessage(event);
+              mock.sendProgress({
+                index: 1,
                 bytes: 1024,
                 committed: 0,
                 path: 'src/a',
@@ -113,7 +117,9 @@ export async function testCopy(browser, url) {
             case 'transfer_control':
               mock.actions.push(args.action);
               if (args.action === 'cancel')
-                mock.finish([{ path: 'src/a', status: 'cancelled' }]);
+                return new Promise((resolve) => {
+                  mock.ackCancel = resolve;
+                });
               return;
             default:
               throw Error(command);
@@ -251,8 +257,56 @@ export async function testCopy(browser, url) {
     assert.equal(await overwrite.isChecked(), false);
     await overwrite.check();
     await dialog.getByText('복사할 파일 2개 · 2 KiB').waitFor();
+    const beforeTransfer = await scroll();
+    const listHeight = () => list.evaluate((element) => element.clientHeight);
+    const height = await listHeight();
     await button('복사').click();
-    await dialog.getByText(/1 KiB \/ 2 KiB.*50%/).waitFor();
+    await dialog.waitFor({ state: 'hidden' });
+    const progress = page.getByRole('region', { name: '파일 전송 진행' });
+    await progress.getByText(/1 \/ 2번째 파일 · src\/a/).waitFor();
+    await progress.getByText(/1 KiB \/ 2 KiB.*50%/).waitFor();
+    assert.deepEqual(await scroll(), beforeTransfer);
+    assert.equal(await listHeight(), height);
+    assert.equal(await focusPath(), 'src/c');
+    assert.equal(await right.isDisabled(), true);
+    assert.equal(await button('오른쪽으로 이동').isDisabled(), true);
+    assert.equal(await button('뒤로 가기').isDisabled(), true);
+    assert.equal(await button('좌우 바꾸기').isDisabled(), true);
+    assert.equal(await button('새로 고침').isDisabled(), true);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('F5');
+    await progress.waitFor();
+    assert.equal(await page.evaluate(() => window.copyMock.scans), 1);
+    assert.equal(await page.evaluate(() => window.copyMock.executions), 1);
+
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ ...viewport, width: 360 });
+    const footer = page.locator('.folder-capacity');
+    await footer.getByText('여유 공간: 4 KiB').waitFor();
+    await footer.getByText('여유 공간: 8 KiB').waitFor();
+    await footer.getByText('선택 3개 · 3 KiB').waitFor();
+    const [listBox, footerBox, progressBox, pauseBox, cancelBox] =
+      await Promise.all(
+        [list, footer, progress, button('일시중지'), button('취소')].map(
+          (element) => element.boundingBox(),
+        ),
+      );
+    assert.ok(listBox.height > 0);
+    assert.ok(listBox.y + listBox.height <= footerBox.y + 1);
+    assert.ok(footerBox.y + footerBox.height <= progressBox.y + 1);
+    for (const box of [pauseBox, cancelBox]) {
+      assert.ok(box.x >= 0 && box.x + box.width <= 360);
+      assert.ok(box.y + box.height <= viewport.height);
+    }
+    await page.setViewportSize(viewport);
+    await list.evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    await list.hover();
+    await page.mouse.wheel(0, 120);
+    await page.waitForFunction(
+      () => document.querySelector('.list').scrollTop > 0,
+    );
     await button('일시중지').click();
     await button('계속').click();
     await button('일시중지').waitFor();
@@ -263,6 +317,16 @@ export async function testCopy(browser, url) {
     assert.deepEqual(await page.evaluate(() => window.copyMock.overwrite), [
       'src/b',
     ]);
+    await page.evaluate(() =>
+      window.copyMock.sendProgress({
+        index: 2,
+        bytes: 1024,
+        committed: 1024,
+        path: 'src/b',
+      }),
+    );
+    await progress.getByText(/2 \/ 2번째 파일 · src\/b/).waitFor();
+    const scrolled = await scroll();
     await page.evaluate(() =>
       window.copyMock.finish([
         {
@@ -275,7 +339,10 @@ export async function testCopy(browser, url) {
         { path: 'src/c', status: 'skipped' },
       ]),
     );
+    await progress.waitFor({ state: 'hidden' });
     await row('src/a').locator('.right .entry').waitFor();
+    assert.equal(await listHeight(), height);
+    assert.deepEqual(await scroll(), scrolled);
     assert.equal(
       await page.evaluate(
         () =>
@@ -331,6 +398,23 @@ export async function testCopy(browser, url) {
     await button('일시중지').click();
     await button('계속').waitFor();
     await button('취소').click();
+    await progress.getByRole('status').filter({ hasText: '취소 중' }).waitFor();
+    assert.equal(await button('취소').isDisabled(), true);
+    await button('취소').dispatchEvent('click');
+    await page.waitForFunction(() => window.copyMock.ackCancel);
+    await page.evaluate(() => window.copyMock.ackCancel());
+    assert.equal(await button('취소').isDisabled(), true);
+    await button('취소').dispatchEvent('click');
+    assert.deepEqual(await page.evaluate(() => window.copyMock.actions), [
+      'pause',
+      'resume',
+      'pause',
+      'cancel',
+    ]);
+    await page.evaluate(() =>
+      window.copyMock.finish([{ path: 'src/a', status: 'cancelled' }]),
+    );
+    await progress.waitFor({ state: 'hidden' });
     await page
       .locator('.transfer-notice')
       .getByRole('status')
