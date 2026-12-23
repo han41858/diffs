@@ -6,6 +6,7 @@ export type TransferResult = {
   status: 'copied' | 'moved' | 'failed' | 'skipped' | 'cancelled' | 'detected';
   error?: string;
   changed?: boolean;
+  notes?: string[];
 };
 export type TransferReport = {
   operation: '복사' | '이동';
@@ -119,14 +120,19 @@ export default function TransferNotice({
               <h2 id="transfer-result-title">{report.operation} 결과 상세</h2>
               <p id="transfer-result-summary">{summary}</p>
               <ul role="list" tabIndex={0} aria-label="파일별 전송 결과">
-                {report.results.map(({ path, status, error, changed }) => (
-                  <li key={path}>
-                    <strong className={status}>{labels[status]}</strong>{' '}
-                    <bdi>{path}</bdi>
-                    {changed && <div>파일 변경 감지</div>}
-                    {error && <div>{error}</div>}
-                  </li>
-                ))}
+                {report.results.map(
+                  ({ path, status, error, changed, notes }) => (
+                    <li key={path}>
+                      <strong className={status}>{labels[status]}</strong>{' '}
+                      <bdi>{path}</bdi>
+                      {changed && <div>파일 변경 감지</div>}
+                      {error && <div>{error}</div>}
+                      {notes?.map((note, index) => (
+                        <div key={index}>{note}</div>
+                      ))}
+                    </li>
+                  ),
+                )}
               </ul>
               <footer>
                 <button type="button" onClick={() => details.current?.close()}>

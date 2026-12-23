@@ -16,11 +16,6 @@ pub fn id(file: &File) -> io::Result<String> {
     let m = file.metadata()?;
     Ok(format!("{}:{}", m.dev(), m.ino()))
 }
-pub(super) fn ordinary_mode(file: &File) -> io::Result<Mode> {
-    // Never transfer setuid, setgid or sticky bits to replacement content.
-    Ok(Mode::from_raw_mode((file.metadata()?.mode() & 0o777) as _))
-}
-
 pub fn revision(m: &std::fs::Metadata) -> String {
     format!(
         "{}:{}:{}:{}:{}:{}:{}",
@@ -67,16 +62,10 @@ impl Dir {
     }
     pub fn child(&self, name: &str, create: bool) -> io::Result<Self> {
         let open = || fs::openat(&self.0, name, FLAGS | OFlags::DIRECTORY, Mode::empty());
-        let fd = match open() {
-            Err(rustix::io::Errno::NOENT) if create => {
-                match fs::mkdirat(&self.0, name, Mode::RWXU | Mode::RWXG | Mode::RWXO) {
-                    Ok(()) | Err(rustix::io::Errno::EXIST) => {}
-                    Err(e) => return Err(e.into()),
-                }
-                open()?
-            }
-            result => result?,
-        };
+        if create {
+            fs::mkdirat(&self.0, name, Mode::RWXU)?;
+        }
+        let fd = open()?;
         Ok(Self(fd.into()))
     }
     pub fn file(&self, name: &str) -> io::Result<File> {
@@ -97,7 +86,7 @@ impl Dir {
         name: &str,
         preview: &super::Preview,
         write: impl FnOnce(&mut File) -> io::Result<()>,
-    ) -> io::Result<()> {
+    ) -> io::Result<File> {
         let replace = preview.target_revision.is_some();
         let random = getrandom::u64().map_err(|_| io::Error::other("임시 이름 생성 실패"))?;
         let temp = format!(".diffs-{random:016x}.tmp");
@@ -105,13 +94,7 @@ impl Dir {
             &self.0,
             temp.as_str(),
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
-            // Let the kernel apply umask to new files. Keep replacements private
-            // until writing and final validation have both succeeded.
-            if replace {
-                Mode::RUSR | Mode::WUSR
-            } else {
-                preview.mode
-            },
+            Mode::RUSR | Mode::WUSR,
         )?
         .into();
         let result = write(&mut file).and_then(|()| {
@@ -122,7 +105,6 @@ impl Dir {
                 return Err(io::Error::other("임시 파일이 변경되었습니다."));
             }
             if replace {
-                fs::fchmod(&file, preview.mode)?;
                 fs::renameat(&self.0, temp.as_str(), &self.0, name)?;
             } else {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -144,6 +126,6 @@ impl Dir {
         if result.is_err() {
             let _ = fs::unlinkat(&self.0, temp.as_str(), AtFlags::empty());
         }
-        result
+        result.map(|()| file)
     }
 }

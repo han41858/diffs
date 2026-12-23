@@ -28,11 +28,12 @@ pub fn id(f: &File) -> io::Result<String> {
 pub fn revision(f: &File) -> io::Result<String> {
     let m = f.metadata()?;
     Ok(format!(
-        "{}:{}:{}:{}",
+        "{}:{}:{}:{}:{}",
         id(f)?,
         m.file_size(),
         m.creation_time(),
-        m.last_write_time()
+        m.last_write_time(),
+        m.file_attributes()
     ))
 }
 
@@ -59,13 +60,13 @@ pub(super) fn compared_revision(path: &Path) -> io::Result<String> {
     revision(&file)
 }
 
-fn checked(path: &Path, dir: bool) -> io::Result<File> {
+fn checked(path: &Path, dir: bool, writable: bool) -> io::Result<File> {
     let mut options = OpenOptions::new();
     // Pin ancestors without delete sharing. Open the final component itself, never a reparse target.
     options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS);
     if dir {
         options
-            .access_mode(FILE_READ_ATTRIBUTES)
+            .access_mode(FILE_READ_ATTRIBUTES | if writable { FILE_WRITE_ATTRIBUTES } else { 0 })
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
     } else {
         options.read(true);
@@ -98,7 +99,7 @@ impl Dir {
         }
         let volume = volume_root(drive).map_err(|_| invalid())?;
         let root = PathBuf::from(format!(r"\\?\GLOBALROOT{volume}"));
-        let mut dir = Self(checked(&root, true)?, root, vec![]);
+        let mut dir = Self(checked(&root, true, false)?, root, vec![]);
         for part in parts {
             let Component::Normal(name) = part else {
                 return Err(invalid());
@@ -113,19 +114,16 @@ impl Dir {
     }
     pub fn child(&self, name: &str, create: bool) -> io::Result<Self> {
         let path = self.1.join(name);
-        let f = match checked(&path, true) {
-            Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
-                fs::create_dir(&path)?;
-                checked(&path, true)?
-            }
-            r => r?,
-        };
+        if create {
+            fs::create_dir(&path)?;
+        }
+        let f = checked(&path, true, create)?;
         let mut ancestors = self.2.clone();
         ancestors.push(Arc::new(self.0.try_clone()?));
         Ok(Self(f, path, ancestors))
     }
     pub fn file(&self, name: &str) -> io::Result<File> {
-        checked(&self.1.join(name), false)
+        checked(&self.1.join(name), false, false)
     }
     pub fn remove_file(&self, name: &str, expected: &str) -> io::Result<()> {
         const DELETE_ACCESS: u32 = 0x0001_0000;
@@ -162,18 +160,82 @@ impl Dir {
         name: &str,
         preview: &super::Preview,
         write: impl FnOnce(&mut File) -> io::Result<()>,
-    ) -> io::Result<()> {
+    ) -> io::Result<File> {
+        use std::os::windows::ffi::OsStrExt;
+        // tempfile::persist resets all attributes to NORMAL before moving.
         let mut tmp = tempfile::Builder::new()
             .prefix(".diffs-")
-            .tempfile_in(&self.1)?;
-        write(tmp.as_file_mut())?;
-        let path = self.1.join(name);
-        if preview.target_revision.is_some() {
-            tmp.persist(path)
-        } else {
-            tmp.persist_noclobber(path)
+            .make_in(&self.1, |path| {
+                OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+            })?;
+        let result = write(tmp.as_file_mut()).and_then(|()| {
+            if id(tmp.as_file())? != id(&checked(tmp.path(), false, false)?)? {
+                return Err(super::changed_error());
+            }
+            let wide = |p: &Path| {
+                p.as_os_str()
+                    .encode_wide()
+                    .chain(Some(0))
+                    .collect::<Vec<_>>()
+            };
+            let old = wide(tmp.path());
+            let new = wide(&self.1.join(name));
+            let flags = if preview.target_revision.is_some() {
+                MOVEFILE_REPLACE_EXISTING
+            } else {
+                0
+            };
+            // SAFETY: both paths are NUL terminated, with the parent pinned.
+            if unsafe { MoveFileExW(old.as_ptr(), new.as_ptr(), flags) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
+            // A read-only staging file cannot be deleted by NamedTempFile.
+            let _ = set_attributes(tmp.as_file(), FILE_ATTRIBUTE_NORMAL);
+            return Err(error);
         }
-        .map_err(|e| e.error)?;
-        Ok(())
+        tmp.disable_cleanup(true);
+        Ok(tmp.into_file())
     }
+}
+
+pub(super) fn attributes(source: &fs::Metadata, file: &File) -> io::Result<()> {
+    let flags = source.file_attributes()
+        & (FILE_ATTRIBUTE_READONLY
+            | FILE_ATTRIBUTE_HIDDEN
+            | FILE_ATTRIBUTE_SYSTEM
+            | FILE_ATTRIBUTE_ARCHIVE);
+    set_attributes(
+        file,
+        if flags == 0 {
+            FILE_ATTRIBUTE_NORMAL
+        } else {
+            flags
+        },
+    )
+}
+fn set_attributes(file: &File, flags: u32) -> io::Result<()> {
+    let info = FILE_BASIC_INFO {
+        FileAttributes: flags,
+        ..Default::default()
+    };
+    // SAFETY: the file handle and correctly sized input buffer outlive this call.
+    if unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            (&info as *const FILE_BASIC_INFO).cast(),
+            std::mem::size_of_val(&info) as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }

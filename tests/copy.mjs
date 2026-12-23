@@ -265,7 +265,7 @@ export async function testCopy(browser, url) {
     ]);
     await page.evaluate(() =>
       window.copyMock.finish([
-        { path: 'src/a', status: 'copied' },
+        { path: 'src/a', status: 'copied', notes: ['생성 일시 설정 미지원'] },
         { path: 'src/b', status: 'failed', changed: true, error: '대상 변경' },
         { path: 'src/c', status: 'skipped' },
       ]),
@@ -287,6 +287,7 @@ export async function testCopy(browser, url) {
       '성공',
       '실패',
       '파일 변경 감지',
+      '생성 일시 설정 미지원',
       '대상 변경',
       '건너뜀',
     ])

@@ -2,6 +2,7 @@
 //! execution; only a completed sibling temporary file can replace the destination.
 use crate::transfer::{Progress, Transfer};
 use serde::Serialize;
+mod metadata;
 mod session;
 pub use session::{Confirmation, Copies, Patch};
 use std::{
@@ -22,8 +23,6 @@ struct Preview {
     pub path: String,
     pub target: String,
     size: u64,
-    #[cfg(unix)]
-    mode: rustix::fs::Mode,
     pub source_revision: String,
     pub target_revision: Option<String>,
     source_parent: String,
@@ -43,6 +42,9 @@ pub struct Outcome {
     creating: bool,
     pub changed: bool,
     pub published: bool,
+    pub notes: Vec<String>,
+    #[serde(skip)]
+    revisions: Option<[String; 2]>,
     pub status: &'static str,
     pub error: Option<String>,
 }
@@ -100,7 +102,12 @@ struct Inspection {
     destination: Option<Dir>,
 }
 
-fn inspect(from: &Path, to: &Path, key: &str, create: bool) -> io::Result<Inspection> {
+fn inspect(
+    from: &Path,
+    to: &Path,
+    key: &str,
+    mut created: Option<&mut metadata::Created>,
+) -> io::Result<Inspection> {
     validate(from, key)?;
     validate(to, key)?;
     let mut src = Dir::root(from)?;
@@ -113,14 +120,28 @@ fn inspect(from: &Path, to: &Path, key: &str, create: bool) -> io::Result<Inspec
     for part in names {
         src = src.child(part, false)?;
         if let Some(dir) = dest.take() {
-            match dir.child(part, create) {
+            let child = match dir.child(part, false) {
+                Err(e) if e.kind() == ErrorKind::NotFound && created.is_some() => {
+                    let snapshot = src.0.metadata()?;
+                    let next = dir.child(part, true)?;
+                    let mut path = target.clone();
+                    path.push(actual(&next.0, part)?);
+                    created
+                        .as_mut()
+                        .unwrap()
+                        .record(path.join("/"), &next, snapshot)?;
+                    Ok(next)
+                }
+                other => other,
+            };
+            match child {
                 Ok(next) => {
                     parents.push(id(&next.0)?);
                     target.push(actual(&next.0, part)?);
                     dest = Some(next);
                     continue;
                 }
-                Err(e) if !create && e.kind() == ErrorKind::NotFound => {}
+                Err(e) if created.is_none() && e.kind() == ErrorKind::NotFound => {}
                 Err(e) => return Err(e),
             }
         }
@@ -132,8 +153,7 @@ fn inspect(from: &Path, to: &Path, key: &str, create: bool) -> io::Result<Inspec
         Err(e) if e.kind() == ErrorKind::NotFound => None,
         r => r?,
     };
-    #[cfg(unix)]
-    let mode = platform::ordinary_mode(existing.as_ref().unwrap_or(&source))?;
+
     let target_revision = if let Some(file) = existing {
         if id(&file)? == id(&source)? {
             return Err(invalid("자기 자신에게 복사할 수 없습니다."));
@@ -149,8 +169,6 @@ fn inspect(from: &Path, to: &Path, key: &str, create: bool) -> io::Result<Inspec
             path: key.into(),
             target: target.join("/"),
             size: source.metadata()?.len(),
-            #[cfg(unix)]
-            mode,
             source_revision,
             target_revision,
             source_parent: id(&src.0)?,
@@ -192,12 +210,13 @@ fn copy_one(
     from: &Path,
     to: &Path,
     expected: &Preview,
-    creating: &mut bool,
+    created: &mut metadata::Created,
+    outcome: &mut Outcome,
     transfer: &mut Transfer<impl FnMut(Progress)>,
 ) -> io::Result<File> {
     let key = &expected.path;
 
-    let mut current = inspect(from, to, key, false)?;
+    let mut current = inspect(from, to, key, None)?;
     // Earlier items in this batch may have created previously missing directories.
     let matches = |p: &Preview| {
         p.parents.starts_with(&expected.parents)
@@ -210,8 +229,8 @@ fn copy_one(
         return Err(changed_error());
     }
     if current.destination.is_none() {
-        *creating = true;
-        current = inspect(from, to, key, true)?;
+        outcome.creating = true;
+        current = inspect(from, to, key, Some(created))?;
         if !matches(&current.preview) {
             return Err(changed_error());
         }
@@ -223,20 +242,22 @@ fn copy_one(
     } = current;
     let size = expected.size;
     let name = expected.target.rsplit('/').next().unwrap();
-    destination
+    let snapshot = source.metadata()?;
+    let published = destination
         .ok_or_else(changed_error)?
         .publish(name, &preview, |temp| {
             transfer.write(key, &source, &mut *temp, size)?;
+            metadata::apply(&snapshot, temp, &mut outcome.notes)?;
             temp.sync_all()?;
             transfer.checkpoint()?;
             if revision(&source)? != expected.source_revision
-                || inspect(from, to, key, false)?.preview != preview
+                || inspect(from, to, key, None)?.preview != preview
             {
                 return Err(changed_error());
             }
             Ok(())
         })?;
-    Ok(source)
+    Ok(published)
 }
 
 fn remove_source(from: &Path, expected: &Preview, copied: &File) -> io::Result<()> {
@@ -267,55 +288,96 @@ fn execute(
     transfer: &mut Transfer<impl FnMut(Progress)>,
 ) -> Vec<Outcome> {
     let mut results = Vec::with_capacity(items.len());
+    let mut created = metadata::Created::default();
+    let mut moves = vec![];
     for Request { preview, overwrite } in items {
-        let mut changed = false;
-        let mut published = false;
-        let mut creating = false;
-        let (status, error) = if preview.target_revision.is_some() && !overwrite {
-            ("skipped", None)
-        } else {
+        let mut item = Outcome {
+            path: preview.path.clone(),
+            target: preview.target.clone(),
+            creating: false,
+            changed: false,
+            published: false,
+            notes: vec![],
+            revisions: None,
+            status: "skipped",
+            error: None,
+        };
+        if preview.target_revision.is_none() || overwrite {
             match transfer
                 .checkpoint()
-                .and_then(|_| copy_one(from, to, &preview, &mut creating, transfer))
+                .and_then(|_| copy_one(from, to, &preview, &mut created, &mut item, transfer))
             {
-                Ok(source) => {
-                    // Progress counts published bytes. Move success also requires removal.
-                    published = true;
+                Ok(file) => {
+                    item.published = true;
+                    item.status = "copied";
+                    item.revisions = revision(&file)
+                        .ok()
+                        .map(|r| [preview.source_revision.clone(), r]);
                     transfer.commit(&preview.path, preview.size);
                     if moving {
-                        match remove_source(from, &preview, &source) {
-                            Ok(()) => ("moved", None),
-                            Err(e) => {
-                                changed = external_change(&e);
-                                (
-                                    "failed",
-                                    Some(format!(
-                                        "대상은 저장했지만 원본을 제거하지 못했습니다. 양쪽에 파일이 남을 수 있습니다. {}",
-                                        describe_error(e)
-                                    )),
-                                )
-                            }
+                        drop(file);
+                        if created.contains_parent(&item.target) {
+                            moves.push((results.len(), preview));
+                        } else {
+                            finish_move(from, to, &preview, &mut item, transfer);
                         }
-                    } else {
-                        ("copied", None)
                     }
                 }
-                Err(e) if e.kind() == ErrorKind::Interrupted => ("cancelled", None),
+                Err(e) if e.kind() == ErrorKind::Interrupted => item.status = "cancelled",
                 Err(e) => {
-                    changed = external_change(&e);
-                    ("failed", Some(describe_error(e)))
+                    item.status = "failed";
+                    item.changed = external_change(&e);
+                    item.error = Some(describe_error(e));
                 }
             }
-        };
-        results.push(Outcome {
-            changed,
-            published,
-            creating,
-            target: preview.target,
-            path: preview.path,
-            status,
-            error,
-        });
+        }
+        results.push(item);
+    }
+    created.finish(to, &mut results);
+    // Publishing is not move success. Check both files again after folder finalization.
+    for (index, expected) in moves {
+        let item = &mut results[index];
+        if item.status == "failed" {
+            continue;
+        }
+        finish_move(from, to, &expected, item, transfer);
     }
     results
+}
+
+fn finish_move(
+    from: &Path,
+    to: &Path,
+    expected: &Preview,
+    item: &mut Outcome,
+    transfer: &mut Transfer<impl FnMut(Progress)>,
+) {
+    let result = (|| {
+        transfer.checkpoint()?;
+        let current = inspect(from, to, &expected.path, None)?;
+        let revisions = item.revisions.as_ref().ok_or_else(changed_error)?;
+        if current.preview.target != expected.target
+            || current.preview.target_revision.as_ref() != Some(&revisions[1])
+            || current.preview.source_revision != expected.source_revision
+            || !current.preview.parents.starts_with(&expected.parents)
+        {
+            return Err(changed_error());
+        }
+        remove_source(from, expected, &current.source)
+    })();
+    match result {
+        Ok(()) => item.status = "moved",
+        Err(e) => {
+            item.status = if e.kind() == ErrorKind::Interrupted {
+                "cancelled"
+            } else {
+                "failed"
+            };
+            item.changed = external_change(&e);
+            item.error = Some(format!(
+                "대상은 저장했지만 원본을 제거하지 못했습니다. 양쪽에 파일이 남을 수 있습니다. {}",
+                describe_error(e)
+            ));
+        }
+    }
 }
