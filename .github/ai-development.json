@@ -68,7 +68,7 @@
     "turns": 12,
     "reviewTurns": 10,
     "outputTokens": 24000,
-    "inputBytes": 350000,
+    "inputBytes": 500000,
     "edits": 40,
     "idleTimeout": 90000,
     "requestTimeout": 600000,
