@@ -8,6 +8,7 @@ import {
   useMemo,
   useCallback,
   useId,
+  type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { createRoot } from 'react-dom/client';
@@ -396,9 +397,7 @@ function Listing({
     select(row.path);
     const sameSide = selection.side === side;
     if (action === 'range' && sameSide && anchor.current) {
-      const files = visible.filter(
-        (item) => item[side] && !item.folder && !item.error,
-      );
+      const files = visibleFiles(side);
       const start = files.findIndex((item) => item.path === anchor.current);
       const end = files.findIndex((item) => item.path === row.path);
       if (start >= 0 && end >= 0) {
@@ -618,6 +617,46 @@ function Listing({
     }
   }, [filterMode, tree, includes, excludes, filtering]);
   const visible = visibleRows(filtered ?? [], expanded);
+  function visibleFiles(side: Selection['side']) {
+    return visible.filter((item) => item[side] && !item.folder && !item.error);
+  }
+  function selectVisibleFiles(event: ReactKeyboardEvent<HTMLElement>) {
+    if (
+      !native ||
+      !active ||
+      busy ||
+      event.defaultPrevented ||
+      event.nativeEvent.isComposing ||
+      event.altKey ||
+      event.shiftKey ||
+      event.key.toLowerCase() !== 'a'
+    )
+      return;
+    const mac = navigator.platform.startsWith('Mac');
+    if (mac ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey)
+      return;
+
+    const target = event.target;
+    if (
+      !(target instanceof HTMLElement) ||
+      !event.currentTarget.contains(target) ||
+      target.isContentEditable ||
+      target.closest('input, textarea, select, [role="textbox"]') ||
+      document.querySelector('dialog[open]')
+    )
+      return;
+
+    const side = selection.paths.size ? selection.side : target.dataset.source;
+    if (side !== 'left' && side !== 'right') return;
+    event.preventDefault();
+    if (event.repeat) return;
+
+    cancelCollapse();
+    const paths = new Set(visibleFiles(side).map((item) => item.path));
+    if (anchor.current !== null && !paths.has(anchor.current))
+      anchor.current = null;
+    setSelection({ side, paths });
+  }
   const folders = useMemo(
     () => rows.filter((r) => r.left_dir || r.right_dir).map((r) => r.path),
     [rows],
@@ -684,7 +723,7 @@ function Listing({
           />
         )}
       </div>
-      <section className="list" ref={list}>
+      <section className="list" ref={list} onKeyDown={selectVisibleFiles}>
         <div className="row heading">
           {(['left', 'right'] as const).map((side) => (
             <div key={side} className={side}>
