@@ -1,6 +1,6 @@
 # Diffs AI 자동 개발
 
-[운영 기준](https://github.com/han41858/ai-native/blob/af70553d4e065e8401fc8749cf58259eed73bc88/docs/ai-automation.md)과 [엔진 도입 지침](https://github.com/han41858/ai-dev-workflows/blob/4523c04dc9ad3bca96a4b2c15b18e21a935fe61e1c19795aa7ff6d9662afc8b2/docs/adoption.md)을 바탕으로 [설정 v2](../.github/ai-development.json)를 사용합니다. 이번 갱신의 기준은 `dev` 커밋 `f1c622c5c5e9fb36a13c13ee47bd4070673f79de`입니다.
+[운영 기준](https://github.com/han41858/ai-native/blob/5714891f1f872a57c15341dc65dac8112b000670/docs/ai-automation.md)과 [엔진 도입 지침](https://github.com/han41858/ai-dev-workflows/blob/4523c04dc9ad3bca96a4b2c15b18e21a935fe61e1c19795aa7ff6d9662afc8b2/docs/adoption.md)을 바탕으로 [설정 v2](../.github/ai-development.json)를 사용합니다. 이번 갱신의 기준은 `dev` 커밋 `f1c622c5c5e9fb36a13c13ee47bd4070673f79de`입니다.
 
 엔진 참고 문서는 [설정 필드](https://github.com/han41858/ai-dev-workflows/blob/4523c04dc9ad3bca96a4b2c15b18e21a935fe61e1c19795aa7ff6d9662afc8b2/docs/configuration.md), [운영 절차](https://github.com/han41858/ai-dev-workflows/blob/4523c04dc9ad3bca96a4b2c15b18e21a935fe61e1c19795aa7ff6d9662afc8b2/docs/operations.md), [장애 대응](https://github.com/han41858/ai-dev-workflows/blob/4523c04dc9ad3bca96a4b2c15b18e21a935fe61e1c19795aa7ff6d9662afc8b2/docs/troubleshooting.md), [버전 갱신과 복귀](https://github.com/han41858/ai-dev-workflows/blob/4523c04dc9ad3bca96a4b2c15b18e21a935fe61e1c19795aa7ff6d9662afc8b2/docs/updates.md)로 나뉩니다.
 
