@@ -5,6 +5,7 @@ export async function testCopy(browser, url) {
   page.setDefaultTimeout(8000);
   try {
     await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'platform', { value: 'Win32' });
       const roots = ['/left', '/right', '/other-left', '/other-right'];
       const info = { size: 1024, modified: 1700000000000 };
       const mock = { calls: [], actions: [], scans: 0 };
@@ -28,6 +29,8 @@ export async function testCopy(browser, url) {
               return roots.shift();
             case 'directory':
               return true;
+            case 'double_click_interval_ms':
+              return 1200;
             case 'compare':
               mock.scans++;
               return [
@@ -126,28 +129,47 @@ export async function testCopy(browser, url) {
     }
     const row = (path) => page.locator('[data-row-path="' + path + '"]');
     const list = page.locator('.list');
-    const checkbox = (side, path) =>
-      list.getByRole('checkbox', { name: `${side} 전송 선택: ${path}` });
+    const cell = (side, path) =>
+      list.getByRole('button', {
+        name: `${side} 전송 선택: ${path}`,
+        exact: true,
+      });
+    const picked = async (locator) =>
+      (await locator.getAttribute('aria-pressed')) === 'true';
     const name = (file) =>
       row(`src/${file}`).locator('.right').getByText(file, { exact: true });
     const focusPath = () =>
-      page.evaluate(() => document.activeElement?.dataset.rowPath);
+      page.evaluate(
+        () =>
+          document.activeElement?.closest('[data-row-path]')?.dataset.rowPath,
+      );
     const scroll = () =>
       list.evaluate((element) => [element.scrollLeft, element.scrollTop]);
     await row('src').click();
-    assert.equal(
-      await list.getByRole('checkbox', { name: /: src$/ }).count(),
-      0,
-    );
-    assert.equal(await checkbox('오른쪽', 'src/a').count(), 0);
+    assert.equal(await list.getByRole('checkbox').count(), 0);
+    assert.equal(await cell('오른쪽', 'src/a').count(), 0);
     await row('src/a').locator('.right').click();
     await name('b').click();
     assert.equal(await focusPath(), 'src/b');
-    assert.equal(await checkbox('오른쪽', 'src/b').isChecked(), false);
-    await row('src/b').press('Space');
+    const rightB = cell('오른쪽', 'src/b');
+    assert.equal(await row('src/b').getAttribute('aria-label'), 'src/b');
+    assert.match(
+      await rightB.evaluate((button) =>
+        button
+          .getAttribute('aria-describedby')
+          .split(' ')
+          .map((id) => document.getElementById(id).textContent)
+          .join(' '),
+      ),
+      /^1 KiB 2023-11-\d{2} \d{2}:\d{2}:\d{2}$/,
+    );
+    assert.equal(await picked(rightB), true);
+    await rightB.press('Space');
     assert.equal(await page.locator('.copy-bar').count(), 0);
-    await checkbox('오른쪽', 'src/b').click();
-    assert.equal(await checkbox('오른쪽', 'src/b').isChecked(), true);
+    await rightB.click();
+    await cell('오른쪽', 'src/c').click({ modifiers: ['Control'] });
+    assert.equal(await picked(rightB), true);
+    assert.equal(await picked(cell('오른쪽', 'src/c')), true);
     const left = button('왼쪽으로 복사');
     await page.getByRole('button', { name: /^상태:/ }).click();
     await page.getByRole('menuitemradio', { name: /차이만/ }).click();
@@ -163,21 +185,24 @@ export async function testCopy(browser, url) {
         attributeFilter: ['data-picked'],
       });
     });
-    for (const [file, checked] of [
-      ['b', true],
-      ['c', false],
-    ]) {
+    for (const file of ['b', 'c']) {
       const path = `src/${file}`;
-      await name(file).click();
-      assert.equal(await focusPath(), path);
-      assert.equal(await checkbox('오른쪽', path).isChecked(), checked);
+      const trigger = cell('오른쪽', path);
+      await trigger.scrollIntoViewIfNeeded();
+      await trigger.focus();
       const before = await scroll();
       assert.ok(before[1] > 0);
-      if (checked) await name(file).dblclick({ delay: 100 });
-      else await row(path).press('Enter');
+      if (file === 'b') {
+        // Simulate a WebView recognizing a slow double-click under a 1.2s setting.
+        await name(file).click();
+        await new Promise((resolve) => setTimeout(resolve, 650));
+        assert.equal(await list.locator('[data-picked]').count(), 2);
+        await page.mouse.down({ clickCount: 2 });
+        await page.mouse.up({ clickCount: 2 });
+      } else await trigger.press('Enter');
       await list.waitFor({ state: 'hidden' });
       await page.getByText('1 / 1', { exact: true }).waitFor();
-      if (checked) await button('뒤로 가기').click();
+      if (file === 'b') await button('뒤로 가기').click();
       else await page.keyboard.press('Escape');
       await list.waitFor();
       assert.equal(await focusPath(), path);
@@ -185,8 +210,8 @@ export async function testCopy(browser, url) {
       assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
       assert.equal(await row('other').getAttribute('aria-expanded'), 'false');
       assert.equal(await row('src/hidden').count(), 0);
-      assert.equal(await checkbox('오른쪽', path).isChecked(), checked);
-      assert.equal(await checkbox('오른쪽', 'src/b').isChecked(), true);
+      assert.equal(await picked(trigger), true);
+      assert.equal(await picked(cell('오른쪽', 'src/b')), true);
       assert.equal(await page.evaluate(() => window.copyMock.pickChanges), 0);
     }
     await page.getByRole('button', { name: /^상태:/ }).click();
@@ -200,14 +225,14 @@ export async function testCopy(browser, url) {
     assert.deepEqual(await page.evaluate(() => window.copyMock.calls[0]), {
       from: '/right',
       to: '/left',
-      paths: ['src/b'],
+      paths: ['src/b', 'src/c'],
     });
     await page.keyboard.press('Escape');
     await page.locator('dialog').waitFor({ state: 'hidden' });
     await button('좌우 바꾸기').click();
     for (const file of ['a', 'b', 'c'])
-      await checkbox('왼쪽', `src/${file}`).click();
-    assert.equal(await checkbox('오른쪽', 'src/b').isChecked(), false);
+      await cell('왼쪽', `src/${file}`).click({ modifiers: ['Control'] });
+    assert.equal(await picked(cell('오른쪽', 'src/b')), false);
     assert.equal(await page.locator('.left[data-picked]').count(), 3);
     await page.getByText('3개 선택', { exact: true }).waitFor();
     await right.click();
@@ -247,7 +272,10 @@ export async function testCopy(browser, url) {
     );
     await row('src/a').locator('.right .entry').waitFor();
     assert.equal(
-      await page.evaluate(() => document.activeElement?.dataset.rowPath),
+      await page.evaluate(
+        () =>
+          document.activeElement?.closest('[data-row-path]')?.dataset.rowPath,
+      ),
       'src/c',
     );
     assert.equal(await page.locator('.left[data-picked]').count(), 3);
@@ -265,7 +293,7 @@ export async function testCopy(browser, url) {
       assert.ok((await results.textContent()).includes(text));
     await button('상세 닫기').click();
     await button('복사 선택 해제').click();
-    const leftA = checkbox('왼쪽', 'src/a');
+    const leftA = cell('왼쪽', 'src/a');
     await row('src/a').focus();
     await page.keyboard.press('Tab');
     assert.equal(
@@ -274,7 +302,7 @@ export async function testCopy(browser, url) {
     );
     for (const checked of [true, false, true]) {
       await page.keyboard.press('Space');
-      assert.equal(await leftA.isChecked(), checked);
+      assert.equal(await picked(leftA), checked);
     }
     await right.click();
     await dialog.getByText('복사할 파일 1개 · 1 KiB').waitFor();
@@ -294,8 +322,8 @@ export async function testCopy(browser, url) {
     await button('상세 닫기').click();
     assert.equal(await page.evaluate(() => window.copyMock.scans), 1);
     // A vanished source changes the selection without creating a new plan.
-    await checkbox('왼쪽', 'src/b').click();
-    await checkbox('왼쪽', 'src/c').click();
+    await cell('왼쪽', 'src/b').click({ modifiers: ['Control'] });
+    await cell('왼쪽', 'src/c').click({ modifiers: ['Control'] });
     const plans = await page.evaluate(() => {
       window.copyMock.deleted = true;
       return window.copyMock.calls.length;
@@ -320,7 +348,7 @@ export async function testCopy(browser, url) {
     await results.getByText('src/a', { exact: true }).waitFor();
     await button('상세 닫기').click();
     assert.equal(await row('src/c').getAttribute('title'), '읽기 오류');
-    assert.equal(await checkbox('왼쪽', 'src/b').isChecked(), true);
+    assert.equal(await picked(cell('왼쪽', 'src/b')), true);
     await page.evaluate(() => {
       window.copyMock.defer = true;
     });

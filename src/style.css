@@ -13,6 +13,7 @@
 .zone:nth-child(2),
 .paths strong:nth-child(2),
 .row.right,
+.row > button.right,
 .copy-bar[data-source='right'] {
   --accent: var(--orange);
   --ink: var(--orange-ink);
@@ -166,7 +167,7 @@ input:focus-visible,
   outline: 2px solid var(--ink);
   outline-offset: 2px;
 }
-button:not(.row, .zone-trigger):hover {
+button:not(.row, .zone-trigger, [data-source]):hover {
   border-color: var(--accent);
   background: var(--wash);
 }
@@ -210,7 +211,7 @@ button:not(.row, .zone-trigger):hover {
   border-radius: 0;
   border-bottom: 1px solid #e7ebf2;
 }
-.row div {
+.row > :is(div, button) {
   display: grid;
   grid-template-columns: 1fr 76px 150px;
   gap: 10px;
@@ -223,7 +224,7 @@ button:not(.row, .zone-trigger):hover {
   text-overflow: ellipsis;
   overflow: hidden;
 }
-.row > div > span:not(:first-child) {
+.row > :is(div, button) > span:not(:first-child) {
   font:
     12px/18px ui-monospace,
     monospace;
@@ -234,6 +235,7 @@ button:not(.row, .zone-trigger):hover {
   grid-column: 3;
 }
 .row b {
+  align-self: center;
   grid-column: 2;
   grid-row: 1;
   text-align: center;
@@ -287,6 +289,7 @@ button.row:hover {
   background: #f4f6fb;
 }
 .row:focus-visible {
+  outline: 2px solid var(--ink);
   outline-offset: -2px;
 }
 .row[aria-pressed='true'] {
@@ -445,32 +448,29 @@ button.row:hover {
   text-overflow: ellipsis;
 }
 
-.row-controls > .copy-mark {
-  position: relative;
-  grid-row: 1;
-  place-self: center start;
-  width: 15px;
-  height: 15px;
-  margin: 0;
-  padding: 0;
-  cursor: pointer;
+.row > button[data-source] {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+  outline-offset: -2px;
+  user-select: none;
 }
-.row-controls > .copy-mark.left {
-  grid-column: 1;
-  accent-color: var(--blue-ink);
+.row > button[data-source]:not([data-picked]):hover {
+  background: var(--wash);
 }
-.row-controls > .copy-mark.right {
-  grid-column: 3;
-  accent-color: var(--orange-ink);
+.row > button[data-source][aria-disabled='true'] {
+  cursor: wait;
 }
-.row-controls > .copy-mark[aria-disabled='true'] {
-  cursor: not-allowed;
+.row .entry .lucide-check {
+  stroke-width: 3;
+  color: var(--ink);
 }
-.row .left[data-picked] {
+.row > button.left[data-picked] {
   background: #dceaff;
   box-shadow: inset 3px 0 var(--blue);
 }
-.row .right[data-picked] {
+.row > button.right[data-picked] {
   background: #ffe9d4;
   box-shadow: inset -3px 0 var(--orange);
 }

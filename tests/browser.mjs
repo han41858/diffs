@@ -416,6 +416,8 @@ async function testFolderRefresh(browser) {
                       reject,
                     };
                   });
+                case 'double_click_interval_ms':
+                  return 500;
                 case 'prepare_copy':
                   mock.plans.push(args);
                   return {
@@ -503,7 +505,7 @@ async function testFolderRefresh(browser) {
             .waitFor();
         }
       }
-      const row = (path) => list.locator(`button[data-row-path="${path}"]`);
+      const row = (path) => list.locator(`[data-row-path="${path}"]`);
       const focusPath = () =>
         page.evaluate(() => document.activeElement?.dataset.rowPath);
       const refresh = page.getByRole('button', {
@@ -551,7 +553,7 @@ async function testFolderRefresh(browser) {
       const rowIndex = () =>
         target.evaluate((element) =>
           Array.from(
-            element.closest('.list').querySelectorAll('button[data-row-path]'),
+            element.closest('.list').querySelectorAll('[data-row-path]'),
           ).indexOf(element),
         );
       const oldIndex = await rowIndex();
@@ -568,10 +570,49 @@ async function testFolderRefresh(browser) {
       await assertSpace(unavailable, '여유 공간: 5.36 GiB');
       assert.notEqual(await rowIndex(), oldIndex);
       assert.equal(await target.locator('b').textContent(), '≠');
-      assert.equal(await target.getAttribute('aria-pressed'), 'true');
+      assert.equal(await target.getAttribute('data-current'), 'true');
       assert.equal(await row('src/delete.ts').count(), 0);
       assert.equal(await row('src/a.ts').count(), 1);
       assert.equal(await focusPath(), 'src/m.ts');
+      const modifier = platform === 'MacIntel' ? 'Meta' : 'Control';
+      const leftCell = (path) => row(path).locator('button.left');
+      const selectedPaths = () =>
+        list
+          .locator('[data-picked]')
+          .evaluateAll((cells) =>
+            cells.map(
+              (cell) => cell.closest('[data-row-path]').dataset.rowPath,
+            ),
+          );
+      await leftCell('src/m.ts').click();
+      await leftCell('src/z.ts').click({ modifiers: [modifier] });
+      assert.deepEqual(await selectedPaths(), ['src/m.ts', 'src/z.ts']);
+      await leftCell('src/z.ts').click({ modifiers: [modifier] });
+      assert.deepEqual(await selectedPaths(), ['src/m.ts']);
+      await leftCell('src/z.ts').click({
+        modifiers: [modifier === 'Meta' ? 'Control' : 'Meta'],
+      });
+      assert.deepEqual(await selectedPaths(), ['src/z.ts']);
+      await leftCell('src/m.ts').click({ modifiers: ['Shift'] });
+      assert.deepEqual(await selectedPaths(), [
+        'src/m.ts',
+        'src/n.md',
+        'src/z.ts',
+      ]);
+      await leftCell('src/n.md').click();
+      await page.waitForFunction(
+        () => document.querySelectorAll('[data-picked]').length === 1,
+      );
+      assert.deepEqual(await selectedPaths(), ['src/n.md']);
+      await setGlob(page, 'Exclude', '**/*.md');
+      await leftCell('src/z.ts').click({ modifiers: ['Shift'] });
+      assert.deepEqual(await selectedPaths(), ['src/z.ts']);
+      await leftCell('src/m.ts').click({ modifiers: ['Shift'] });
+      assert.deepEqual(await selectedPaths(), ['src/m.ts', 'src/z.ts']);
+      await target.locator('button.right').click({ modifiers: ['Shift'] });
+      assert.equal(await selectedCapacity.textContent(), '선택 1개 · 11 B');
+      await page.getByRole('button', { name: '복사 선택 해제' }).click();
+      await setGlob(page, 'Exclude', '');
       if (platform === 'MacIntel') {
         await setGlob(page, 'Include', '**/*.ts');
         const transfer = toolbar.locator('.copy-bar');
@@ -616,8 +657,8 @@ async function testFolderRefresh(browser) {
         const copyRight = transferButton('오른쪽으로 복사');
         const selectLeft = (path) =>
           list
-            .getByRole('checkbox', { name: `왼쪽 전송 선택: ${path}` })
-            .click();
+            .getByRole('button', { name: `왼쪽 전송 선택: ${path}` })
+            .click({ modifiers: ['Meta'] });
         const copy = page.getByRole('dialog', { name: '파일 복사 확인' });
         const copyButton = copy.getByRole('button', {
           name: '복사',
@@ -940,7 +981,7 @@ async function testFolderRefresh(browser) {
         await page.setViewportSize({ width: 360, height: 640 });
         await swap.click();
         await list
-          .getByRole('checkbox', { name: '오른쪽 전송 선택: src/m.ts' })
+          .getByRole('button', { name: '오른쪽 전송 선택: src/m.ts' })
           .click();
         await assertTransferTools('왼쪽', 1);
         await swap.click();
@@ -990,7 +1031,7 @@ async function testFolderRefresh(browser) {
         await list.evaluate((element) => element.scrollTop),
         scrollTop,
       );
-      assert.equal(await target.getAttribute('aria-pressed'), 'true');
+      assert.equal(await target.getAttribute('data-current'), 'true');
       assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
       assert.equal(await row('docs').getAttribute('aria-expanded'), 'false');
       assert.equal(await row('docs/guide.md').count(), 0);
@@ -1071,12 +1112,12 @@ async function testFolderRefresh(browser) {
 async function testFolderSorting(page, respond) {
   const list = page.locator('.folder .list');
   const heading = list.locator('.heading');
-  const visibleRows = list.locator('button[data-row-path]');
-  const row = (path) => list.locator(`button[data-row-path="${path}"]`);
+  const visibleRows = list.locator('[data-row-path]');
+  const row = (path) => list.locator(`[data-row-path="${path}"]`);
   const refresh = page.getByRole('button', { name: '새로 고침', exact: true });
   const swap = page.getByRole('button', { name: '좌우 바꾸기' });
   const status = page.getByRole('button', { name: /^상태:/ });
-  const check = list.getByRole('checkbox', { name: '왼쪽 전송 선택: a.ts' });
+  const check = list.getByRole('button', { name: '왼쪽 전송 선택: a.ts' });
   const sortButton = (side, label) =>
     heading
       .locator(side === '왼쪽' ? '.left' : '.right')
@@ -1185,8 +1226,8 @@ async function testFolderSorting(page, respond) {
       ]);
     }
   }
-  assert.equal(await row('a.ts').getAttribute('aria-pressed'), 'true');
-  assert.equal(await check.isChecked(), true);
+  assert.equal(await row('a.ts').getAttribute('data-current'), 'true');
+  assert.equal(await check.getAttribute('aria-pressed'), 'true');
   assert.deepEqual(
     await visibleRows.evaluateAll((buttons) =>
       buttons.map((button) => [
@@ -1234,8 +1275,8 @@ async function testFolderSorting(page, respond) {
     ...names('eabcd'),
   ]);
   assert.equal(await focused(row('a.ts')), true);
-  assert.equal(await row('a.ts').getAttribute('aria-pressed'), 'true');
-  assert.equal(await check.isChecked(), true);
+  assert.equal(await row('a.ts').getAttribute('data-current'), 'true');
+  assert.equal(await check.getAttribute('aria-pressed'), 'true');
   assert.equal(await row('alpha').getAttribute('aria-expanded'), 'true');
   assert.equal(await row('zulu').getAttribute('aria-expanded'), 'false');
   assert.equal(
@@ -1248,6 +1289,25 @@ async function testFolderSorting(page, respond) {
   await swap.click();
   assert.deepEqual(await paths(), [...alpha, 'zulu', ...names('eabdc')]);
   assert.deepEqual(await indicators.allTextContents(), ['크기↑']);
+  const pick = async (path, shift = false) =>
+    row(path)
+      .locator('button.right')
+      .click({ modifiers: shift ? ['Shift'] : [] });
+  const selected = () =>
+    list
+      .locator('.right[data-picked]')
+      .evaluateAll((cells) =>
+        cells.map((c) => c.closest('[data-row-path]').dataset.rowPath),
+      );
+  await pick('alpha/z.ts');
+  await row('alpha').click();
+  await pick('e.ts', true);
+  assert.deepEqual(await selected(), ['e.ts']);
+  await pick('c.ts', true);
+  assert.deepEqual(await selected(), names('eabc'));
+  await row('alpha').click();
+  await pick('alpha/z.ts', true);
+  assert.deepEqual(await selected(), ['alpha/z.ts', 'e.ts']);
 }
 
 const browser = await chromium.launch({
