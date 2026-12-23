@@ -395,6 +395,8 @@ for (const file of [
     }
     if (id === 'reconcile') {
       assert.equal(caller.on.schedule, undefined);
+      assert.equal(caller.on.pull_request_target, undefined);
+      assert.deepEqual(caller.on.push, { branches: [policy.base] });
       assert.ok('workflow_dispatch' in caller.on);
       assert.ok(workflow.name && docs.includes('`' + workflow.name + '`'));
       assert.deepEqual(caller.on.workflow_run, {
@@ -408,9 +410,8 @@ for (const file of [
       assert.equal(
         job.if.replace(/\s+/g, ' ').trim(),
         "github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && " +
-          "(github.event_name != 'pull_request_target' || " +
-          '(github.event.pull_request.merged && ' +
-          'github.event.pull_request.base.ref == github.event.repository.default_branch)) && ' +
+          'github.ref_protected && ' +
+          "(github.event_name != 'push' || github.event.deleted == false) && " +
           "(github.event_name != 'workflow_run' || " +
           '(github.event.workflow_run.head_repository.full_name == github.repository && ' +
           "((github.event.workflow_run.event == 'pull_request' && " +
