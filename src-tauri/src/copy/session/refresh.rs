@@ -64,7 +64,11 @@ impl Entry {
     }
 }
 
-fn read_row(pair: [&Side; 2], key: &str) -> Result<Option<Row>, String> {
+fn read_row(
+    pair: [&Side; 2],
+    key: &str,
+    published: Option<[String; 2]>,
+) -> Result<Option<Row>, String> {
     let [left, right] = pair.map(|side| side.entry(key).map_err(|e| e.to_string()));
     let (left, right) = (left?, right?);
     if matches!((&left, &right), (Entry::Missing, Entry::Missing)) {
@@ -79,8 +83,19 @@ fn read_row(pair: [&Side; 2], key: &str) -> Result<Option<Row>, String> {
         status: "error",
         error: None,
     };
+    // Re-reading a freshly published copy would change its preserved access time.
+    let known_equal = published.is_some_and(|[a, b]| {
+        row.left.as_ref().and_then(|m| m.revision.as_ref()) == Some(&a)
+            && row.right.as_ref().and_then(|m| m.revision.as_ref()) == Some(&b)
+    });
     row.status = row_status(&row, |size| match (&left, &right) {
-        (Entry::File(a), Entry::File(b)) => same_bytes(a, b, size),
+        (Entry::File(a), Entry::File(b)) => {
+            if known_equal {
+                Ok(true)
+            } else {
+                same_bytes(a, b, size)
+            }
+        }
         _ => unreachable!(),
     })?;
     Ok(Some(row))
@@ -111,7 +126,13 @@ impl Copies {
         }
         let mut patch = Patch::default();
         for key in keys {
-            let row = match read_row([&pair[first], &pair[1 - first]], &key) {
+            let mut published = self.published.remove(&key);
+            if first == 1 {
+                if let Some(r) = published.as_mut() {
+                    r.swap(0, 1);
+                }
+            }
+            let row = match read_row([&pair[first], &pair[1 - first]], &key, published) {
                 Ok(row) => row,
                 Err(e) => {
                     patch.errors.push((key, e));

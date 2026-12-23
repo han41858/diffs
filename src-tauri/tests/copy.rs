@@ -378,21 +378,13 @@ fn root_replacement_and_destination_change_during_transfer_are_rejected() {
 
 #[cfg(unix)]
 #[test]
-fn unix_copy_keeps_target_permissions_and_respects_creation_mask() {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+fn unix_copy_uses_source_permissions_without_special_bits() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let (_tmp, a, b) = pair();
     let mode = |path: PathBuf| fs::metadata(path).unwrap().mode() & 0o7777;
-    // Use controls on the same volume rather than mutating the process-wide umask.
-    fs::create_dir(b.join("control")).unwrap();
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o755)
-        .open(b.join("control/file"))
-        .unwrap();
     fs::create_dir(a.join("sub")).unwrap();
     for (path, bits) in [
-        (a.join("sub/new"), 0o755),
+        (a.join("sub/new"), 0o4750),
         (a.join("run"), 0o600),
         (b.join("run"), 0o4755),
         (a.join("private"), 0o600),
@@ -406,9 +398,10 @@ fn unix_copy_keeps_target_permissions_and_respects_creation_mask() {
         .execute(id, set(&["run"]), &Control::default(), |_| {})
         .unwrap();
     assert!(result.iter().all(|r| r.status == "copied"), "{result:?}");
-    assert_eq!(mode(b.join("run")), 0o755);
-    assert_eq!(mode(b.join("sub/new")), mode(b.join("control/file")));
-    assert_eq!(mode(b.join("sub")), mode(b.join("control")));
+    assert_eq!(mode(b.join("run")), 0o600);
+    assert_eq!(mode(b.join("sub/new")), 0o750);
+    assert_eq!(mode(b.join("sub")), mode(a.join("sub")));
+    assert!(result[0].notes.iter().any(|n| n.contains("특수 권한")));
     assert_eq!(mode(b.join("private")) & 0o077, 0);
 }
 
@@ -532,4 +525,216 @@ fn refresh_keeps_independent_results_when_a_parent_becomes_a_link() {
     assert!(patch.errors.iter().any(|(path, _)| path == "dir/file"));
     assert_eq!(patch.rows.len(), 1);
     assert_eq!(patch.rows[0].path, "ok");
+}
+
+#[test]
+fn transfer_preserves_times_through_refresh_and_finalizes_only_new_directories() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let near = |a: SystemTime, b: SystemTime| {
+        assert!(
+            a.max(b).duration_since(a.min(b)).unwrap() <= Duration::from_secs(2),
+            "{a:?} vs {b:?}"
+        )
+    };
+    for moving in [false, true] {
+        let (_tmp, a, b) = pair();
+        fs::create_dir_all(a.join("existing/sub/deep")).unwrap();
+        fs::create_dir(b.join("existing")).unwrap();
+        let paths = ["existing/sub/deep/x", "existing/sub/y", "existing/z"];
+        fs::write(b.join(paths[2]), "old").unwrap();
+        let accessed = UNIX_EPOCH + Duration::from_secs(1_660_000_000);
+        let modified = accessed + Duration::from_secs(3600);
+        for key in paths {
+            fs::write(a.join(key), "new content").unwrap();
+            let times = fs::FileTimes::new()
+                .set_accessed(accessed)
+                .set_modified(modified);
+            #[cfg(any(windows, target_os = "macos"))]
+            let times = {
+                #[cfg(target_os = "macos")]
+                use std::os::macos::fs::FileTimesExt;
+                #[cfg(windows)]
+                use std::os::windows::fs::FileTimesExt;
+                times.set_created(accessed - Duration::from_secs(3600))
+            };
+            fs::File::options()
+                .write(true)
+                .open(a.join(key))
+                .unwrap()
+                .set_times(times)
+                .unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for key in ["existing", "existing/sub", "existing/sub/deep"] {
+                let f = fs::File::open(a.join(key)).unwrap();
+                f.set_permissions(fs::Permissions::from_mode(0o750))
+                    .unwrap();
+                f.set_modified(modified).unwrap();
+            }
+            fs::set_permissions(b.join("existing"), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        #[cfg(windows)]
+        let existing_created = {
+            use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+            };
+            for key in ["existing", "existing/sub", "existing/sub/deep"] {
+                fs::OpenOptions::new()
+                    .access_mode(FILE_WRITE_ATTRIBUTES)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                    .open(a.join(key))
+                    .unwrap()
+                    .set_times(
+                        fs::FileTimes::new()
+                            .set_created(accessed)
+                            .set_modified(modified),
+                    )
+                    .unwrap();
+            }
+            fs::metadata(b.join("existing")).unwrap().created().unwrap()
+        };
+        let mut c = Copies::default();
+        let id = if moving {
+            move_plan(&mut c, &a, &b, &paths)
+        } else {
+            plan(&mut c, &a, &b, &paths)
+        };
+        let before = paths.map(|key| fs::metadata(a.join(key)).unwrap());
+        let results = c
+            .execute(id, set(&[paths[2]]), &Control::default(), |_| {})
+            .unwrap();
+        assert!(
+            results
+                .iter()
+                .all(|r| r.status == if moving { "moved" } else { "copied" }),
+            "{results:?}"
+        );
+        assert!(c.refresh_transfer(id, &a, &b).unwrap().errors.is_empty());
+        let policies: Vec<_> = results.iter().filter_map(|r| r.policy).collect();
+        assert_eq!(policies.len(), 1);
+        assert!(policies[0].contains("ACL"));
+        #[cfg(target_os = "linux")]
+        assert!(policies[0].contains("생성 일시를 설정할 수 없습니다"));
+        for (key, original) in paths.into_iter().zip(before) {
+            let target = fs::metadata(b.join(key)).unwrap();
+            near(target.accessed().unwrap(), original.accessed().unwrap());
+            near(target.modified().unwrap(), modified);
+            #[cfg(any(windows, target_os = "macos"))]
+            near(target.created().unwrap(), original.created().unwrap());
+            assert_eq!(a.join(key).exists(), !moving);
+        }
+        #[cfg(windows)]
+        {
+            for key in ["existing/sub", "existing/sub/deep"] {
+                let dir = fs::metadata(b.join(key)).unwrap();
+                near(dir.created().unwrap(), accessed);
+                near(dir.modified().unwrap(), modified);
+            }
+            assert_eq!(
+                fs::metadata(b.join("existing")).unwrap().created().unwrap(),
+                existing_created
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for key in ["existing/sub", "existing/sub/deep"] {
+                let dir = fs::metadata(b.join(key)).unwrap();
+                near(dir.modified().unwrap(), modified);
+                assert_eq!(dir.permissions().mode() & 0o777, 0o750);
+            }
+            assert_eq!(
+                fs::metadata(b.join("existing"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_overwrite_copies_readonly_attribute() {
+    let (_tmp, a, b) = pair();
+    fs::write(a.join("x"), "new").unwrap();
+    fs::write(b.join("x"), "old").unwrap();
+    let original = fs::metadata(a.join("x")).unwrap().permissions();
+    let mut attr = original.clone();
+    attr.set_readonly(true);
+    fs::set_permissions(a.join("x"), attr).unwrap();
+    let mut c = Copies::default();
+    let id = plan(&mut c, &a, &b, &["x"]);
+    let result = c
+        .execute(id, set(&["x"]), &Control::default(), |_| {})
+        .unwrap();
+    assert_eq!(result[0].status, "copied", "{result:?}");
+    assert!(fs::metadata(b.join("x")).unwrap().permissions().readonly());
+    assert!(result[0].policy.unwrap().contains("ACL"));
+    for root in [a, b] {
+        fs::set_permissions(root.join("x"), original.clone()).unwrap();
+    }
+}
+
+#[test]
+fn changed_published_target_blocks_move_and_invalidates_refresh_shortcut() {
+    let (_tmp, a, b) = pair();
+    fs::create_dir(a.join("sub")).unwrap();
+    fs::write(a.join("sub/x"), "new").unwrap();
+    let mut c = Copies::default();
+    let id = move_plan(&mut c, &a, &b, &["sub/x"]);
+    let results = c
+        .execute(id, set(&[]), &Control::default(), |p| {
+            if p.committed > 0 {
+                fs::write(b.join("sub/x"), "bad").unwrap();
+                fs::File::options()
+                    .write(true)
+                    .open(b.join("sub/x"))
+                    .unwrap()
+                    .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+                    .unwrap();
+            }
+        })
+        .unwrap();
+    assert_eq!(results[0].status, "failed");
+    assert!(results[0].changed);
+    assert_eq!(fs::read(a.join("sub/x")).unwrap(), b"new");
+    assert_eq!(
+        c.refresh_transfer(id, &a, &b)
+            .unwrap()
+            .rows
+            .last()
+            .unwrap()
+            .status,
+        "changed"
+    );
+}
+
+#[test]
+fn cancel_move_before_new_folder_finalization_keeps_both_files() {
+    let (_tmp, a, b) = pair();
+    fs::create_dir(a.join("sub")).unwrap();
+    fs::write(a.join("sub/x"), "content").unwrap();
+    fs::write(a.join("later"), "later").unwrap();
+    let mut c = Copies::default();
+    let id = move_plan(&mut c, &a, &b, &["sub/x", "later"]);
+    let control = Control::default();
+    let results = c
+        .execute(id, set(&[]), &control, |p| {
+            if p.path == "later" && p.bytes == p.committed {
+                control.change(id, Action::Cancel).unwrap();
+            }
+        })
+        .unwrap();
+    assert_eq!(results[0].status, "cancelled");
+    assert!(results[0].published);
+    for root in [&a, &b] {
+        assert_eq!(fs::read(root.join("sub/x")).unwrap(), b"content");
+    }
+    assert!(a.join("later").exists() && !b.join("later").exists());
 }

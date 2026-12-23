@@ -40,6 +40,7 @@ pub struct Copies {
     pair: Option<[Side; 2]>,
     pending: Option<Pending>,
     serial: u32,
+    published: HashMap<String, [String; 2]>,
     affected: std::collections::BTreeSet<String>,
 }
 impl Copies {
@@ -47,6 +48,7 @@ impl Copies {
         self.serial = self.serial.wrapping_add(1);
         self.pending = None;
         self.affected.clear();
+        self.published.clear();
         let rows = crate::compare(left, right)?;
         let mut pair = [left, right].map(|root| Side {
             root: root.into(),
@@ -86,6 +88,7 @@ impl Copies {
         self.serial = self.serial.wrapping_add(1);
         self.pending = None;
         self.affected.clear();
+        self.published.clear();
         let stale = "폴더 비교 결과가 변경되었습니다. 새로 고침하세요.";
         let pair = self.pair.as_ref().ok_or(stale)?;
         let source = if pair[0].root == from && pair[1].root == to {
@@ -165,6 +168,14 @@ impl Copies {
             &mut transfer,
         );
         for item in &results {
+            if let Some(mut revisions) = item.revisions.clone() {
+                if item.path == item.target {
+                    if source == 1 {
+                        revisions.swap(0, 1);
+                    }
+                    self.published.insert(item.path.clone(), revisions);
+                }
+            }
             if item.changed || item.published {
                 self.affected
                     .extend([item.path.clone(), item.target.clone()]);
@@ -186,7 +197,7 @@ fn check_file(src: &Side, dest: &Side, choice: &mut Choice) -> Result<Preview, S
         .ok_or("비교한 파일만 전송할 수 있습니다.")?
         .as_ref()
         .ok_or(unreadable)?;
-    let p = inspect(&src.root, &dest.root, &choice.path, false)
+    let p = inspect(&src.root, &dest.root, &choice.path, None)
         .map_err(|e| {
             choice.changed = super::external_change(&e);
             format!(
