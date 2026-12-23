@@ -265,7 +265,12 @@ export async function testCopy(browser, url) {
     ]);
     await page.evaluate(() =>
       window.copyMock.finish([
-        { path: 'src/a', status: 'copied', notes: ['생성 일시 설정 미지원'] },
+        {
+          path: 'src/a',
+          status: 'copied',
+          policy: '생성 일시 설정 미지원',
+          notes: ['특수 권한 제외'],
+        },
         { path: 'src/b', status: 'failed', changed: true, error: '대상 변경' },
         { path: 'src/c', status: 'skipped' },
       ]),
@@ -283,6 +288,19 @@ export async function testCopy(browser, url) {
     const details = button('상세 보기');
     await details.click();
     await results.waitFor();
+    assert.equal(await results.getByText('생성 일시 설정 미지원').count(), 1);
+    assert.equal(
+      await results
+        .locator('li')
+        .filter({ hasText: '생성 일시 설정 미지원' })
+        .count(),
+      0,
+    );
+    await results
+      .locator('li')
+      .filter({ hasText: 'src/a' })
+      .getByText('특수 권한 제외')
+      .waitFor();
     for (const text of [
       '성공',
       '실패',

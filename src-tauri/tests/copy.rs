@@ -613,17 +613,17 @@ fn transfer_preserves_times_through_refresh_and_finalizes_only_new_directories()
             "{results:?}"
         );
         assert!(c.refresh_transfer(id, &a, &b).unwrap().errors.is_empty());
+        let policies: Vec<_> = results.iter().filter_map(|r| r.policy).collect();
+        assert_eq!(policies.len(), 1);
+        assert!(policies[0].contains("ACL"));
+        #[cfg(target_os = "linux")]
+        assert!(policies[0].contains("생성 일시를 설정할 수 없습니다"));
         for (key, original) in paths.into_iter().zip(before) {
             let target = fs::metadata(b.join(key)).unwrap();
             near(target.accessed().unwrap(), original.accessed().unwrap());
             near(target.modified().unwrap(), modified);
             #[cfg(any(windows, target_os = "macos"))]
             near(target.created().unwrap(), original.created().unwrap());
-            #[cfg(target_os = "linux")]
-            assert!(results[0]
-                .notes
-                .iter()
-                .any(|n| n.contains("생성 일시 설정 미지원")));
             assert_eq!(a.join(key).exists(), !moving);
         }
         #[cfg(windows)]
@@ -675,7 +675,7 @@ fn windows_overwrite_copies_readonly_attribute() {
         .unwrap();
     assert_eq!(result[0].status, "copied", "{result:?}");
     assert!(fs::metadata(b.join("x")).unwrap().permissions().readonly());
-    assert!(result[0].notes.iter().any(|n| n.contains("ACL")));
+    assert!(result[0].policy.unwrap().contains("ACL"));
     for root in [a, b] {
         fs::set_permissions(root.join("x"), original.clone()).unwrap();
     }
@@ -713,4 +713,28 @@ fn changed_published_target_blocks_move_and_invalidates_refresh_shortcut() {
             .status,
         "changed"
     );
+}
+
+#[test]
+fn cancel_move_before_new_folder_finalization_keeps_both_files() {
+    let (_tmp, a, b) = pair();
+    fs::create_dir(a.join("sub")).unwrap();
+    fs::write(a.join("sub/x"), "content").unwrap();
+    fs::write(a.join("later"), "later").unwrap();
+    let mut c = Copies::default();
+    let id = move_plan(&mut c, &a, &b, &["sub/x", "later"]);
+    let control = Control::default();
+    let results = c
+        .execute(id, set(&[]), &control, |p| {
+            if p.path == "later" && p.bytes == p.committed {
+                control.change(id, Action::Cancel).unwrap();
+            }
+        })
+        .unwrap();
+    assert_eq!(results[0].status, "cancelled");
+    assert!(results[0].published);
+    for root in [&a, &b] {
+        assert_eq!(fs::read(root.join("sub/x")).unwrap(), b"content");
+    }
+    assert!(a.join("later").exists() && !b.join("later").exists());
 }

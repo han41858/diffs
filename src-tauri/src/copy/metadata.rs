@@ -12,6 +12,14 @@ use std::os::macos::fs::FileTimesExt;
 #[cfg(windows)]
 use std::os::windows::fs::FileTimesExt;
 
+#[cfg(windows)]
+pub(super) const POLICY: &str = "Windows 읽기 전용·숨김·시스템·보관 속성을 적용합니다. ACL과 개별 읽기·쓰기·실행 권한은 복사하지 않습니다.";
+#[cfg(target_os = "macos")]
+pub(super) const POLICY: &str =
+    "일반 읽기·쓰기·실행 권한을 적용합니다. 소유자와 ACL은 복사하지 않습니다.";
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) const POLICY: &str = "일반 읽기·쓰기·실행 권한을 적용합니다. 소유자와 ACL은 복사하지 않습니다. 이 운영체제에서는 생성 일시를 설정할 수 없습니다.";
+
 fn supported(result: io::Result<()>, label: &str, notes: &mut Vec<String>) -> io::Result<()> {
     match result {
         Err(e) if e.kind() == io::ErrorKind::Unsupported => {
@@ -42,8 +50,6 @@ pub(super) fn apply(source: &Metadata, dest: &File, notes: &mut Vec<String>) -> 
         }
         Err(e) => return Err(e),
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    notes.push("생성 일시 설정 미지원 · 상태 변경 시각을 대신 사용하지 않습니다.".into());
     for (label, time) in [
         (
             "접근 일시",
@@ -65,7 +71,6 @@ pub(super) fn apply(source: &Metadata, dest: &File, notes: &mut Vec<String>) -> 
             "일반 권한",
             notes,
         )?;
-        notes.push("권한 적용 범위 · Unix 일반 읽기·쓰기·실행 권한 (소유자·ACL 제외)".into());
         if bits & 0o7000 != 0 {
             notes.push("보안상 특수 권한(setuid·setgid·sticky) 제외".into());
         }
@@ -77,7 +82,6 @@ pub(super) fn apply(source: &Metadata, dest: &File, notes: &mut Vec<String>) -> 
             "Windows 파일 속성",
             notes,
         )?;
-        notes.push("Windows 속성 적용 범위 · 읽기 전용·숨김·시스템·보관. ACL과 개별 읽기·쓰기·실행 권한은 복사하지 않습니다.".into());
     }
     Ok(())
 }

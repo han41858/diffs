@@ -42,6 +42,8 @@ pub struct Outcome {
     creating: bool,
     pub changed: bool,
     pub published: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy: Option<&'static str>,
     pub notes: Vec<String>,
     #[serde(skip)]
     revisions: Option<[String; 2]>,
@@ -297,6 +299,7 @@ fn execute(
             creating: false,
             changed: false,
             published: false,
+            policy: None,
             notes: vec![],
             revisions: None,
             status: "skipped",
@@ -332,6 +335,10 @@ fn execute(
             }
         }
         results.push(item);
+    }
+    // The command returns a list. Attach the platform-wide notice only once.
+    if let Some(item) = results.iter_mut().find(|r| r.published || r.creating) {
+        item.policy = Some(metadata::POLICY);
     }
     created.finish(to, &mut results);
     // Publishing is not move success. Check both files again after folder finalization.
