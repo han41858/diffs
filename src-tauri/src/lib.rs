@@ -1,3 +1,4 @@
+pub mod comparison;
 pub mod copy;
 pub mod transfer;
 use serde::Serialize;
@@ -28,7 +29,7 @@ pub fn double_click_interval_ms() -> u32 {
     }
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Clone, Serialize, Debug)]
 pub struct Info {
     size: u64,
     modified: u128,
@@ -36,7 +37,7 @@ pub struct Info {
     revision: Option<String>,
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Clone, Serialize, Debug)]
 pub struct Row {
     pub path: String,
     pub left_dir: bool,
@@ -126,10 +127,13 @@ fn scan(
     dir: &Path,
     files: &mut BTreeSet<String>,
     dirs: &mut BTreeSet<String>,
+    checkpoint: &impl Fn() -> io::Result<()>,
 ) -> Result<(), String> {
     // Fail the scan as a whole if directory membership is unknown.
     let fail = |e: io::Error| format!("{}: {e}", dir.display());
+    checkpoint().map_err(|e| e.to_string())?;
     for entry in fs::read_dir(dir).map_err(fail)? {
+        checkpoint().map_err(|e| e.to_string())?;
         let entry = entry.map_err(fail)?;
         let path = entry.path();
         let relative = path
@@ -139,7 +143,7 @@ fn scan(
             .ok_or("UTF-8 경로가 아닙니다.")?;
         if entry.file_type().map_err(fail)?.is_dir() && !reparse(&entry.metadata().map_err(fail)?) {
             dirs.insert(relative.replace(std::path::MAIN_SEPARATOR, "/"));
-            scan(root, &path, files, dirs)?;
+            scan(root, &path, files, dirs, checkpoint)?;
         } else {
             files.insert(relative.replace(std::path::MAIN_SEPARATOR, "/"));
         }
@@ -147,16 +151,21 @@ fn scan(
     Ok(())
 }
 
-fn same(a: &Path, b: &Path, size: u64) -> io::Result<bool> {
-    let mut a = fs::File::open(a)?;
-    let mut b = fs::File::open(b)?;
-    same_bytes(&mut a, &mut b, size)
+fn same_bytes(a: impl Read, b: impl Read, size: u64) -> io::Result<bool> {
+    same_bytes_checked(a, b, size, &|| Ok(()))
 }
-fn same_bytes(mut a: impl Read, mut b: impl Read, size: u64) -> io::Result<bool> {
+
+fn same_bytes_checked(
+    mut a: impl Read,
+    mut b: impl Read,
+    size: u64,
+    checkpoint: &impl Fn() -> io::Result<()>,
+) -> io::Result<bool> {
     let mut x = [0; 32768];
     let mut y = [0; 32768];
     let mut remaining = size;
     while remaining > 0 {
+        checkpoint()?;
         let n = remaining.min(x.len() as u64) as usize;
         a.read_exact(&mut x[..n])?;
         b.read_exact(&mut y[..n])?;
@@ -165,6 +174,7 @@ fn same_bytes(mut a: impl Read, mut b: impl Read, size: u64) -> io::Result<bool>
         }
         remaining -= n as u64;
     }
+    checkpoint()?;
     if a.read(&mut x)? != 0 || b.read(&mut y)? != 0 {
         return Err(io::Error::other("비교 중 크기가 변경되었습니다."));
     }
@@ -193,6 +203,15 @@ fn file_info(m: &fs::Metadata, revision: Option<String>) -> Result<Info, String>
 }
 
 pub fn compare(left: &Path, right: &Path) -> Result<Vec<Row>, String> {
+    let checkpoint = || Ok(());
+    comparison::Comparison::scan(left, right, &checkpoint)?.complete(&checkpoint)
+}
+
+fn metadata_rows(
+    left: &Path,
+    right: &Path,
+    checkpoint: &impl Fn() -> io::Result<()>,
+) -> Result<Vec<Row>, String> {
     let mut a = BTreeSet::new();
     let mut b = BTreeSet::new();
     let mut left_dirs = BTreeSet::new();
@@ -204,12 +223,13 @@ pub fn compare(left: &Path, right: &Path) -> Result<Vec<Row>, String> {
         if !directory(root)? {
             return Err("폴더를 선택하세요.".into());
         }
-        scan(root, root, files, dirs)?;
+        scan(root, root, files, dirs, checkpoint)?;
     }
     let paths: BTreeSet<_> = a.union(&b).chain(left_dirs.union(&right_dirs)).collect();
-    Ok(paths
+    paths
         .into_iter()
         .map(|key| {
+            checkpoint().map_err(|e| e.to_string())?;
             let x = left.join(key);
             let y = right.join(key);
             let mut row = Row {
@@ -224,21 +244,38 @@ pub fn compare(left: &Path, right: &Path) -> Result<Vec<Row>, String> {
             let result = (|| -> Result<&'static str, String> {
                 row.left = info(&x, a.contains(key))?;
                 row.right = info(&y, b.contains(key))?;
-                row_status(&row, |size| same(&x, &y, size))
+                let status = metadata_status(&row)?;
+                if status == "pending"
+                    && [&row.left, &row.right]
+                        .iter()
+                        .any(|side| side.as_ref().is_none_or(|info| info.revision.is_none()))
+                {
+                    return Err("비교할 파일의 식별 정보를 읽을 수 없습니다.".into());
+                }
+                Ok(status)
             })();
             match result {
                 Ok(status) => row.status = status,
                 Err(e) => row.error = Some(e),
             }
-            row
+            Ok(row)
         })
-        .collect())
+        .collect()
 }
 
 fn row_status(
     row: &Row,
     equal: impl FnOnce(u64) -> io::Result<bool>,
 ) -> Result<&'static str, String> {
+    match metadata_status(row)? {
+        "pending" => equal(row.left.as_ref().unwrap().size)
+            .map(|same| if same { "same" } else { "changed" })
+            .map_err(|e| e.to_string()),
+        status => Ok(status),
+    }
+}
+
+fn metadata_status(row: &Row) -> Result<&'static str, String> {
     if row.left_dir || row.right_dir {
         if row.left.is_some() || row.right.is_some() {
             return Err("파일과 폴더의 경로가 겹칩니다.".into());
@@ -252,13 +289,11 @@ fn row_status(
         });
     }
     match (&row.left, &row.right) {
-        (Some(l), Some(r)) => Ok(
-            if l.size == r.size && equal(l.size).map_err(|e| e.to_string())? {
-                "same"
-            } else {
-                "changed"
-            },
-        ),
+        (Some(l), Some(r)) => Ok(if l.size == r.size {
+            "pending"
+        } else {
+            "changed"
+        }),
         (Some(_), None) => Ok("left"),
         (None, Some(_)) => Ok("right"),
         _ => Err("파일 정보를 확인할 수 없습니다.".into()),

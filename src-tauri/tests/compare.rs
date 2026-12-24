@@ -61,6 +61,117 @@ fn compares_bytes_and_relative_paths() {
 }
 
 #[test]
+fn metadata_snapshot_supports_priority_paths_and_rejects_stale_requests() {
+    use diffs::copy::Copies;
+    use std::sync::Mutex;
+
+    let left = tempdir().unwrap();
+    let right = tempdir().unwrap();
+    let (left, right) = (left.path(), right.path());
+    let stamp = std::time::SystemTime::now();
+    for (root, contents) in [(left, b"abc"), (right, b"xyz")] {
+        let path = root.join("z-priority");
+        fs::write(&path, contents).unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+        fs::write(root.join("a-equal"), b"same").unwrap();
+        fs::write(root.join("removed"), b"gone").unwrap();
+    }
+    fs::write(left.join("size"), b"1").unwrap();
+    fs::write(right.join("size"), b"12").unwrap();
+    fs::write(left.join("only"), b"1").unwrap();
+    fs::create_dir(left.join("collision")).unwrap();
+    fs::write(right.join("collision"), b"file").unwrap();
+
+    let copies = Mutex::new(Copies::default());
+    let sessions = copies.lock().unwrap().comparisons();
+    let old = sessions.begin().unwrap();
+    let first = sessions
+        .begin()
+        .unwrap()
+        .run(&copies, left, right, true)
+        .unwrap();
+    assert_eq!(
+        first
+            .rows
+            .iter()
+            .map(|r| (r.path.as_str(), r.status))
+            .collect::<Vec<_>>(),
+        [
+            ("a-equal", "pending"),
+            ("collision", "error"),
+            ("only", "left"),
+            ("removed", "pending"),
+            ("size", "changed"),
+            ("z-priority", "pending"),
+        ]
+    );
+    assert!(old.run(&copies, right, left, true).is_err());
+    let resolved = sessions.resolve(&first.id, "z-priority").unwrap();
+    assert_eq!(resolved.id, first.id);
+    assert_eq!(resolved.row.path, "z-priority");
+    assert_eq!(resolved.row.status, "changed");
+    assert_eq!(
+        sessions.resolve(&first.id, "a-equal").unwrap().row.status,
+        "same"
+    );
+    assert!(sessions.resolve(&first.id, "size").is_err());
+    assert!(sessions.resolve(&first.id, "../z-priority").is_err());
+    fs::remove_file(right.join("removed")).unwrap();
+    let removed = sessions.resolve(&first.id, "removed").unwrap().row;
+    assert_eq!(removed.path, "removed");
+    assert_eq!(removed.status, "error");
+    assert!(removed.error.is_some());
+
+    // A replacement with the same size, bytes and timestamp is not the
+    // file recorded by the metadata scan.
+    let path = right.join("a-equal");
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::rename(&path, right.join("old-equal")).unwrap();
+    fs::write(&path, b"same").unwrap();
+    File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(
+        sessions.resolve(&first.id, "a-equal").unwrap().row.status,
+        "error"
+    );
+
+    let second = sessions
+        .begin()
+        .unwrap()
+        .run(&copies, right, left, true)
+        .unwrap();
+    assert_ne!(first.id, second.id);
+    assert!(sessions.cancel(&first.id).is_err());
+    assert!(sessions.resolve(&first.id, "a-equal").is_err());
+    assert_eq!(
+        sessions.resolve(&second.id, "a-equal").unwrap().row.status,
+        "same"
+    );
+    sessions.cancel(&second.id).unwrap();
+    assert!(sessions.resolve(&second.id, "a-equal").is_err());
+
+    let complete = sessions
+        .begin()
+        .unwrap()
+        .run(&copies, left, right, false)
+        .unwrap();
+    assert!(complete.rows.iter().all(|row| row.status != "pending"));
+    assert_eq!(
+        complete.rows.last().unwrap().status,
+        compare(left, right).unwrap().last().unwrap().status
+    );
+}
+
+#[test]
 fn rejects_non_text_and_missing_files() {
     let root = tempdir().unwrap();
     let file = root.path().join("sample");
