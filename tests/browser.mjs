@@ -2380,6 +2380,7 @@ try {
     await writeFile(join(dir, rightName), rightValue);
     await choose(0, leftName, false);
     await choose(1, rightName, false);
+    await page.locator('.paths strong').nth(1).waitFor();
     await assertPaths(leftName, rightName);
     await assertTextLanguages(leftMode, rightMode);
     if (i === 0) {

@@ -46,6 +46,7 @@ export default function Text({
     const view = editor.createDiffEditor(host.current!, {
       theme: 'diffs',
       readOnly: true,
+      occurrencesHighlight: 'off',
       automaticLayout: true,
       renderSideBySide: true,
       useInlineViewWhenSpaceIsLimited: false,
