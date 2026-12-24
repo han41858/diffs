@@ -40,6 +40,7 @@ export default function CopyTools({
   restoreFocus,
   progressSlot,
   onTransferChange,
+  onPrepareChange,
 }: {
   selection: Selection;
   roots: [string, string];
@@ -50,6 +51,7 @@ export default function CopyTools({
   restoreFocus: () => void;
   progressSlot: RefObject<HTMLDivElement | null>;
   onTransferChange: (active: boolean) => void;
+  onPrepareChange: (active: boolean) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [request, setRequest] = useState<{
@@ -137,6 +139,7 @@ export default function CopyTools({
   }
   function close() {
     dialog.current?.close();
+    onPrepareChange(false);
     setRequest(undefined);
     setError('');
     setPlan(undefined);
@@ -222,9 +225,10 @@ export default function CopyTools({
                 disabled={busy || !!transfer}
                 title={name}
                 aria-label={name}
-                onClick={() =>
-                  setRequest({ action, paths: [...selection.paths] })
-                }
+                onClick={() => {
+                  onPrepareChange(true);
+                  setRequest({ action, paths: [...selection.paths] });
+                }}
               >
                 {destinationRight ? `${action} →` : `← ${action}`}
               </button>

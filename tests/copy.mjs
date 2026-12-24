@@ -44,38 +44,48 @@ export async function testCopy(browser, url) {
               }
               return args.path === '/left' ? 4096 : 8192;
             }
-            case 'compare':
+            case 'start_comparison':
               mock.scans++;
-              return [
-                {
-                  path: 'src',
-                  left_dir: true,
-                  right_dir: true,
-                  status: 'same',
-                },
-                {
-                  path: 'src/a',
-                  left: info,
-                  right: mock.scans > 1 ? info : null,
-                  status: mock.scans > 1 ? 'same' : 'left',
-                },
-                { path: 'src/b', left: info, right: info, status: 'changed' },
-                { path: 'src/c', left: info, right: info, status: 'changed' },
-                ...Array.from({ length: 32 }, (_, i) => ({
-                  path: `src/0-${i}`,
-                  left: info,
-                  right: info,
-                  status: 'changed',
-                })),
-                { path: 'src/hidden', left: info, right: info, status: 'same' },
-                {
-                  path: 'other',
-                  left_dir: true,
-                  right_dir: true,
-                  status: 'same',
-                },
-                { path: 'other/nested', left: info, status: 'left' },
-              ];
+              return {
+                id: String(mock.scans),
+                rows: [
+                  {
+                    path: 'src',
+                    left_dir: true,
+                    right_dir: true,
+                    status: 'same',
+                  },
+                  {
+                    path: 'src/a',
+                    left: info,
+                    right: mock.scans > 1 ? info : null,
+                    status: mock.scans > 1 ? 'same' : 'left',
+                  },
+                  { path: 'src/b', left: info, right: info, status: 'changed' },
+                  { path: 'src/c', left: info, right: info, status: 'changed' },
+                  ...Array.from({ length: 32 }, (_, i) => ({
+                    path: `src/0-${i}`,
+                    left: info,
+                    right: info,
+                    status: 'changed',
+                  })),
+                  {
+                    path: 'src/hidden',
+                    left: info,
+                    right: info,
+                    status: 'same',
+                  },
+                  {
+                    path: 'other',
+                    left_dir: true,
+                    right_dir: true,
+                    status: 'same',
+                  },
+                  { path: 'other/nested', left: info, status: 'left' },
+                ],
+              };
+            case 'cancel_comparison':
+              return;
             case 'refresh_transfer':
               if (mock.defer)
                 return new Promise((resolve) => {

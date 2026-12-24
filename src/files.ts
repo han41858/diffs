@@ -13,7 +13,7 @@ export type Row = {
   path: string;
   left?: Info;
   right?: Info;
-  status: 'left' | 'right' | 'changed' | 'same' | 'error';
+  status: 'left' | 'right' | 'changed' | 'same' | 'error' | 'pending';
   error?: string;
 };
 export const native = isTauri();
@@ -99,15 +99,37 @@ export async function readImage(
   return bytes;
 }
 
-async function equal(a: File, b: File) {
+async function equal(a: File, b: File, signal: AbortSignal) {
   if (a.size !== b.size) return false;
   const chunk = 65536;
   for (let i = 0; i < a.size; i += chunk) {
+    if (signal.aborted) throw Error('폴더 비교가 취소되었습니다.');
     const x = new Uint8Array(await a.slice(i, i + chunk).arrayBuffer());
     const y = new Uint8Array(await b.slice(i, i + chunk).arrayBuffer());
     if (!x.every((v, j) => v === y[j])) return false;
   }
   return true;
+}
+
+export async function resolveComparison(
+  left: Source,
+  right: Source,
+  id: string,
+  previous: Row,
+  signal: AbortSignal,
+): Promise<{ id: string; row: Row }> {
+  const path = previous.path;
+  if (!left.files || !right.files)
+    return invoke('resolve_comparison', { id, path });
+  const a = left.files.get(path);
+  const b = right.files.get(path);
+  if (!a || !b) throw Error('양쪽 파일이 필요합니다.');
+  const status = (await equal(a, b, signal)) ? 'same' : 'changed';
+  return { id, row: { ...previous, status } };
+}
+
+export function cancelComparison(id: string) {
+  if (native) void invoke('cancel_comparison', { id }).catch(() => {});
 }
 
 function parentFolders(files: Map<string, File>) {
@@ -123,9 +145,12 @@ function parentFolders(files: Map<string, File>) {
   return dirs;
 }
 
-export async function compare(left: Source, right: Source): Promise<Row[]> {
+export async function startComparison(
+  left: Source,
+  right: Source,
+): Promise<{ id: string; rows: Row[] }> {
   if (!left.files || !right.files)
-    return invoke('compare', { left: left.path, right: right.path });
+    return invoke('start_comparison', { left: left.path, right: right.path });
   const rows: Row[] = [];
   const leftDirs = parentFolders(left.files),
     rightDirs = parentFolders(right.files);
@@ -155,18 +180,14 @@ export async function compare(left: Source, right: Source): Promise<Row[]> {
       rows.push(row);
       continue;
     }
-    try {
-      row.status = !a
-        ? 'right'
-        : !b
-          ? 'left'
-          : (await equal(a, b))
-            ? 'same'
-            : 'changed';
-    } catch (e) {
-      row.error = String(e);
-    }
+    row.status = !a
+      ? 'right'
+      : !b
+        ? 'left'
+        : a.size === b.size
+          ? 'pending'
+          : 'changed';
     rows.push(row);
   }
-  return rows;
+  return { id: 'browser', rows };
 }

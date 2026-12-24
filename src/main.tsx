@@ -9,6 +9,7 @@ import {
   useCallback,
   useId,
   type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
 } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { createRoot } from 'react-dom/client';
@@ -25,17 +26,20 @@ import {
 } from 'lucide-react';
 import match from 'picomatch';
 import {
-  compare,
+  cancelComparison,
   fileName,
   fromFiles,
   fromPath,
   native,
   pick,
   read,
+  resolveComparison,
+  startComparison,
   type Source,
   type Row,
 } from './files';
 import CopyTools, { type Selection } from './CopyTools';
+import { PrecisionQueue, viewportRows, type PrecisionView } from './precision';
 import { capacity, spaceLabel } from './TransferProgress';
 import ImageView from './ImageView';
 import { imageType } from './image-format';
@@ -81,9 +85,26 @@ const modes = {
   same: '=  동일',
   error: '!  오류',
 };
-const glyph = { changed: '≠', left: '■□', right: '□■', same: '=', error: '!' };
+const glyph = {
+  changed: '≠',
+  left: '■□',
+  right: '□■',
+  same: '=',
+  error: '!',
+  pending: '…',
+};
 function opposite<T extends string>(value: T) {
   return value === 'left' ? 'right' : value === 'right' ? 'left' : value;
+}
+function flipRow(row: Row): Row {
+  return {
+    ...row,
+    left: row.right,
+    right: row.left,
+    left_dir: row.right_dir,
+    right_dir: row.left_dir,
+    status: opposite(row.status),
+  };
 }
 function date(ms: number) {
   const d = new Date(ms);
@@ -306,6 +327,10 @@ function Listing({
   busy,
   transferring,
   onTransferChange,
+  onPrepareChange,
+  precisionView,
+  precisionProgress,
+  cancelPrecision,
   refresh,
 }: {
   roots: [string, string];
@@ -318,7 +343,11 @@ function Listing({
   busy: boolean;
   transferring: boolean;
   onTransferChange: (active: boolean) => void;
-  refresh?: (beforeReplace: () => void, transferId?: number) => void;
+  onPrepareChange: (active: boolean) => void;
+  precisionView: RefObject<PrecisionView | null>;
+  precisionProgress: { total: number; running: boolean };
+  cancelPrecision: () => void;
+  refresh: (beforeReplace: () => void, transferId?: number) => void;
 }) {
   const list = useRef<HTMLElement>(null);
   const progressSlot = useRef<HTMLDivElement>(null);
@@ -389,10 +418,7 @@ function Listing({
     window.clearTimeout(collapse.current?.timer);
     collapse.current = undefined;
   }
-  useLayoutEffect(
-    () => cancelCollapse,
-    [rows, active, swapped, busy, selection],
-  );
+  useLayoutEffect(() => cancelCollapse, [active, swapped, busy, selection]);
 
   function choose(
     row: Row,
@@ -456,52 +482,90 @@ function Listing({
   const refreshButton = useRef<HTMLButtonElement>(null);
   const restoreRefreshPosition = useRef<(() => void) | null>(null);
 
-  const requestRefresh = useCallback(
-    (transferId?: number) => {
-      if (busy || !refresh || (transferring && transferId === undefined))
-        return;
-      setSpaceRevision((value) => value + 1);
-      refresh(() => {
-        const element = list.current;
-        if (!element) return;
-        // Capture the latest position, including any navigation during the scan.
-        const position = { top: element.scrollTop, left: element.scrollLeft };
-        const focused = document.activeElement;
-        const controls = focused?.closest('.row-controls');
-        const selector = '[data-row-path]';
-        const trigger =
-          controls?.parentElement === element
-            ? controls.querySelector<HTMLElement>(selector)
-            : null;
-        const path = trigger?.dataset.rowPath;
-        const source =
-          focused instanceof HTMLElement ? focused.dataset.source : undefined;
-        const index = trigger
-          ? Array.from(element.querySelectorAll(selector)).indexOf(trigger)
+  const capturePosition = useCallback(
+    (refinement: boolean, transferId?: number) => {
+      const element = list.current;
+      if (!element?.clientHeight) return;
+      // Capture the latest position, including any navigation during a scan.
+      const position = { top: element.scrollTop, left: element.scrollLeft };
+      const anchors = refinement
+        ? viewportRows(element).map((row) => ({
+            row,
+            top: row.getBoundingClientRect().top,
+          }))
+        : [];
+      const focused = document.activeElement;
+      const controls = focused?.closest('.row-controls');
+      const selector = '[data-row-path]';
+      const trigger =
+        controls?.parentElement === element
+          ? controls.querySelector<HTMLElement>(selector)
+          : null;
+      const path = trigger?.dataset.rowPath;
+      const source =
+        focused instanceof HTMLElement ? focused.dataset.source : undefined;
+      const index =
+        controls?.parentElement === element
+          ? Array.prototype.indexOf.call(element.children, controls) - 1
           : -1;
 
-        restoreRefreshPosition.current = () => {
-          element.scrollTo(position);
-          if (path === undefined) return;
-          const displayed = Array.from(
-            element.querySelectorAll<HTMLElement>(selector),
-          );
-          const match = displayed.find(
-            (button) => button.dataset.rowPath === path,
-          );
-          const row = match ?? displayed[Math.min(index, displayed.length - 1)];
-          const cell = source
-            ? match?.querySelector<HTMLElement>(`[data-source="${source}"]`)
-            : null;
-          (cell ?? row ?? refreshButton.current)?.focus({
-            preventScroll: true,
+      restoreRefreshPosition.current = () => {
+        const anchor = anchors.find(({ row }) => row.isConnected);
+        if (anchor) {
+          element.scrollTo({
+            top:
+              element.scrollTop +
+              anchor.row.getBoundingClientRect().top -
+              anchor.top,
+            left: position.left,
           });
-          if (transferId === undefined || !match)
-            row?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-        };
-      }, transferId);
+        } else {
+          element.scrollTo(position);
+        }
+        if (path === undefined) return;
+        if (refinement && document.activeElement !== document.body) return;
+        const displayed = Array.from(
+          element.querySelectorAll<HTMLElement>(selector),
+        );
+        const match = displayed.find(
+          (button) => button.dataset.rowPath === path,
+        );
+        const row = match ?? displayed[Math.min(index, displayed.length - 1)];
+        const cell = source
+          ? match?.querySelector<HTMLElement>(`[data-source="${source}"]`)
+          : null;
+        (cell ?? row ?? refreshButton.current ?? element).focus({
+          preventScroll: true,
+        });
+        if (!refinement && (transferId === undefined || !match))
+          row?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      };
     },
-    [busy, refresh, transferring],
+    [],
+  );
+
+  useLayoutEffect(() => {
+    precisionView.current = active
+      ? {
+          priority: () =>
+            list.current
+              ? viewportRows(list.current).map((row) => row.dataset.rowPath!)
+              : [],
+          beforeBatch: () => capturePosition(true),
+        }
+      : null;
+    return () => {
+      precisionView.current = null;
+    };
+  }, [active, capturePosition, precisionView]);
+
+  const requestRefresh = useCallback(
+    (transferId?: number) => {
+      if (busy || (transferring && transferId === undefined)) return;
+      setSpaceRevision((value) => value + 1);
+      refresh(() => capturePosition(false, transferId), transferId);
+    },
+    [busy, capturePosition, refresh, transferring],
   );
 
   useLayoutEffect(() => {
@@ -511,7 +575,7 @@ function Listing({
   }, [rows]);
 
   useEffect(() => {
-    if (!active || !refresh) return;
+    if (!active || !native) return;
     const mac = navigator.platform.startsWith('Mac');
     function handleRefresh(event: KeyboardEvent) {
       if (event.defaultPrevented || event.altKey || event.shiftKey) return;
@@ -533,7 +597,13 @@ function Listing({
   }, [active, refresh, requestRefresh]);
   useLayoutEffect(() => {
     if (!active) return;
-    detailTrigger.current?.focus({ preventScroll: true });
+    const trigger = detailTrigger.current;
+    if (trigger) {
+      (trigger.isConnected
+        ? trigger
+        : (selectedRow.current ?? refreshButton.current ?? list.current)
+      )?.focus({ preventScroll: true });
+    }
     detailTrigger.current = null;
     list.current?.scrollTo(scroll.current);
   }, [active]);
@@ -616,7 +686,7 @@ function Listing({
         (r) =>
           (filterMode === 'all' ||
             (filterMode === 'diff'
-              ? ['left', 'right', 'changed'].includes(r.status)
+              ? ['left', 'right', 'changed', 'pending'].includes(r.status)
               : r.status === filterMode)) &&
           (!included.length || included.some((test) => test(r.path))) &&
           !excluded.some((test) => test(r.path)),
@@ -679,6 +749,18 @@ function Listing({
       preventScroll: true,
     });
   }
+  const remaining = useMemo(
+    () =>
+      rows.reduce((count, row) => count + Number(row.status === 'pending'), 0),
+    [rows],
+  );
+  const precisionLabel = !remaining
+    ? '정밀 비교 완료'
+    : busy || transferring
+      ? '정밀 비교 대기'
+      : precisionProgress.running
+        ? '정밀 비교 중'
+        : '정밀 비교 중단';
   return (
     <>
       <div className="tools">
@@ -702,7 +784,7 @@ function Listing({
             <button onClick={() => expandAll(false)}>모두 접기</button>
           </>
         )}
-        {refresh && (
+        {native && (
           <button
             type="button"
             ref={refreshButton}
@@ -726,11 +808,43 @@ function Listing({
             restoreFocus={restoreListFocus}
             progressSlot={progressSlot}
             onTransferChange={onTransferChange}
+            onPrepareChange={onPrepareChange}
             refresh={requestRefresh}
           />
         )}
       </div>
-      <section className="list" ref={list} onKeyDown={selectVisibleFiles}>
+      {precisionProgress.total > 0 && (
+        <div className="precision-progress">
+          <span>
+            {precisionLabel} · {precisionProgress.total - remaining} /{' '}
+            {precisionProgress.total} · 남은 {remaining}개
+          </span>
+          <progress
+            aria-label="정밀 비교 진행률"
+            max={precisionProgress.total}
+            value={precisionProgress.total - remaining}
+          />
+          <button
+            type="button"
+            aria-disabled={!remaining || busy || transferring}
+            onClick={() => {
+              if (!remaining || busy || transferring) return;
+              if (precisionProgress.running) cancelPrecision();
+              else requestRefresh();
+            }}
+          >
+            {remaining && !precisionProgress.running
+              ? '정밀 비교 다시 시작'
+              : '정밀 비교 취소'}
+          </button>
+        </div>
+      )}
+      <section
+        className="list"
+        ref={list}
+        tabIndex={-1}
+        onKeyDown={selectVisibleFiles}
+      >
         <div className="row heading">
           {(['left', 'right'] as const).map((side) => (
             <div key={side} className={side}>
@@ -783,11 +897,18 @@ function Listing({
             const Arrow = opened ? ChevronDown : ChevronRight;
             const Icon = opened ? FolderOpen : Folder;
             const status = swapped ? opposite(r.status) : r.status;
+            const pendingId = r.waiting
+              ? `${metadataPrefix}-${index}-pending`
+              : undefined;
+            const pendingLabel = r.folder
+              ? `하위 정밀 비교 대기 ${r.waiting}개`
+              : '정밀 비교 대기';
             return (
               <div className="row-controls" key={r.path}>
                 <RowTag
                   role={selectable ? 'group' : undefined}
                   aria-label={selectable ? r.path : undefined}
+                  aria-describedby={pendingId}
                   tabIndex={selectable ? -1 : undefined}
                   data-current={selected === r.path || undefined}
                   className={'row ' + status + (r.folder ? ' directory' : '')}
@@ -857,7 +978,7 @@ function Listing({
                         }
                         aria-describedby={
                           canPick
-                            ? `${metadataId}-size ${metadataId}-modified`
+                            ? `${metadataId}-size ${metadataId}-modified${pendingId ? ` ${pendingId}` : ''}`
                             : undefined
                         }
                         aria-disabled={canPick ? busy : undefined}
@@ -947,7 +1068,23 @@ function Listing({
                       </Cell>
                     );
                   })}
-                  <b title={r.error || modes[status]}>{glyph[status]}</b>
+                  <b
+                    title={
+                      r.waiting
+                        ? status === 'pending'
+                          ? pendingLabel
+                          : `${r.error || modes[status]} · ${pendingLabel}`
+                        : r.error ||
+                          (status === 'pending' ? pendingLabel : modes[status])
+                    }
+                  >
+                    {glyph[status]}
+                  </b>
+                  {pendingId && (
+                    <span className="sort-announcement" id={pendingId}>
+                      {pendingLabel}
+                    </span>
+                  )}
                 </RowTag>
               </div>
             );
@@ -995,10 +1132,38 @@ function App() {
   const busy = pending !== null;
   const [transferring, setTransferring] = useState(false);
   const transferLock = useRef(false);
+  const prepareLock = useRef(false);
+  const patchLock = useRef<number | null>(null);
+  const precision = useRef<PrecisionQueue | null>(null);
+  const precisionView = useRef<PrecisionView | null>(null);
+  const [precisionProgress, setPrecisionProgress] = useState({
+    total: 0,
+    running: false,
+  });
+  const stopPrecision = useCallback(() => {
+    precision.current?.close();
+    precision.current = null;
+    setPrecisionProgress((previous) =>
+      previous.running ? { ...previous, running: false } : previous,
+    );
+  }, []);
+  function updatePrecisionGate() {
+    precision.current?.pause(
+      prepareLock.current || transferLock.current || patchLock.current !== null,
+    );
+  }
   function onTransferChange(active: boolean) {
     transferLock.current = active;
+    updatePrecisionGate();
     setTransferring(active);
   }
+  function onPrepareChange(active: boolean) {
+    prepareLock.current = active;
+    updatePrecisionGate();
+  }
+  useLayoutEffect(() => {
+    precision.current?.schedule();
+  }, [rows]);
   const [hover, setHover] = useState(-1);
   const generation = useRef(0);
   const home = !rows && !detail;
@@ -1033,12 +1198,13 @@ function App() {
       setRecentWarning('최근 비교 기록을 저장할 수 없습니다.');
     }
   }, [initialRecent, recent]);
+  const hasRows = rows !== null;
   useEffect(() => {
     const [a, b] = pair;
-    if (rows && a && b) {
+    if (hasRows && a && b) {
       setRecent((items) => remember(items, { pair: [a, b], settings }));
     }
-  }, [pair, rows, settings]);
+  }, [pair, hasRows, settings]);
   useEffect(() => {
     if (!native || !home) return;
     let active = true;
@@ -1089,7 +1255,19 @@ function App() {
       transferId?: number;
     },
   ) {
+    const isPatch = refresh?.transferId !== undefined;
+    if (
+      patchLock.current !== null ||
+      (!isPatch && (transferLock.current || prepareLock.current))
+    )
+      return;
     const id = ++generation.current;
+    if (isPatch) {
+      patchLock.current = id;
+      updatePrecisionGate();
+    } else if (a.folder && !path) {
+      stopPrecision();
+    }
     setPending(refresh ? 'refresh' : 'compare');
     // Keep an existing alert in place while refreshing the list.
     if (!refresh) fail('');
@@ -1101,12 +1279,23 @@ function App() {
             rows: Row[];
             removed: string[];
             errors: [string, string][];
+            comparisonId?: string;
           }>('refresh_transfer', {
             id: refresh.transferId,
             left: a.path,
             right: b.path,
           });
           if (id !== generation.current) return;
+          precision.current?.forget([
+            ...patch.rows.map((row) => row.path),
+            ...patch.removed,
+            ...patch.errors.map(([path]) => path),
+          ]);
+          if (patch.comparisonId && precision.current) {
+            precision.current.rebind(patch.comparisonId);
+          } else if (patch.comparisonId) {
+            cancelComparison(patch.comparisonId);
+          }
           if (
             patch.rows.length ||
             patch.removed.length ||
@@ -1132,21 +1321,59 @@ function App() {
           );
           return;
         }
-        const result = await (refresh?.swapped ? compare(b, a) : compare(a, b));
-        if (id !== generation.current) return;
-        // Keep stored rows in input order, independent of the display direction.
-        const next = refresh?.swapped
-          ? result.map((row) => ({
-              ...row,
-              left: row.right,
-              right: row.left,
-              left_dir: row.right_dir,
-              right_dir: row.left_dir,
-              status: opposite(row.status),
-            }))
-          : result;
+        const reverse = !!refresh?.swapped;
+        const [left, right] = reverse ? [b, a] : [a, b];
+        const result = await startComparison(left, right);
+        if (id !== generation.current) {
+          cancelComparison(result.id);
+          return;
+        }
+        // Store rows in input order. The session's orientation never changes.
+        const next = reverse ? result.rows.map(flipRow) : result.rows;
+        const total = next.reduce(
+          (n, row) => n + Number(row.status === 'pending'),
+          0,
+        );
         refresh?.beforeReplace();
         if (refresh) fail('');
+        if (total) {
+          precision.current = new PrecisionQueue(
+            result.id,
+            next,
+            async (session, previous, signal) => {
+              const answer = await resolveComparison(
+                left,
+                right,
+                session,
+                reverse ? flipRow(previous) : previous,
+                signal,
+              );
+              return reverse ? { ...answer, row: flipRow(answer.row) } : answer;
+            },
+            () => precisionView.current?.priority() ?? [],
+            (verdicts) => {
+              precisionView.current?.beforeBatch();
+              setRows(
+                (current) =>
+                  current?.map((previous) => {
+                    const verdict = verdicts.get(previous.path);
+                    return verdict?.previous === previous
+                      ? verdict.row
+                      : previous;
+                  }) ?? null,
+              );
+            },
+            () => {
+              stopPrecision();
+              fail(
+                '정밀 비교 응답이 현재 요청과 일치하지 않습니다. 다시 비교하세요.',
+              );
+            },
+          );
+        } else {
+          cancelComparison(result.id);
+        }
+        setPrecisionProgress({ total, running: total > 0 });
         setRows(next);
       } else {
         const values = await Promise.all([read(a, path), read(b, path)]);
@@ -1166,13 +1393,24 @@ function App() {
         }
       }
     } catch (e) {
-      if (id === generation.current) fail(String(e));
+      if (id === generation.current) {
+        if (isPatch) stopPrecision();
+        fail(String(e));
+      }
     } finally {
+      if (patchLock.current === id) {
+        patchLock.current = null;
+        updatePrecisionGate();
+      }
       if (id === generation.current) setPending(null);
     }
   }
-  useEffect(() => {
+  useLayoutEffect(() => {
     generation.current++;
+    // A delayed patch from the previous pair must not block this scan or unlock a newer patch.
+    patchLock.current = null;
+    stopPrecision();
+    setPrecisionProgress({ total: 0, running: false });
     setPending(null);
     setRows(null);
     setText(null);
@@ -1191,7 +1429,7 @@ function App() {
     void run(a, b);
   }, [pair, initialSettings]);
   const back = useCallback(() => {
-    if (transferLock.current) return;
+    if (transferLock.current || prepareLock.current) return;
     generation.current++;
     setPending(null);
     fail('');
@@ -1199,13 +1437,14 @@ function App() {
     setImage(null);
     setKey('');
     if (!detail || !rows) {
+      stopPrecision();
       setSwapped(false);
       setRows(null);
       setInput({ pair: [null, null], initialSettings: defaultSettings });
       setPicker(-1);
       setHover(-1);
     }
-  }, [detail, rows]);
+  }, [detail, rows, stopPrecision]);
   useEffect(() => {
     function handleEscape(event: KeyboardEvent) {
       if (
@@ -1454,17 +1693,25 @@ function App() {
             busy={busy}
             transferring={transferring}
             onTransferChange={onTransferChange}
-            refresh={
-              native
-                ? (beforeReplace, transferId) =>
-                    void run(pair[0]!, pair[1]!, '', {
-                      swapped,
-                      beforeReplace,
-                      transferId,
-                    })
-                : undefined
+            onPrepareChange={onPrepareChange}
+            precisionView={precisionView}
+            precisionProgress={precisionProgress}
+            cancelPrecision={stopPrecision}
+            refresh={(beforeReplace, transferId) =>
+              void run(pair[0]!, pair[1]!, '', {
+                swapped,
+                beforeReplace,
+                transferId,
+              })
             }
             show={(r) => {
+              if (
+                busy ||
+                patchLock.current !== null ||
+                transferLock.current ||
+                prepareLock.current
+              )
+                return;
               if (r.error) return fail(r.error);
               if (imageType(r.path) && (r.left || r.right)) {
                 generation.current++;

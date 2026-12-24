@@ -56,6 +56,8 @@ fn staged_compare_preserves_transfer_approval_rechecks_and_refresh() {
         fs::write(left.join(key), "new").unwrap();
         fs::write(right.join(key), "old").unwrap();
     }
+    fs::write(left.join("untouched"), "abc").unwrap();
+    fs::write(right.join("untouched"), "abc").unwrap();
     let copies = std::sync::Mutex::new(Copies::default());
     let sessions = copies.lock().unwrap().comparisons();
     let start = sessions
@@ -90,6 +92,14 @@ fn staged_compare_preserves_transfer_approval_rechecks_and_refresh() {
     assert!(sessions.resolve(&start.id, "copy").is_err());
     let patch = copies.refresh_transfer(plan.id, &left, &right).unwrap();
     assert!(patch.errors.is_empty());
+    let resumed = patch.comparison_id.as_deref().unwrap();
+    assert_ne!(resumed, start.id.as_str());
+    assert!(sessions.resolve(&start.id, "untouched").is_err());
+    assert!(sessions.resolve(resumed, "copy").is_err());
+    assert_eq!(
+        sessions.resolve(resumed, "untouched").unwrap().row.status,
+        "same"
+    );
     assert_eq!(
         patch
             .rows

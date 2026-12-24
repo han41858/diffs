@@ -256,6 +256,34 @@ button:not(.row, .zone-trigger, [data-source]):hover {
 .row.same b {
   color: #646b76;
 }
+.row.pending b {
+  color: var(--blue-ink);
+}
+.precision-progress {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  background: white;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.precision-progress progress {
+  width: 84px;
+  min-width: 0;
+}
+.precision-progress button {
+  flex: none;
+  margin-inline-start: auto;
+  padding: 4px 8px;
+  font-size: inherit;
+}
+.precision-progress button[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: default;
+}
 .error b {
   color: #ad392a;
   font-size: 17px;

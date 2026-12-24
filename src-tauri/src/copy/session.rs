@@ -214,8 +214,9 @@ impl Copies {
             items,
         } = self.pending.take().ok_or(stale)?;
         let pair = self.pair.as_ref().ok_or(stale)?;
-        // No pre-transfer refinement may race the post-transfer patch.
-        self.comparisons.invalidate()?;
+        // Retire in-flight verdicts. Only the patch can reopen the untouched
+        // portion of the snapshot under a new comparison ID.
+        self.comparisons.interrupt_for_transfer()?;
         let requests = items
             .into_iter()
             .map(|preview| Request {

@@ -13,6 +13,8 @@ pub struct Patch {
     pub rows: Vec<Row>,
     pub removed: Vec<String>,
     pub errors: Vec<(String, String)>,
+    #[serde(rename = "comparisonId", skip_serializing_if = "Option::is_none")]
+    pub comparison_id: Option<String>,
 }
 
 enum Entry {
@@ -125,7 +127,7 @@ impl Copies {
             keys.extend(path.match_indices('/').map(|(i, _)| path[..i].to_owned()));
         }
         let mut patch = Patch::default();
-        for key in keys {
+        for key in keys.iter().cloned() {
             let mut published = self.published.remove(&key);
             if first == 1 {
                 if let Some(r) = published.as_mut() {
@@ -156,6 +158,7 @@ impl Copies {
                 patch.removed.push(key);
             }
         }
+        patch.comparison_id = self.comparisons.finish_patch(keys)?;
         Ok(patch)
     }
 }

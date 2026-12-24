@@ -2,6 +2,7 @@
 use crate::{copy, directory, info, metadata_rows, same_bytes_checked, Info, Row};
 use serde::Serialize;
 use std::{
+    collections::HashSet,
     fs::File,
     io,
     path::{Path, PathBuf},
@@ -21,6 +22,8 @@ pub struct CompareSessions(Arc<Mutex<State>>);
 struct State {
     generation: u64,
     active: Option<Active>,
+    parked: Option<Arc<Comparison>>,
+    patched: HashSet<String>,
 }
 
 struct Active {
@@ -68,6 +71,8 @@ impl CompareSessions {
             .checked_add(1)
             .ok_or("폴더 비교 세대 번호를 다시 사용할 수 없습니다.")?;
         state.retire();
+        state.parked = None;
+        state.patched.clear();
         state.generation = generation;
         let cancelled = Arc::new(AtomicBool::new(false));
         state.active = Some(Active {
@@ -83,16 +88,54 @@ impl CompareSessions {
 
     pub fn cancel(&self, id: &str) -> Result<(), String> {
         let mut state = self.lock()?;
-        if state.generation.to_string() != id || state.active.is_none() {
+        if state.generation.to_string() != id || (state.active.is_none() && state.parked.is_none())
+        {
             return Err(STALE.into());
         }
         state.retire();
+        state.parked = None;
+        state.patched.clear();
         Ok(())
     }
 
     pub(crate) fn invalidate(&self) -> Result<(), String> {
-        self.lock()?.retire();
+        let mut state = self.lock()?;
+        state.retire();
+        state.parked = None;
+        state.patched.clear();
         Ok(())
+    }
+
+    pub(crate) fn interrupt_for_transfer(&self) -> Result<(), String> {
+        let mut state = self.lock()?;
+        state.parked = state
+            .active
+            .as_ref()
+            .and_then(|active| active.snapshot.clone());
+        state.retire();
+        Ok(())
+    }
+
+    pub(crate) fn finish_patch(
+        &self,
+        paths: impl IntoIterator<Item = String>,
+    ) -> Result<Option<String>, String> {
+        let mut state = self.lock()?;
+        if state.active.is_some() || state.parked.is_some() {
+            state.patched.extend(paths);
+        }
+        let Some(snapshot) = state.parked.take() else {
+            return Ok(None);
+        };
+        state.generation = state
+            .generation
+            .checked_add(1)
+            .ok_or("폴더 비교 세대 번호를 다시 사용할 수 없습니다.")?;
+        state.active = Some(Active {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            snapshot: Some(snapshot),
+        });
+        Ok(Some(state.generation.to_string()))
     }
 
     pub fn resolve(&self, id: &str, path: &str) -> Result<PrecisionResult, String> {
@@ -106,7 +149,7 @@ impl CompareSessions {
         on_chunk: impl Fn() -> io::Result<()>,
     ) -> Result<PrecisionResult, String> {
         let active = |state: &State| -> Result<(Arc<Comparison>, Arc<AtomicBool>), String> {
-            if state.generation.to_string() != id {
+            if state.generation.to_string() != id || state.patched.contains(path) {
                 return Err(STALE.into());
             }
             let session = state.active.as_ref().ok_or(STALE)?;

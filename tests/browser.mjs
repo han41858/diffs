@@ -87,8 +87,10 @@ async function testRecentStorage(browser) {
                   return paths.shift();
                 case 'directory':
                   return true;
-                case 'compare':
-                  return [];
+                case 'start_comparison':
+                  return { id: 'empty', rows: [] };
+                case 'cancel_comparison':
+                  return;
                 default:
                   throw new Error(`예상하지 않은 Tauri 명령: ${command}`);
               }
@@ -196,8 +198,10 @@ async function testNativeDropPairs(browser, images) {
                 throw Error('경로를 확인할 수 없습니다.');
               }
               return args.path.endsWith('-folder');
-            case 'compare':
-              return [];
+            case 'start_comparison':
+              return { id: 'empty', rows: [] };
+            case 'cancel_comparison':
+              return;
             case 'read_text':
               return args.path;
             case 'read_image_file':
@@ -511,11 +515,18 @@ async function testFolderRefresh(browser) {
                   if (left) throw Error('볼륨을 조회할 수 없습니다.');
                   return Math.round(5.36 * gib);
                 }
-                case 'compare':
+                case 'start_comparison': {
                   mock.calls.push([args.left, args.right]);
+                  const id = String(mock.calls.length);
                   return new Promise((resolve, reject) => {
-                    mock.pending = { resolve, reject };
+                    mock.pending = {
+                      resolve: (rows) => resolve({ id, rows }),
+                      reject,
+                    };
                   });
+                }
+                case 'cancel_comparison':
+                  return;
                 case 'refresh_transfer':
                   mock.patches ??= [];
                   mock.patches.push(args);
@@ -1439,6 +1450,293 @@ async function testFolderSorting(page, respond) {
   assert.deepEqual(await selected(), ['alpha/z.ts', 'e.ts']);
 }
 
+async function testProgressiveComparison(browser) {
+  const page = await browser.newPage({
+    viewport: { width: 1000, height: 510 },
+  });
+  try {
+    await page.addInitScript(() => {
+      const roots = ['/left', '/right'];
+      const info = { size: 3, modified: 1700000000000 };
+      const file = (path, status = 'pending') => ({
+        path,
+        left: info,
+        right: info,
+        status,
+      });
+      const mock = {
+        starts: [],
+        requests: [],
+        cancelled: [],
+        jobs: new Map(),
+        auto: false,
+        complete(id, path, status = 'changed') {
+          const key = `${id}:${path}`;
+          const reply = this.jobs.get(key);
+          this.jobs.delete(key);
+          reply({ id, row: file(path, status) });
+        },
+      };
+      window.precisionMock = mock;
+      window.isTauri = true;
+      window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+      window.__TAURI_INTERNALS__ = {
+        metadata: {
+          currentWindow: { label: 'main' },
+          currentWebview: { label: 'main' },
+        },
+        transformCallback: () => 0,
+        unregisterCallback() {},
+        async invoke(command, args) {
+          switch (command) {
+            case 'plugin:event|listen':
+              return 0;
+            case 'plugin:event|unlisten':
+              return;
+            case 'plugin:dialog|open':
+              return roots.shift();
+            case 'directory':
+              return true;
+            case 'available_space':
+              return 4096;
+            case 'read_text':
+              return args.path;
+            case 'start_comparison': {
+              mock.starts.push(args);
+              const id = String(mock.starts.length);
+              const result = {
+                id,
+                rows: [
+                  {
+                    path: 'group',
+                    left_dir: true,
+                    right_dir: true,
+                    status: 'same',
+                  },
+                  ...Array.from({ length: 40 }, (_, i) =>
+                    file(`a${String(i).padStart(2, '0')}.txt`),
+                  ),
+                  file('group/nested.txt'),
+                  args.left === '/left'
+                    ? { path: 'one.txt', left: info, status: 'left' }
+                    : { path: 'one.txt', right: info, status: 'right' },
+                ],
+              };
+              if (id === '1') return result;
+              return new Promise((resolve) => {
+                mock.finishScan = () => resolve(result);
+              });
+            }
+            case 'resolve_comparison': {
+              const list = document.querySelector('.list');
+              const listBox = list.getBoundingClientRect();
+              const heading = list
+                .querySelector('.heading')
+                .getBoundingClientRect();
+              const row = [...list.querySelectorAll('[data-row-path]')].find(
+                (element) => element.dataset.rowPath === args.path,
+              );
+              const box = row?.getBoundingClientRect();
+              mock.requests.push({
+                ...args,
+                visible:
+                  !!box &&
+                  box.bottom > heading.bottom &&
+                  box.top < listBox.bottom,
+              });
+              if (mock.auto)
+                return { id: args.id, row: file(args.path, 'changed') };
+              return new Promise((resolve) =>
+                mock.jobs.set(`${args.id}:${args.path}`, resolve),
+              );
+            }
+            case 'cancel_comparison':
+              mock.cancelled.push(args.id);
+              return;
+            case 'prepare_copy':
+              mock.preparing = true;
+              return new Promise((resolve) => {
+                mock.finishPrepare = () =>
+                  resolve({
+                    id: 1,
+                    files: args.paths.map((path) => ({
+                      path,
+                      target: path,
+                      size: 3,
+                      exists: false,
+                    })),
+                  });
+              });
+            case 'execute_copy':
+              return new Promise((resolve) => {
+                mock.finishCopy = () =>
+                  resolve([{ path: 'one.txt', status: 'copied' }]);
+              });
+            case 'refresh_transfer':
+              return new Promise((resolve) => {
+                mock.finishPatch = () =>
+                  resolve({
+                    rows: [file('one.txt', 'same')],
+                    removed: [],
+                    errors: [],
+                    comparisonId: '3',
+                  });
+              });
+            default:
+              throw Error(`예상하지 않은 Tauri 명령: ${command}`);
+          }
+        },
+      };
+    });
+    await page.goto(url);
+    for (const side of ['왼쪽', '오른쪽']) {
+      await page
+        .getByRole('button', { name: `${side} 비교 항목 선택` })
+        .click();
+      await page
+        .getByRole('button', { name: '폴더 선택', exact: true })
+        .click();
+    }
+    const list = page.locator('.list');
+    const row = (path) => list.locator(`[data-row-path="${path}"]`);
+    const progress = page.getByRole('progressbar', {
+      name: '정밀 비교 진행률',
+    });
+    const back = page.getByRole('button', { name: '뒤로 가기' });
+    const swap = page.getByRole('button', { name: '좌우 바꾸기' });
+    const refresh = page.getByRole('button', { name: '새로 고침' });
+    const filter = async (name) => {
+      await page.getByRole('button', { name: /^상태:/ }).click();
+      await page.getByRole('menuitemradio', { name }).click();
+    };
+    const calls = async (count) => {
+      await page.waitForFunction(
+        (count) => window.precisionMock.requests.length >= count,
+        count,
+      );
+      return page.evaluate(() => window.precisionMock.requests);
+    };
+    const complete = (id, path, status) =>
+      page.evaluate(
+        ([id, path, status]) => window.precisionMock.complete(id, path, status),
+        [id, path, status],
+      );
+    const scroll = (bottom) =>
+      list.evaluate((el, bottom) => {
+        el.scrollTop = bottom ? el.scrollHeight : 0;
+      }, bottom);
+
+    await row('a00.txt')
+      .locator('[id$="-pending"]')
+      .waitFor({ state: 'attached' });
+    assert.equal(await progress.getAttribute('value'), '0');
+    assert.equal(await row('group').locator('b').textContent(), '…');
+    assert.deepEqual(
+      (await calls(2)).map(({ path, visible }) => [path, visible]),
+      [
+        ['a00.txt', true],
+        ['a01.txt', true],
+      ],
+    );
+    await row('a00.txt').locator('button.left').press('Enter');
+    await page.locator('.monaco-diff-editor').waitFor();
+    await back.click();
+    await scroll(true);
+    await complete('1', 'a01.txt');
+    const third = (await calls(3))[2];
+    assert.ok(third.visible && third.path > 'a20.txt');
+
+    await filter(/동일/);
+    assert.equal(await row('a00.txt').count(), 0);
+    await filter(/차이만/);
+    await setGlob(page, 'Include', 'group/**');
+    await row('group').click();
+    assert.equal(await row('group/nested.txt').count(), 0);
+    await complete('1', third.path);
+    const fourth = (await calls(4))[3];
+    assert.deepEqual([fourth.path, fourth.visible], ['a02.txt', false]);
+    await row('group').click();
+    await complete('1', fourth.path);
+    const fifth = (await calls(5))[4];
+    assert.deepEqual([fifth.path, fifth.visible], ['group/nested.txt', true]);
+    await setGlob(page, 'Include', '');
+    const sort = page.getByRole('button', { name: /^왼쪽 이름 정렬/ });
+    await sort.click();
+    await sort.click();
+    await scroll(false);
+    await complete('1', fifth.path);
+    const sixth = (await calls(6))[5];
+    assert.ok(sixth.visible && sixth.path > 'a20.txt');
+
+    await row('a00.txt').locator('button.left').click();
+    await complete('1', 'a00.txt', 'same');
+    await row('a00.txt').waitFor({ state: 'detached' });
+    assert.ok(await list.evaluate((el) => el.contains(document.activeElement)));
+    await page
+      .locator('.folder-capacity')
+      .getByText('선택 1개 · 3 B')
+      .waitFor();
+    const firstSession = await calls(7);
+    await page.getByRole('button', { name: '정밀 비교 취소' }).click();
+    await page.waitForFunction(() =>
+      window.precisionMock.cancelled.includes('1'),
+    );
+    const seventh = firstSession[6];
+    await complete('1', sixth.path, 'same');
+    await complete('1', seventh.path, 'same');
+    assert.equal(await row(sixth.path).locator('b').textContent(), '…');
+    assert.equal(await row(seventh.path).locator('b').textContent(), '…');
+
+    await swap.click();
+    assert.equal(await row('one.txt').locator('b').textContent(), '□■');
+    await refresh.click();
+    await page.waitForFunction(() => window.precisionMock.finishScan);
+    assert.equal(await row(sixth.path).locator('b').textContent(), '…');
+    await swap.click();
+    await page.evaluate(() => window.precisionMock.finishScan());
+    await calls(9);
+    const scans = await page.evaluate(() => window.precisionMock.starts);
+    assert.deepEqual(scans, [
+      { left: '/left', right: '/right' },
+      { left: '/right', right: '/left' },
+    ]);
+    assert.equal(await row('one.txt').locator('b').textContent(), '■□');
+    await row('one.txt').locator('button.left').click();
+    await page.getByRole('button', { name: '오른쪽으로 복사' }).click();
+    await page.waitForFunction(() => window.precisionMock.preparing);
+    const old = (await calls(9)).filter(({ id }) => id === '2');
+    assert.equal(old.length, 2);
+    await complete('2', old[1].path, 'same');
+    await page.evaluate(() => window.precisionMock.finishPrepare());
+    const dialog = page.getByRole('dialog', { name: '파일 복사 확인' });
+    await dialog.getByRole('button', { name: '복사', exact: true }).click();
+    await page.waitForFunction(() => window.precisionMock.finishCopy);
+    await page.evaluate(() => window.precisionMock.finishCopy());
+    await page.waitForFunction(() => window.precisionMock.finishPatch);
+    await complete('2', old[0].path, 'same');
+    assert.equal(await row(old[0].path).locator('b').textContent(), '…');
+    assert.equal(await row(old[1].path).locator('b').textContent(), '…');
+    await page.evaluate(() => {
+      window.precisionMock.auto = true;
+      window.precisionMock.finishPatch();
+    });
+    await page.waitForFunction(() => {
+      const bar = document.querySelector('.precision-progress progress');
+      return bar.value === bar.max;
+    });
+    assert.equal(await row('one.txt').count(), 0);
+    assert.equal(await row(old[0].path).locator('b').textContent(), '≠');
+    const requests = await page.evaluate(() => window.precisionMock.requests);
+    assert.equal(requests.filter(({ id }) => id === '3').length, 41);
+    assert.equal(
+      new Set(requests.map(({ id, path }) => `${id}:${path}`)).size,
+      requests.length,
+    );
+  } finally {
+    await page.close();
+  }
+}
+
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
 });
@@ -1448,6 +1746,7 @@ try {
   await testCopy(browser, url);
   await testRecentStorage(browser);
   await testFolderRefresh(browser);
+  await testProgressiveComparison(browser);
   const page = await browser.newPage();
   page.setDefaultTimeout(12000);
   const errors = [];
