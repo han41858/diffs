@@ -50,7 +50,7 @@ npm run tauri -- dev
 
 ## 개발 및 검증
 
-- `npm test`로 Rust 비교 엔진을 검증합니다. 데스크톱 라이브러리는 필요하지 않습니다.
+- `npm test`로 Rust 비교·전송 엔진을 검증합니다. 데스크톱 라이브러리는 필요하지 않습니다. 데스크톱 엔진에는 메타데이터 결과를 먼저 받고 상대 경로별로 바이트 비교를 요청하는 세션 API가 있습니다. 현재 화면은 브라우저와 데스크톱 모두 비교를 끝낸 결과를 표시합니다. API 계약은 [개발 명세](docs/development-spec.md#판정과-표시)를 참고하세요.
 - `npm run build`로 TypeScript를 검사하고 웹 자산을 빌드합니다.
 - `npm run dev -- --strictPort`로 5173 포트에 서버를 띄운 뒤 별도 터미널에서 `npm run test:browser`를 실행합니다. Chromium 경로가 `/usr/bin/chromium`과 다르면 `CHROMIUM`에 실행 파일 경로를 지정합니다.
 - `node --test tests/*.test.mjs`로 폴더 트리와 후보 포맷 회귀 검사를 실행합니다. `node --test .github/scripts/preview.test.mjs`로 프리뷰 대상과 리뷰 대기 동작을 검증합니다. `node tests/ci.mjs`로 워크플로, 룰셋, 문서의 일치를 확인합니다.

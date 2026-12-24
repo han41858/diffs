@@ -50,6 +50,60 @@ fn move_plan(c: &mut Copies, from: &Path, to: &Path, paths: &[&str]) -> u32 {
 }
 
 #[test]
+fn staged_compare_preserves_transfer_approval_rechecks_and_refresh() {
+    let (_tmp, left, right) = pair();
+    for key in ["copy", "changed"] {
+        fs::write(left.join(key), "new").unwrap();
+        fs::write(right.join(key), "old").unwrap();
+    }
+    let copies = std::sync::Mutex::new(Copies::default());
+    let sessions = copies.lock().unwrap().comparisons();
+    let start = sessions
+        .begin()
+        .unwrap()
+        .run(&copies, &left, &right, true)
+        .unwrap();
+    let mut copies = copies.lock().unwrap();
+    let plan = copies
+        .prepare(&left, &right, vec!["copy".into(), "changed".into()])
+        .unwrap();
+    assert!(plan.files.iter().all(|file| file.error.is_none()));
+    // Refinement uses a snapshot and does not need the transfer lock, nor
+    // does the resulting verdict invalidate a prepared confirmation.
+    assert_eq!(
+        sessions.resolve(&start.id, "copy").unwrap().row.status,
+        "changed"
+    );
+    fs::write(right.join("changed"), "edited after approval").unwrap();
+    let control = Control::default();
+    let overwrite = set(&["copy", "changed"]);
+    let result = copies
+        .execute(plan.id, overwrite.clone(), &control, |_| {})
+        .unwrap();
+    assert!(result[0].published);
+    assert!(!result[1].published && result[1].changed);
+    assert_eq!(fs::read(right.join("copy")).unwrap(), b"new");
+    assert_eq!(
+        fs::read(right.join("changed")).unwrap(),
+        b"edited after approval"
+    );
+    assert!(sessions.resolve(&start.id, "copy").is_err());
+    let patch = copies.refresh_transfer(plan.id, &left, &right).unwrap();
+    assert!(patch.errors.is_empty());
+    assert_eq!(
+        patch
+            .rows
+            .iter()
+            .map(|r| (r.path.as_str(), r.status))
+            .collect::<Vec<_>>(),
+        [("changed", "changed"), ("copy", "same")]
+    );
+    assert!(copies
+        .execute(plan.id, overwrite, &control, |_| {})
+        .is_err());
+}
+
+#[test]
 fn move_batch_preserves_skipped_and_failed_sources_and_works_in_reverse() {
     let (_tmp, a, b) = pair();
     fs::create_dir_all(a.join("sub/deep")).unwrap();

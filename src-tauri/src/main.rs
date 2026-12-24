@@ -1,3 +1,4 @@
+use diffs::comparison::{CompareSessions, ComparisonResult, PrecisionResult};
 use std::path::PathBuf;
 
 #[tauri::command]
@@ -51,14 +52,60 @@ async fn with_copies<T: Send + 'static>(
     .map_err(|e| e.to_string())?
 }
 
+async fn run_comparison(
+    copies: Copies,
+    sessions: &CompareSessions,
+    left: PathBuf,
+    right: PathBuf,
+    metadata_only: bool,
+) -> Result<ComparisonResult, String> {
+    let request = sessions.begin()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        request.run(&copies, &left, &right, metadata_only)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 async fn compare(
     state: tauri::State<'_, Copies>,
+    sessions: tauri::State<'_, CompareSessions>,
     left: PathBuf,
     right: PathBuf,
 ) -> Result<Vec<diffs::Row>, String> {
-    with_copies(state, move |s| s.compare(&left, &right)).await
+    run_comparison(state.inner().clone(), sessions.inner(), left, right, false)
+        .await
+        .map(|result| result.rows)
 }
+
+#[tauri::command]
+async fn start_comparison(
+    state: tauri::State<'_, Copies>,
+    sessions: tauri::State<'_, CompareSessions>,
+    left: PathBuf,
+    right: PathBuf,
+) -> Result<ComparisonResult, String> {
+    run_comparison(state.inner().clone(), sessions.inner(), left, right, true).await
+}
+
+#[tauri::command]
+async fn resolve_comparison(
+    sessions: tauri::State<'_, CompareSessions>,
+    id: String,
+    path: String,
+) -> Result<PrecisionResult, String> {
+    let sessions = sessions.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || sessions.resolve(&id, &path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn cancel_comparison(sessions: tauri::State<'_, CompareSessions>, id: String) -> Result<(), String> {
+    sessions.cancel(&id)
+}
+
 #[tauri::command]
 async fn prepare_copy(
     state: tauri::State<'_, Copies>,
@@ -112,8 +159,11 @@ fn double_click_interval_ms() -> u32 {
 }
 
 fn main() {
+    let copies = diffs::copy::Copies::default();
+    let sessions = copies.comparisons();
     tauri::Builder::default()
-        .manage(Copies::default())
+        .manage(Copies::new(std::sync::Mutex::new(copies)))
+        .manage(sessions)
         .manage(std::sync::Arc::new(diffs::transfer::Control::default()))
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
@@ -124,6 +174,9 @@ fn main() {
             read_image,
             read_image_file,
             compare,
+            start_comparison,
+            resolve_comparison,
+            cancel_comparison,
             prepare_copy,
             transfer_control,
             refresh_transfer,

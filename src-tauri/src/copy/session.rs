@@ -1,10 +1,12 @@
 use super::{execute, inspect, Outcome, Preview, Request};
+use crate::comparison::{CompareRequest, CompareSessions, Comparison, ComparisonResult};
 mod refresh;
 pub use refresh::Patch;
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 
 #[derive(Serialize)]
@@ -42,29 +44,88 @@ pub struct Copies {
     serial: u32,
     published: HashMap<String, [String; 2]>,
     affected: std::collections::BTreeSet<String>,
+    comparisons: CompareSessions,
 }
+
+fn comparison_pair(left: &Path, right: &Path) -> [Side; 2] {
+    [left, right].map(|root| Side {
+        root: root.into(),
+        // Keep read-only comparison available even on roots unsuitable for writes.
+        identity: super::Dir::root(root)
+            .and_then(|dir| super::id(&dir.0))
+            .ok(),
+        entries: HashMap::new(),
+    })
+}
+
+fn record_rows(pair: &mut [Side; 2], rows: &[crate::Row]) {
+    for row in rows {
+        for (side, info) in pair.iter_mut().zip([&row.left, &row.right]) {
+            if let Some(info) = info {
+                side.entries.insert(row.path.clone(), info.revision.clone());
+            }
+        }
+    }
+}
+
+impl CompareRequest {
+    /// Only resetting and publishing the transfer baseline need the Copies lock.
+    pub fn run(
+        self,
+        copies: &Mutex<Copies>,
+        left: &Path,
+        right: &Path,
+        metadata_only: bool,
+    ) -> Result<ComparisonResult, String> {
+        let lock_error = "복사 상태를 읽을 수 없습니다.";
+        {
+            let mut copies = copies.lock().map_err(|_| lock_error)?;
+            if !self.belongs_to(&copies.comparisons) {
+                return Err(lock_error.into());
+            }
+            self.if_current(|_| copies.reset_comparison())?;
+        }
+        let checkpoint = || self.checkpoint();
+        let mut pair = comparison_pair(left, right);
+        let comparison = Comparison::scan(left, right, &checkpoint)?;
+        record_rows(&mut pair, &comparison.rows);
+        let (rows, snapshot) = if metadata_only {
+            (comparison.rows.clone(), Some(Arc::new(comparison)))
+        } else {
+            (comparison.complete(&checkpoint)?, None)
+        };
+        let mut copies = copies.lock().map_err(|_| lock_error)?;
+        self.if_current(|active| {
+            // A confirmation made while reading belongs to the old baseline.
+            copies.reset_comparison();
+            copies.pair = Some(pair);
+            *active = snapshot;
+        })?;
+        Ok(ComparisonResult {
+            id: self.id(),
+            rows,
+        })
+    }
+}
+
 impl Copies {
-    pub fn compare(&mut self, left: &Path, right: &Path) -> Result<Vec<crate::Row>, String> {
+    pub fn comparisons(&self) -> CompareSessions {
+        self.comparisons.clone()
+    }
+
+    fn reset_comparison(&mut self) {
         self.serial = self.serial.wrapping_add(1);
         self.pending = None;
         self.affected.clear();
         self.published.clear();
+    }
+
+    pub fn compare(&mut self, left: &Path, right: &Path) -> Result<Vec<crate::Row>, String> {
+        self.comparisons.invalidate()?;
+        self.reset_comparison();
+        let mut pair = comparison_pair(left, right);
         let rows = crate::compare(left, right)?;
-        let mut pair = [left, right].map(|root| Side {
-            root: root.into(),
-            // Keep read-only comparison available even on roots unsuitable for writes.
-            identity: super::Dir::root(root)
-                .and_then(|dir| super::id(&dir.0))
-                .ok(),
-            entries: HashMap::new(),
-        });
-        for row in &rows {
-            for (side, info) in pair.iter_mut().zip([&row.left, &row.right]) {
-                if let Some(info) = info {
-                    side.entries.insert(row.path.clone(), info.revision.clone());
-                }
-            }
-        }
+        record_rows(&mut pair, &rows);
         self.pair = Some(pair);
         Ok(rows)
     }
@@ -153,6 +214,8 @@ impl Copies {
             items,
         } = self.pending.take().ok_or(stale)?;
         let pair = self.pair.as_ref().ok_or(stale)?;
+        // No pre-transfer refinement may race the post-transfer patch.
+        self.comparisons.invalidate()?;
         let requests = items
             .into_iter()
             .map(|preview| Request {

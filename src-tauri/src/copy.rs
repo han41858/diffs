@@ -69,7 +69,7 @@ fn validate(root: &Path, key: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn revision(file: &File) -> io::Result<String> {
+pub(crate) fn revision(file: &File) -> io::Result<String> {
     let m = file.metadata()?;
     if !m.is_file() {
         return Err(io::Error::new(
