@@ -4,6 +4,7 @@ export type Entry = Row & {
   name: string;
   depth: number;
   folder: boolean;
+  waiting: number;
   children: Entry[];
 };
 
@@ -29,6 +30,7 @@ export function buildTree(rows: Row[], sort?: TreeSort) {
       name: parts.at(-1)!,
       depth: parts.length - 1,
       folder: !!(row.left_dir || row.right_dir),
+      waiting: row.status === 'pending' ? 1 : 0,
       children: [],
     });
   }
@@ -62,13 +64,21 @@ export function buildTree(rows: Row[], sort?: TreeSort) {
     for (const node of group) {
       if (!node.folder) continue;
       summarize(node.children);
-      if (node.children.some((child) => child.status === 'error'))
+      node.waiting += node.children.reduce(
+        (sum, child) => sum + child.waiting,
+        0,
+      );
+      if (node.children.some((child) => child.status === 'error')) {
         node.status = 'error';
-      else if (
-        node.status === 'same' &&
-        node.children.some((child) => child.status !== 'same')
-      )
-        node.status = 'changed';
+      } else if (node.status === 'same') {
+        if (
+          node.children.some(
+            ({ status }) => status !== 'same' && status !== 'pending',
+          )
+        )
+          node.status = 'changed';
+        else if (node.waiting) node.status = 'pending';
+      }
     }
   }
   summarize(roots);
