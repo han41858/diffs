@@ -1737,6 +1737,205 @@ async function testProgressiveComparison(browser) {
   }
 }
 
+async function testFolderPathChanges(browser) {
+  const page = await browser.newPage();
+  try {
+    page.setDefaultTimeout(12000);
+    await page
+      .context()
+      .grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.addInitScript(() => {
+      const choices = ['/demo/a', '/demo/b', null, 'C:\\'];
+      const parents = { '/demo/new': '/demo', '/demo': '/' };
+      const info = { size: 4, modified: 1 };
+      const pending = {
+        path: 'item.ts',
+        left: info,
+        right: info,
+        status: 'pending',
+      };
+      const base = [
+        { path: 'src', left_dir: true, status: 'left' },
+        { path: 'src/nested.ts', left: info, status: 'left' },
+      ];
+      const mock = (window.folderPathMock = { requests: [], cancelled: [] });
+      window.isTauri = true;
+      window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+      window.__TAURI_INTERNALS__ = {
+        metadata: {
+          currentWindow: { label: 'main' },
+          currentWebview: { label: 'main' },
+        },
+        transformCallback: () => 0,
+        unregisterCallback() {},
+        async invoke(command, args) {
+          switch (command) {
+            case 'plugin:event|listen':
+              return 0;
+            case 'plugin:event|unlisten':
+              return;
+            case 'plugin:dialog|open':
+              return choices.shift();
+            case 'directory':
+              return true;
+            case 'folder_parent':
+              return parents[args.path] ?? null;
+            case 'available_space':
+              return 4096;
+            case 'read_text':
+              return 'test';
+            case 'start_comparison':
+              return { id: 'old', rows: [pending, ...base] };
+            case 'resolve_comparison':
+              return new Promise((resolve) => {
+                mock.deliverOld = () =>
+                  resolve({ id: args.id, row: { ...pending, status: 'same' } });
+              });
+            case 'cancel_comparison':
+              mock.cancelled.push(args.id);
+              return;
+            case 'replace_comparison': {
+              mock.requests.push(args);
+              const target = args.replaceLeft ? args.left : args.right;
+              if (target === '/invalid') throw Error('폴더 경로가 없습니다.');
+              if (target === '/unreadable')
+                throw Error('폴더를 읽을 수 없습니다.');
+              if (target === '/demo/new') {
+                await new Promise((resolve) => {
+                  mock.finishScan = resolve;
+                });
+              }
+              return {
+                id: `new-${mock.requests.length}`,
+                rows: [
+                  { path: 'item.ts', left: info, status: 'left' },
+                  ...base,
+                ],
+              };
+            }
+            default:
+              throw Error(`예상하지 않은 Tauri 명령: ${command}`);
+          }
+        },
+      };
+    });
+    await page.goto(url);
+    const button = (name) => page.getByRole('button', { name, exact: true });
+    const input = (side) =>
+      page.getByRole('textbox', { name: `${side} 경로 입력` });
+    const paths = page.locator('.paths strong');
+    const alert = page.getByRole('alert');
+    const selection = page.getByRole('button', { name: '복사 선택 해제' });
+    for (const side of ['왼쪽', '오른쪽']) {
+      await button(`${side} 비교 항목 선택`).click();
+      await button('폴더 선택').click();
+    }
+    await page.waitForFunction(() => Boolean(window.folderPathMock.deliverOld));
+    const cell = button('왼쪽 전송 선택: item.ts');
+    await cell.click();
+    await cell.press('Enter');
+    await page.locator('.folder').waitFor({ state: 'hidden' });
+    await button('뒤로 가기').click();
+    await selection.waitFor();
+    await page.getByRole('button', { name: /^상태:/ }).click();
+    await page.getByRole('menuitemradio', { name: /차이만/ }).click();
+    await setGlob(page, 'Include', '**/*.ts');
+    await setGlob(page, 'Exclude', '**/skip.ts');
+    await button('왼쪽 크기 정렬').click();
+    await button('왼쪽 크기 정렬, 오름차순').click();
+    await button('모두 접기').click();
+    const nested = page.locator('[data-row-path="src/nested.ts"]');
+    assert.equal(await nested.count(), 0);
+
+    await button('왼쪽 폴더 선택').click();
+    await alert.filter({ hasText: '취소' }).waitFor();
+    assert.deepEqual(await paths.allTextContents(), ['/demo/a', '/demo/b']);
+    assert.deepEqual(
+      await page.evaluate(() => window.folderPathMock.requests),
+      [],
+    );
+    for (const [path, message] of [
+      ['/invalid', '경로가 없습니다'],
+      ['/unreadable', '읽을 수 없습니다'],
+    ]) {
+      await input('오른쪽').fill(path);
+      await input('오른쪽').press('Enter');
+      await alert.filter({ hasText: message }).waitFor();
+      assert.deepEqual(await paths.allTextContents(), ['/demo/a', '/demo/b']);
+      assert.equal(await selection.isVisible(), true);
+      assert.equal(await nested.count(), 0);
+    }
+    assert.deepEqual(
+      await page.evaluate(() => window.folderPathMock.cancelled),
+      [],
+    );
+
+    await button('좌우 바꾸기').click();
+    assert.deepEqual(await paths.allTextContents(), ['/demo/b', '/demo/a']);
+    await page.evaluate(() => navigator.clipboard.writeText('/demo/new'));
+    await input('왼쪽').focus();
+    await input('왼쪽').selectText();
+    await page.keyboard.press('ControlOrMeta+V');
+    assert.equal(await input('왼쪽').inputValue(), '/demo/new');
+    await button('왼쪽 경로 적용').click();
+    await page.waitForFunction(() => Boolean(window.folderPathMock.finishScan));
+    assert.equal(await button('오른쪽 폴더 선택').isDisabled(), true);
+    assert.equal(await button('왼쪽으로 복사').isDisabled(), true);
+    assert.deepEqual(await paths.allTextContents(), ['/demo/b', '/demo/a']);
+    await page.evaluate(() => window.folderPathMock.finishScan());
+    await paths.first().filter({ hasText: '/demo/new' }).waitFor();
+    assert.deepEqual(await paths.allTextContents(), ['/demo/new', '/demo/a']);
+    assert.deepEqual(
+      await page.evaluate(() => window.folderPathMock.requests.at(-1)),
+      { left: '/demo/a', right: '/demo/new', replaceLeft: false },
+    );
+    await page.waitForFunction(() =>
+      window.folderPathMock.cancelled.includes('old'),
+    );
+    await page.evaluate(() => window.folderPathMock.deliverOld());
+    // The late verdict must not be published by the old queue's batch timer.
+    await page.waitForTimeout(120);
+    await button('오른쪽 전송 선택: item.ts').waitFor();
+    assert.equal(await selection.count(), 0);
+    await nested.waitFor();
+    await button('왼쪽 크기 정렬, 내림차순').waitFor();
+    await page.getByRole('button', { name: /상태:.*차이만/ }).waitFor();
+    await assertGlob(page, 'Include', '**/*.ts');
+    await assertGlob(page, 'Exclude', '**/skip.ts');
+    await page.waitForFunction(() => {
+      const [entry] = JSON.parse(
+        localStorage.getItem('diffs.recent-comparisons'),
+      );
+      return (
+        entry.pair[1].path === '/demo/new' && entry.settings.lastFile === ''
+      );
+    });
+
+    await button('오른쪽 폴더 선택').click();
+    await paths.nth(1).filter({ hasText: 'C:\\' }).waitFor();
+    assert.equal(await button('오른쪽 상위 폴더').isDisabled(), true);
+    for (const path of ['/demo', '/']) {
+      await button('왼쪽 상위 폴더').click();
+      await page
+        .locator('.folder-path')
+        .first()
+        .locator(`strong[title="${path}"]`)
+        .waitFor();
+    }
+    assert.deepEqual(await paths.allTextContents(), ['/', 'C:\\']);
+    assert.equal(await button('왼쪽 상위 폴더').isDisabled(), true);
+    await page.setViewportSize({ width: 320, height: 720 });
+    for (const control of await page
+      .locator('.folder-path :is(button, input)')
+      .all()) {
+      const box = await control.boundingBox();
+      assert.ok(box && box.x >= 0 && box.x + box.width <= 320);
+    }
+  } finally {
+    await page.close();
+  }
+}
+
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
 });
@@ -1745,6 +1944,7 @@ try {
   await testNativeDrops(browser);
   await testCopy(browser, url);
   await testRecentStorage(browser);
+  await testFolderPathChanges(browser);
   await testFolderRefresh(browser);
   await testProgressiveComparison(browser);
   const page = await browser.newPage();
@@ -2692,6 +2892,27 @@ try {
     }
     await returnHome();
   }
+
+  await choose(0, 'a');
+  await choose(1, 'b');
+  await page.locator('.folder .list').waitFor();
+  assert.equal(await page.locator('.folder-path input').count(), 0);
+  assert.equal(
+    await page.getByRole('button', { name: /상위 폴더/ }).count(),
+    0,
+  );
+  const replacementChooser = page.waitForEvent('filechooser');
+  await page
+    .getByRole('button', { name: '왼쪽 폴더 선택', exact: true })
+    .click();
+  await (await replacementChooser).setFiles(join(dir, 'b'));
+  await page
+    .locator('.folder-path')
+    .first()
+    .locator('strong[title="b"]')
+    .waitFor();
+  await assertPaths('b', 'b');
+  await returnHome();
 
   await choose(0, 'a');
   await drop(1, 'kept.ts', 'b/config.ts');

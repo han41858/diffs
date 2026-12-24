@@ -21,6 +21,61 @@ fn queries_real_volume_space_for_directories_only() {
 }
 
 #[test]
+fn folder_parent_stops_at_the_root() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let child = root.join("child");
+    fs::create_dir(&child).unwrap();
+    assert_eq!(diffs::folder_parent(&child).unwrap(), Some(root.as_path()));
+    let volume_root = root.ancestors().last().unwrap();
+    assert_eq!(diffs::folder_parent(volume_root).unwrap(), None);
+    #[cfg(windows)]
+    assert_eq!(
+        diffs::folder_parent(std::path::Path::new(r"C:\")).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn failed_replacement_keeps_the_previous_session_and_transfer_baseline() {
+    use diffs::copy::Copies;
+    use std::sync::Mutex;
+
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let left = root.join("left");
+    let right = root.join("right");
+    let new = root.join("new");
+    for side in [&left, &right, &new] {
+        fs::create_dir(side).unwrap();
+        fs::write(side.join("item"), b"same").unwrap();
+    }
+    let copies = Mutex::new(Copies::default());
+    let sessions = copies.lock().unwrap().comparisons();
+    let previous = sessions
+        .begin()
+        .unwrap()
+        .run(&copies, &left, &right, true)
+        .unwrap();
+    assert!(Copies::replace_comparison(&copies, &new.join("item"), &right, true).is_err());
+    // The requested replacement root is valid, but the pair cannot be scanned.
+    assert!(Copies::replace_comparison(&copies, &new, &root.join("missing"), true).is_err());
+    assert_eq!(
+        sessions.resolve(&previous.id, "item").unwrap().row.status,
+        "same"
+    );
+    assert!(copies
+        .lock()
+        .unwrap()
+        .prepare(&left, &right, vec!["item".into()])
+        .is_ok());
+
+    let next = Copies::replace_comparison(&copies, &new, &right, true).unwrap();
+    assert!(sessions.resolve(&previous.id, "item").is_err());
+    assert_eq!(sessions.resolve(&next.id, "item").unwrap().row.status, "same");
+}
+
+#[test]
 fn compares_bytes_and_relative_paths() {
     let a = tempdir().unwrap();
     let b = tempdir().unwrap();

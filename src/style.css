@@ -11,7 +11,8 @@
 }
 
 .zone:nth-child(2),
-.paths strong:nth-child(2),
+.paths > strong:nth-child(2),
+.folder-path:nth-child(2),
 .row.right,
 .row > button.right,
 .copy-bar[data-source='right'] {
@@ -188,6 +189,36 @@ button:not(.row, .zone-trigger, [data-source]):hover {
   direction: rtl;
   text-align: left;
   unicode-bidi: plaintext;
+}
+.paths:has(.folder-path) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 8px;
+  padding: 8px 12px;
+}
+.folder-path {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+.folder-path > span {
+  color: var(--ink);
+  font-weight: 600;
+}
+.folder-path strong,
+.folder-path input {
+  width: 100%;
+  min-width: 0;
+}
+.folder-path-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.folder-path-actions button,
+.folder-path input {
+  padding: 4px 6px;
 }
 .list {
   overflow: auto;
