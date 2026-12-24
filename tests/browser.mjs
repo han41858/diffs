@@ -1639,7 +1639,7 @@ async function testProgressiveComparison(browser) {
       ],
     );
     await row('a00.txt').locator('button.left').press('Enter');
-    await page.locator('.editor').waitFor();
+    await page.locator('.monaco-diff-editor').waitFor();
     await back.click();
     await scroll(true);
     await complete('1', 'a01.txt');

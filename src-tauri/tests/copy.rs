@@ -96,7 +96,10 @@ fn staged_compare_preserves_transfer_approval_rechecks_and_refresh() {
     assert_ne!(resumed, start.id.as_str());
     assert!(sessions.resolve(&start.id, "untouched").is_err());
     assert!(sessions.resolve(resumed, "copy").is_err());
-    assert_eq!(sessions.resolve(resumed, "untouched").unwrap().row.status, "same");
+    assert_eq!(
+        sessions.resolve(resumed, "untouched").unwrap().row.status,
+        "same"
+    );
     assert_eq!(
         patch
             .rows

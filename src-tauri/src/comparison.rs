@@ -88,8 +88,7 @@ impl CompareSessions {
 
     pub fn cancel(&self, id: &str) -> Result<(), String> {
         let mut state = self.lock()?;
-        if state.generation.to_string() != id
-            || (state.active.is_none() && state.parked.is_none())
+        if state.generation.to_string() != id || (state.active.is_none() && state.parked.is_none())
         {
             return Err(STALE.into());
         }
@@ -109,7 +108,10 @@ impl CompareSessions {
 
     pub(crate) fn interrupt_for_transfer(&self) -> Result<(), String> {
         let mut state = self.lock()?;
-        state.parked = state.active.as_ref().and_then(|active| active.snapshot.clone());
+        state.parked = state
+            .active
+            .as_ref()
+            .and_then(|active| active.snapshot.clone());
         state.retire();
         Ok(())
     }

@@ -1133,7 +1133,7 @@ function App() {
   const [transferring, setTransferring] = useState(false);
   const transferLock = useRef(false);
   const prepareLock = useRef(false);
-  const patchLock = useRef(false);
+  const patchLock = useRef<number | null>(null);
   const precision = useRef<PrecisionQueue | null>(null);
   const precisionView = useRef<PrecisionView | null>(null);
   const [precisionProgress, setPrecisionProgress] = useState({
@@ -1149,7 +1149,7 @@ function App() {
   }, []);
   function updatePrecisionGate() {
     precision.current?.pause(
-      prepareLock.current || transferLock.current || patchLock.current,
+      prepareLock.current || transferLock.current || patchLock.current !== null,
     );
   }
   function onTransferChange(active: boolean) {
@@ -1257,17 +1257,17 @@ function App() {
   ) {
     const isPatch = refresh?.transferId !== undefined;
     if (
-      patchLock.current ||
+      patchLock.current !== null ||
       (!isPatch && (transferLock.current || prepareLock.current))
     )
       return;
+    const id = ++generation.current;
     if (isPatch) {
-      patchLock.current = true;
+      patchLock.current = id;
       updatePrecisionGate();
     } else if (a.folder && !path) {
       stopPrecision();
     }
-    const id = ++generation.current;
     setPending(refresh ? 'refresh' : 'compare');
     // Keep an existing alert in place while refreshing the list.
     if (!refresh) fail('');
@@ -1398,8 +1398,8 @@ function App() {
         fail(String(e));
       }
     } finally {
-      if (isPatch) {
-        patchLock.current = false;
+      if (patchLock.current === id) {
+        patchLock.current = null;
         updatePrecisionGate();
       }
       if (id === generation.current) setPending(null);
@@ -1407,6 +1407,8 @@ function App() {
   }
   useLayoutEffect(() => {
     generation.current++;
+    // A delayed patch from the previous pair must not block this scan or unlock a newer patch.
+    patchLock.current = null;
     stopPrecision();
     setPrecisionProgress({ total: 0, running: false });
     setPending(null);
@@ -1705,7 +1707,7 @@ function App() {
             show={(r) => {
               if (
                 busy ||
-                patchLock.current ||
+                patchLock.current !== null ||
                 transferLock.current ||
                 prepareLock.current
               )

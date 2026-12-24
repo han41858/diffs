@@ -35,10 +35,11 @@ export async function testNativeDrops(browser) {
               }
               if (cmd === 'plugin:event|unlisten') return;
               if (cmd === 'directory') return folder;
-              if (cmd === 'compare') {
+              if (cmd === 'start_comparison') {
                 window.inputs.push(args.left, args.right);
-                return [];
+                return { id: 'drop', rows: [] };
               }
+              if (cmd === 'cancel_comparison') return;
               if (cmd === 'read_text') {
                 window.inputs.push(args.path);
                 return args.path;
