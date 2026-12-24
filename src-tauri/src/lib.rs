@@ -289,7 +289,11 @@ fn metadata_status(row: &Row) -> Result<&'static str, String> {
         });
     }
     match (&row.left, &row.right) {
-        (Some(l), Some(r)) => Ok(if l.size == r.size { "pending" } else { "changed" }),
+        (Some(l), Some(r)) => Ok(if l.size == r.size {
+            "pending"
+        } else {
+            "changed"
+        }),
         (Some(_), None) => Ok("left"),
         (None, Some(_)) => Ok("right"),
         _ => Err("파일 정보를 확인할 수 없습니다.".into()),

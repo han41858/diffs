@@ -60,11 +60,9 @@ async fn run_comparison(
     metadata_only: bool,
 ) -> Result<ComparisonResult, String> {
     let request = sessions.begin()?;
-    tauri::async_runtime::spawn_blocking(move || {
-        request.run(&copies, &left, &right, metadata_only)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || request.run(&copies, &left, &right, metadata_only))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -102,7 +100,10 @@ async fn resolve_comparison(
 }
 
 #[tauri::command]
-fn cancel_comparison(sessions: tauri::State<'_, CompareSessions>, id: String) -> Result<(), String> {
+fn cancel_comparison(
+    sessions: tauri::State<'_, CompareSessions>,
+    id: String,
+) -> Result<(), String> {
     sessions.cancel(&id)
 }
 

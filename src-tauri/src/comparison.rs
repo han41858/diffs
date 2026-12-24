@@ -133,10 +133,7 @@ impl CompareSessions {
         // The session can change after this check, while IPC is delivering it.
         let state = self.lock()?;
         active(&state)?;
-        Ok(PrecisionResult {
-            id: id.into(),
-            row,
-        })
+        Ok(PrecisionResult { id: id.into(), row })
     }
 }
 
