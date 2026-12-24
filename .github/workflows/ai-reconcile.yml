@@ -2,7 +2,7 @@ name: AI 후속 작업 대조
 run-name: AI 후속 실행과 실제 이슈 대조
 on:
   issues:
-    types: [closed, reopened, edited]
+    types: [closed, reopened, edited, unlabeled]
   push:
     branches: ['dev']
   repository_dispatch:
@@ -21,6 +21,7 @@ jobs:
     if: >-
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
       github.ref_protected &&
+      (github.event_name != 'issues' || github.event.action != 'unlabeled' || github.event.label.name == 'ai:stop') &&
       (github.event_name != 'push' || github.event.deleted == false) &&
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.head_repository.full_name == github.repository &&
@@ -39,7 +40,7 @@ jobs:
       deployments: read
     steps:
       - name: 대기 또는 중단된 이슈 재확인
-        uses: han41858/ai-dev-workflows@4523c04dc9ad3bca96a4b2c15b18e21a935fe61e1c19795aa7ff6d9662afc8b2
+        uses: han41858/ai-dev-workflows@b137543806c67e8f42c4408dcb68e3b6ce6e33352932418ace1b35d4c59d8b70
         with:
           stage: reconcile
         env:
