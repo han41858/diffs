@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { editor } from 'monaco-editor/esm/vs/editor/editor.api.js';
 import 'monaco-editor/esm/vs/base/browser/ui/codicons/codicon/codicon.css';
 import Worker from 'monaco-editor/esm/vs/editor/editor.worker.js?worker';
+import { textLanguage } from './text-language';
 
 self.MonacoEnvironment = { getWorker: () => new Worker() };
 
@@ -24,11 +25,17 @@ editor.defineTheme('diffs', {
   },
 });
 
+export type TextFile = { name: string; value: string };
+
+function createModel(file: TextFile) {
+  return editor.createModel(file.value, textLanguage(file.name));
+}
+
 export default function Text({
-  values,
+  files,
   swapped,
 }: {
-  values: [string, string];
+  files: [TextFile, TextFile];
   swapped: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
@@ -52,8 +59,8 @@ export default function Text({
       maxComputationTime: 0,
     });
     diff.current = view;
-    const original = editor.createModel(values[swapped ? 1 : 0], 'plaintext');
-    const modified = editor.createModel(values[swapped ? 0 : 1], 'plaintext');
+    const original = createModel(files[swapped ? 1 : 0]);
+    const modified = createModel(files[swapped ? 0 : 1]);
     function update() {
       const changes = view.getLineChanges();
       if (!changes) return;
@@ -85,7 +92,7 @@ export default function Text({
       original.dispose();
       modified.dispose();
     };
-  }, [values, swapped]);
+  }, [files, swapped]);
   return (
     <>
       <div className="tools">

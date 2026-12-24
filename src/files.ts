@@ -55,6 +55,11 @@ export async function pick(folder: boolean, set: (s: Source) => void) {
   }
 }
 
+export function fileName(source: Source, key = '') {
+  const file = source.files?.get(key);
+  return file?.name ?? (key || source.path).split(/[/\\]/).pop()!;
+}
+
 export async function read(source: Source, key = ''): Promise<string> {
   if (!source.files)
     return invoke('read_text', {

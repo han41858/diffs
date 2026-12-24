@@ -1459,7 +1459,12 @@ try {
   for (const side of ['a', 'b']) {
     await mkdir(join(dir, side, 'dist', 'nested'), { recursive: true });
     const out = join(dir, side, 'dist/nested/out.ts');
-    await writeFile(out, side === 'a' ? 'base\n' : 'base\nadded\n');
+    await writeFile(
+      out,
+      side === 'a'
+        ? 'const base = 1;\n'
+        : 'const base = 1;\nconst added = 2;\n',
+    );
     const modified = side === 'a' ? 1700000000 : 1710000000;
     await utimes(out, modified, modified);
     await writeFile(join(dir, side, side), 'only');
@@ -1557,6 +1562,24 @@ try {
       rightPath,
     ]);
   }
+  async function assertTextLanguages(left, right) {
+    for (const [side, language] of [
+      ['original', left],
+      ['modified', right],
+    ]) {
+      const pane = `.monaco-diff-editor .editor.${side}`;
+      const mode = `[data-mode-id="${language}"]`;
+      await page
+        .locator(`${pane}${mode}, ${pane} ${mode}`)
+        .first()
+        .waitFor({ state: 'attached' });
+      const lines = page.locator(`${pane} .view-line`);
+      await lines.first().waitFor();
+      const tokens = lines.locator('span[class^="mtk"]:not(.mtk1)');
+      if (language === 'plaintext') assert.equal(await tokens.count(), 0);
+      else await tokens.first().waitFor({ state: 'attached' });
+    }
+  }
   async function assertTextDirection(added) {
     const insert = page.locator('.editor .line-insert');
     const remove = page.locator('.editor .line-delete');
@@ -1653,6 +1676,7 @@ try {
     if (keyboard) await leaf.press('Enter');
     else await leaf.dblclick();
     await nestedText.waitFor();
+    await assertTextLanguages('typescript', 'typescript');
     if (keyboard) await page.keyboard.press('Escape');
     else await back.click();
     await leaf.waitFor();
@@ -2297,6 +2321,10 @@ try {
   assert.equal(await zone(1).getByText(prompt, { exact: true }).count(), 1);
   await choose(1, 'b/config.ts', false);
   await page.getByText('1 / 2', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '↓ 다음', exact: true }).click();
+  await page.getByText('2 / 2', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '↑ 이전', exact: true }).click();
+  await page.getByText('1 / 2', { exact: true }).waitFor();
   await returnHome();
   await summary.click();
   await recent
@@ -2330,6 +2358,40 @@ try {
     await returnHome();
   }
   await page.setViewportSize(originalViewport);
+
+  const textSamples = [
+    ['sample.TSX', 'typescript', 'const node = <div />;'],
+    ['sample.unknown', 'plaintext', 'const node = <div />;'],
+    ['sample.JSX', 'javascript', 'const node = <span />;'],
+    ['sample.JSON', 'json', '{"enabled": true}'],
+    ['sample.html', 'html', '<div>sample</div>'],
+    ['sample.css', 'css', 'body { color: red; }'],
+    ['sample.md', 'markdown', '# Heading'],
+    ['sample.xml', 'xml', '<entry enabled="true" />'],
+    ['sample.YmL', 'yaml', 'enabled: true'],
+    ['DOCKERFILE', 'dockerfile', 'FROM scratch'],
+    ['.BASHRC', 'shell', '# Sample shell configuration'],
+    ['sample.txt', 'plaintext', '# Sample shell configuration'],
+  ];
+  for (let i = 0; i < textSamples.length; i += 2) {
+    const [leftName, leftMode, leftValue] = textSamples[i];
+    const [rightName, rightMode, rightValue] = textSamples[i + 1];
+    await writeFile(join(dir, leftName), leftValue);
+    await writeFile(join(dir, rightName), rightValue);
+    await choose(0, leftName, false);
+    await choose(1, rightName, false);
+    await assertPaths(leftName, rightName);
+    await assertTextLanguages(leftMode, rightMode);
+    if (i === 0) {
+      const identical = page.getByText('텍스트 동일', { exact: true });
+      await identical.waitFor();
+      await swap.click();
+      await assertPaths(rightName, leftName);
+      await assertTextLanguages(rightMode, leftMode);
+      await identical.waitFor();
+    }
+    await returnHome();
+  }
 
   await choose(0, 'a');
   await drop(1, 'kept.ts', 'b/config.ts');

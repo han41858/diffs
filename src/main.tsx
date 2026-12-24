@@ -26,6 +26,7 @@ import {
 import match from 'picomatch';
 import {
   compare,
+  fileName,
   fromFiles,
   fromPath,
   native,
@@ -52,6 +53,7 @@ import {
   remember,
   type FolderSettings,
 } from './recent';
+import type { TextFile } from './Text';
 import './style.css';
 const Text = lazy(() => import('./Text'));
 type Pair = [Source | null, Source | null];
@@ -983,7 +985,7 @@ function App() {
   const [recent, setRecent] = useState(initialRecent.items);
   const [recentWarning, setRecentWarning] = useState(initialRecent.warning);
   const [rows, setRows] = useState<Row[] | null>(null);
-  const [text, setText] = useState<[string, string] | null>(null);
+  const [text, setText] = useState<[TextFile, TextFile] | null>(null);
   const [image, setImage] = useState<Pair | null>(null);
   const [swapped, setSwapped] = useState(false);
   const detail = !!(text || image);
@@ -1150,7 +1152,10 @@ function App() {
         const values = await Promise.all([read(a, path), read(b, path)]);
         if (id === generation.current) {
           setKey(path);
-          setText(values);
+          setText([
+            { name: fileName(a, path), value: values[0] },
+            { name: fileName(b, path), value: values[1] },
+          ]);
           if (path) {
             configure((old) => ({ ...old, lastFile: path }));
           } else {
@@ -1482,7 +1487,7 @@ function App() {
       )}
       {text && (
         <Suspense fallback={<p>편집기 준비 중…</p>}>
-          <Text values={text} swapped={swapped} />
+          <Text files={text} swapped={swapped} />
         </Suspense>
       )}
     </main>
