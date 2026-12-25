@@ -1,3 +1,4 @@
+import TrashTools from './TrashTools';
 import TransferNotice, {
   type TransferReport,
   type TransferResult,
@@ -231,6 +232,19 @@ export default function CopyTools({
   }
   return (
     <>
+      <TrashTools
+        from={from}
+        other={to}
+        side={destinationRight ? '왼쪽' : '오른쪽'}
+        targets={targets}
+        selected={selection.paths.size}
+        filtering={filtering}
+        disabled={busy || !!transfer || !!request}
+        lock={onPrepareChange}
+        clear={clear}
+        refresh={refresh}
+        restoreFocus={restoreFocus}
+      />
       {selection.paths.size > 0 && (
         <div
           className="copy-bar"
