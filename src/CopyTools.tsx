@@ -16,7 +16,6 @@ import {
   useRef,
   useState,
   type ReactNode,
-  type RefObject,
 } from 'react';
 import type { MenuCommand } from './EntryMenu';
 import { createPortal } from 'react-dom';
@@ -54,7 +53,7 @@ export default function CopyTools({
   clear,
   refresh,
   restoreFocus,
-  progressSlot,
+  transferSlot,
   onTransferChange,
   onPrepareChange,
   disabled,
@@ -70,7 +69,7 @@ export default function CopyTools({
   clear: () => void;
   refresh: (id: number) => void;
   restoreFocus: () => void;
-  progressSlot: RefObject<HTMLDivElement | null>;
+  transferSlot: HTMLDivElement | null;
   onTransferChange: (active: boolean) => void;
   onPrepareChange: (active: boolean) => void;
   disabled: boolean;
@@ -235,8 +234,7 @@ export default function CopyTools({
         })),
       });
     } finally {
-      if (progressSlot.current?.contains(document.activeElement))
-        restoreFocus();
+      if (transferSlot?.contains(document.activeElement)) restoreFocus();
       setTransfer(undefined);
       refresh(id);
       onTransferChange(false);
@@ -316,14 +314,18 @@ export default function CopyTools({
           </button>
         </div>
       )}
-      {transfer &&
-        progressSlot.current &&
-        createPortal(<TransferProgress {...transfer} />, progressSlot.current)}
-      <TransferNotice
-        report={report}
-        dismiss={dismissReport}
-        restoreFocus={restoreFocus}
-      />
+      {transferSlot &&
+        createPortal(
+          <>
+            {transfer && <TransferProgress {...transfer} />}
+            <TransferNotice
+              report={report}
+              dismiss={dismissReport}
+              restoreFocus={restoreFocus}
+            />
+          </>,
+          transferSlot,
+        )}
       <dialog
         className="copy-dialog"
         aria-labelledby="copy-title"
