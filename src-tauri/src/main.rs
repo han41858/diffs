@@ -7,6 +7,15 @@ fn directory(path: PathBuf) -> Result<bool, String> {
 }
 
 #[tauri::command]
+async fn folder_parent(path: PathBuf) -> Result<Option<PathBuf>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        diffs::folder_parent(&path).map(|parent| parent.map(std::path::Path::to_path_buf))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn available_space(path: PathBuf) -> Result<u64, String> {
     tauri::async_runtime::spawn_blocking(move || {
         diffs::available_space(&path).map_err(|e| e.to_string())
@@ -85,6 +94,21 @@ async fn start_comparison(
     right: PathBuf,
 ) -> Result<ComparisonResult, String> {
     run_comparison(state.inner().clone(), sessions.inner(), left, right, true).await
+}
+
+#[tauri::command]
+async fn replace_comparison(
+    state: tauri::State<'_, Copies>,
+    left: PathBuf,
+    right: PathBuf,
+    replace_left: bool,
+) -> Result<ComparisonResult, String> {
+    let copies = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        diffs::copy::Copies::replace_comparison(&copies, &left, &right, replace_left)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -169,6 +193,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             directory,
+            folder_parent,
             double_click_interval_ms,
             available_space,
             read_text,
@@ -176,6 +201,7 @@ fn main() {
             read_image_file,
             compare,
             start_comparison,
+            replace_comparison,
             resolve_comparison,
             cancel_comparison,
             prepare_copy,

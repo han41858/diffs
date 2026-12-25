@@ -75,6 +75,39 @@ pub fn directory(path: &Path) -> Result<bool, String> {
     Ok(metadata(path)?.is_dir())
 }
 
+pub(crate) fn validate_folder_path(path: &Path) -> Result<(), String> {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
+        return Err("상위 참조(..)가 없는 절대 폴더 경로를 입력하세요.".into());
+    }
+    // Removing redundant separators and dots lets symlink_metadata inspect each
+    // directory itself rather than follow a link because of a trailing slash.
+    let normalized: std::path::PathBuf = path.components().collect();
+    for dir in normalized.ancestors() {
+        if !directory(dir)? {
+            return Err(format!("폴더가 아닙니다: {}", dir.display()));
+        }
+    }
+    Ok(())
+}
+
+pub fn folder_parent(path: &Path) -> Result<Option<&Path>, String> {
+    let Some(parent) = path.parent().filter(|parent| parent.is_absolute()) else {
+        return Ok(None);
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata(path)?.dev() != metadata(parent)?.dev() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(parent))
+}
+
 pub fn available_space(path: &Path) -> io::Result<u64> {
     if !fs::metadata(path)?.is_dir() {
         return Err(io::Error::other("폴더를 선택하세요."));
