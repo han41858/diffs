@@ -62,7 +62,7 @@ jobs:
     steps:
       - name: 승인된 이슈 개발
         id: develop
-        uses: han41858/ai-dev-workflows@738702f66d5ebaae599ab6bc50f107b20fce35b7be8b99fe769c97b703be1804
+        uses: han41858/ai-dev-workflows@9d24da7be8d4797828752fe535963f8dd1e7d4f4f474e8517fe946d0dd3ead00
         with:
           stage: v3-issue
         env:
@@ -99,7 +99,7 @@ jobs:
       deployments: read
     steps:
       - name: 현재 HEAD의 검증과 승인 재확인
-        uses: han41858/ai-dev-workflows@738702f66d5ebaae599ab6bc50f107b20fce35b7be8b99fe769c97b703be1804
+        uses: han41858/ai-dev-workflows@9d24da7be8d4797828752fe535963f8dd1e7d4f4f474e8517fe946d0dd3ead00
         with:
           stage: v3-merge
         env:
@@ -121,7 +121,7 @@ jobs:
       deployments: read
     steps:
       - name: 머지 차례 반환 후 이슈 처리
-        uses: han41858/ai-dev-workflows@738702f66d5ebaae599ab6bc50f107b20fce35b7be8b99fe769c97b703be1804
+        uses: han41858/ai-dev-workflows@9d24da7be8d4797828752fe535963f8dd1e7d4f4f474e8517fe946d0dd3ead00
         with:
           stage: v3-followup
         env:

@@ -84,6 +84,11 @@ const policy = JSON.parse(read('.github/ai-development.json'));
 assert.equal(policy.repository, 'han41858/diffs');
 assert.equal(policy.base, 'dev');
 assert.equal(policy.ci.workflow, 'ci.yml');
+assert.equal(policy.sequential, true);
+assert.ok(
+  !Object.hasOwn(policy, 'closeParent'),
+  'v3는 상위 종료 설정을 무시합니다.',
+);
 assert.deepEqual(policy.preview, { artifact: 'diffs-desktop-preview' });
 assert.deepEqual(policy.dependencies, {
   body: true,
