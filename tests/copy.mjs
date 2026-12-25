@@ -201,7 +201,14 @@ export async function testCopy(browser, url) {
     async function assertIdleFooter() {
       const box = await footer.boundingBox();
       assert.ok(box.height <= 40);
-      assert.ok(Math.abs(box.y + box.height - page.viewportSize().height) <= 1);
+      const summary = page.locator('.folder-status');
+      await summary.getByText(/비교 완료 · 차이 \d+개/).waitFor();
+      const statusBox = await summary.boundingBox();
+      assert.ok(Math.abs(box.y + box.height - statusBox.y) <= 1);
+      assert.ok(
+        Math.abs(statusBox.y + statusBox.height - page.viewportSize().height) <=
+          1,
+      );
       assert.equal(
         await page
           .locator('.transfer-slot')

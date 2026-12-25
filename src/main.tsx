@@ -38,6 +38,7 @@ import {
   resolveComparison,
   startComparison,
   textTarget,
+  type ComparisonProgress,
   type TextSnapshot,
   type Source,
   type Row,
@@ -75,6 +76,11 @@ import type { TextFile, TextSide } from './Text';
 import './style.css';
 const Text = lazy(() => import('./Text'));
 type Pair = [Source | null, Source | null];
+type PrecisionProgress = {
+  total: number;
+  running: boolean;
+  startedAt?: number;
+};
 
 function pairError(a: Source, b: Source) {
   if (a.folder !== b.folder) {
@@ -409,7 +415,7 @@ function Listing({
   onTransferChange: (active: boolean) => void;
   onPrepareChange: (active: boolean) => void;
   precisionView: RefObject<PrecisionView | null>;
-  precisionProgress: { total: number; running: boolean };
+  precisionProgress: PrecisionProgress;
   cancelPrecision: () => void;
   refresh: (beforeReplace: () => void, transferId?: number) => void;
   rename: RenameEntry;
@@ -1050,13 +1056,40 @@ function Listing({
     select(path);
     setSelection({ side: target.side, paths: new Set([path]) });
   }
-  const remaining = useMemo(
-    () =>
-      rows.reduce((count, row) => count + Number(row.status === 'pending'), 0),
-    [rows],
-  );
+  const { remaining, errors, differences } = useMemo(() => {
+    let remaining = 0;
+    let errors = 0;
+    let differences = 0;
+    for (const { status } of rows) {
+      if (status === 'pending') remaining++;
+      else if (status === 'error') errors++;
+      else if (status !== 'same') differences++;
+    }
+    return { remaining, errors, differences };
+  }, [rows]);
+  const { startedAt } = precisionProgress;
+  const [elapsed, setElapsed] = useState<{
+    startedAt: number;
+    seconds: number;
+  }>();
+  useLayoutEffect(() => {
+    if (
+      startedAt === undefined ||
+      remaining ||
+      elapsed?.startedAt === startedAt
+    )
+      return;
+    setElapsed({ startedAt, seconds: (performance.now() - startedAt) / 1000 });
+  }, [startedAt, remaining, elapsed]);
+  const outcome = errors
+    ? `비교 오류 · ${errors}개 경로`
+    : !rows.length
+      ? '두 폴더에 비교할 항목이 없습니다.'
+      : `차이 ${differences}개 · ${(elapsed?.seconds ?? 0).toFixed(1)}초 소요`;
   const precisionLabel = !remaining
-    ? '정밀 비교 완료'
+    ? errors
+      ? outcome
+      : `정밀 비교 완료 · ${outcome}`
     : busy || transferring
       ? '정밀 비교 대기'
       : precisionProgress.running
@@ -1485,11 +1518,12 @@ function Listing({
             {entryNotice.text}
           </p>
         )}
-        {precisionProgress.total > 0 && (
+        {precisionProgress.total > 0 ? (
           <div className="precision-progress">
             <span role="status">
-              {precisionLabel} · {precisionProgress.total - remaining} /{' '}
-              {precisionProgress.total} · 남은 {remaining}개
+              {precisionLabel}
+              {remaining > 0 &&
+                ` · ${precisionProgress.total - remaining} / ${precisionProgress.total} · 남은 ${remaining}개`}
             </span>
             <progress
               aria-label="정밀 비교 진행률"
@@ -1510,6 +1544,11 @@ function Listing({
                 : '정밀 비교 취소'}
             </button>
           </div>
+        ) : (
+          <p role="status">
+            {!remaining && rows.length && !errors ? '비교 완료 · ' : ''}
+            {outcome}
+          </p>
         )}
       </div>
       {native && <div className="transfer-slot" ref={setTransferSlot} />}
@@ -1542,6 +1581,15 @@ function App() {
   const [key, setKey] = useState('');
   const [error, fail] = useState('');
   const [pending, setPending] = useState<'compare' | 'refresh' | null>(null);
+  const [initialProgress, setInitialProgress] = useState<
+    ComparisonProgress | 'cancelled' | null
+  >(null);
+  const initialWork = useRef<AbortController | null>(null);
+  const initialRegistration = useRef<Promise<void> | null>(null);
+  const stopInitialScan = useCallback(() => {
+    initialWork.current?.abort();
+    initialWork.current = null;
+  }, []);
   const busy = pending !== null;
   const [transferring, setTransferring] = useState(false);
   const [savingText, setSavingText] = useState(false);
@@ -1563,10 +1611,12 @@ function App() {
     prepareLock.current || transferLock.current || patchLock.current !== null;
   const precision = useRef<PrecisionQueue | null>(null);
   const precisionView = useRef<PrecisionView | null>(null);
-  const [precisionProgress, setPrecisionProgress] = useState({
-    total: 0,
-    running: false,
-  });
+  const [precisionProgress, setPrecisionProgress] = useState<PrecisionProgress>(
+    {
+      total: 0,
+      running: false,
+    },
+  );
   const stopPrecision = useCallback(() => {
     precision.current?.close();
     precision.current = null;
@@ -1597,7 +1647,7 @@ function App() {
   const baseline = useRef<string | null>(null);
   const initialFolders = !rows && !detail && pair[0]?.folder && pair[1]?.folder;
   const scanningFolders = initialFolders && pending === 'compare';
-  const home = !rows && !detail && !scanningFolders;
+  const home = !rows && !detail && !initialFolders;
   const requestLeave = useCallback((action: () => void) => {
     if (
       saveLock.current ||
@@ -1853,6 +1903,15 @@ function App() {
     )
       return;
     const id = ++generation.current;
+    const startedAt = performance.now();
+    const initial =
+      a.folder && !path && !refresh && !replacing
+        ? new AbortController()
+        : null;
+    if (initial) {
+      initialWork.current = initial;
+      setInitialProgress({ id: '', phase: 'started' });
+    }
     if (isPatch) {
       patchLock.current = id;
       updatePrecisionGate();
@@ -1877,7 +1936,35 @@ function App() {
         }
         const reverse = !!refresh?.swapped;
         const [left, right] = reverse ? [b, a] : [a, b];
-        const result = await startComparison(left, right, replacementSide);
+        const result = await (async () => {
+          if (!initial) return startComparison(left, right, replacementSide);
+          // Do not let a fast retry register before the superseded native scan.
+          // The first event releases this gate without waiting for the rows.
+          if (initialRegistration.current) await initialRegistration.current;
+          initial.signal.throwIfAborted();
+          let release!: () => void;
+          const registration = new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          initialRegistration.current = registration;
+          const registered = () => {
+            if (initialRegistration.current === registration)
+              initialRegistration.current = null;
+            release();
+          };
+          try {
+            return await startComparison(left, right, undefined, {
+              signal: initial.signal,
+              report: (event) => {
+                registered();
+                if (id === generation.current && !initial.signal.aborted)
+                  setInitialProgress(event);
+              },
+            });
+          } finally {
+            registered();
+          }
+        })();
         if (id !== generation.current) {
           cancelComparison(result.id);
           return;
@@ -1941,7 +2028,7 @@ function App() {
         } else {
           cancelComparison(result.id);
         }
-        setPrecisionProgress({ total, running: total > 0 });
+        setPrecisionProgress({ total, running: total > 0, startedAt });
         setFailedPaths(new Set());
         setRows(next);
       } else {
@@ -1967,6 +2054,8 @@ function App() {
         fail(String(e));
       }
     } finally {
+      if (initial && initialWork.current === initial)
+        initialWork.current = null;
       if (patchLock.current === id) {
         patchLock.current = null;
         updatePrecisionGate();
@@ -2011,6 +2100,8 @@ function App() {
   useLayoutEffect(() => {
     if (installed) return;
     generation.current++;
+    stopInitialScan();
+    setInitialProgress(null);
     setSort(undefined);
     // A delayed patch from the previous pair must not block this scan or unlock a newer patch.
     patchLock.current = null;
@@ -2032,7 +2123,7 @@ function App() {
     }
     configure(initialSettings);
     void run(a, b);
-  }, [pair, initialSettings, installed]);
+  }, [pair, initialSettings, installed, stopInitialScan]);
   async function saveFile(
     side: TextSide,
     expected: TextSnapshot,
@@ -2077,6 +2168,8 @@ function App() {
   const back = useCallback(() => {
     requestLeave(() => {
       generation.current++;
+      stopInitialScan();
+      setInitialProgress(null);
       setPending(null);
       fail('');
       setText(null);
@@ -2091,7 +2184,7 @@ function App() {
         setHover(-1);
       }
     });
-  }, [detail, requestLeave, rows, stopPrecision]);
+  }, [detail, requestLeave, rows, stopInitialScan, stopPrecision]);
   useEffect(() => {
     function handleEscape(event: KeyboardEvent) {
       if (
@@ -2115,9 +2208,18 @@ function App() {
     window.addEventListener('keydown', handleEscape);
     return () => window.removeEventListener('keydown', handleEscape);
   }, [back, home, picker]);
+  const progressEvent =
+    initialProgress === 'cancelled' ? null : initialProgress;
+  const metadata = progressEvent?.phase === 'metadata' ? progressEvent : null;
+  const discovered =
+    progressEvent?.phase === 'scanning'
+      ? progressEvent.left + progressEvent.right
+      : 0;
   const feedback = (
     <>
-      {pending === 'compare' && <p role="status">비교 중…</p>}
+      {pending === 'compare' && !initialFolders && (
+        <p role="status">비교 중…</p>
+      )}
       {error && <p role="alert">{error}</p>}
     </>
   );
@@ -2346,8 +2448,47 @@ function App() {
         </div>
       )}
       {detail && feedback}
-      {scanningFolders && (
-        <div className="folder-status initial-folder-status">{feedback}</div>
+      {initialFolders && (
+        <div className="folder-status initial-folder-status">
+          {feedback}
+          <div className="precision-progress">
+            <span role="status">
+              {scanningFolders
+                ? metadata
+                  ? `파일 정보 비교 · ${metadata.completed} / ${metadata.total}${
+                      metadata.total
+                        ? ` · ${Math.floor((100 * metadata.completed) / metadata.total)}%`
+                        : ''
+                    }`
+                  : `폴더 탐색 중 · 발견한 파일 ${discovered}개`
+                : initialProgress === 'cancelled'
+                  ? '폴더 비교를 취소했습니다.'
+                  : '폴더 비교를 다시 시도할 수 있습니다.'}
+            </span>
+            {scanningFolders && (!metadata || metadata.total > 0) && (
+              <progress
+                aria-label="폴더 비교 진행률"
+                max={metadata?.total}
+                value={metadata?.completed}
+              />
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                if (initialWork.current) {
+                  generation.current++;
+                  stopInitialScan();
+                  setPending(null);
+                  setInitialProgress('cancelled');
+                } else {
+                  void run(pair[0]!, pair[1]!);
+                }
+              }}
+            >
+              {scanningFolders ? '폴더 비교 취소' : '폴더 비교 다시 시작'}
+            </button>
+          </div>
+        </div>
       )}
       {rows && (
         <div className="folder" hidden={detail}>
