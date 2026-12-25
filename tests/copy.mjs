@@ -882,11 +882,20 @@ export async function testCopy(browser, url) {
       .filter({ hasText: '요청을 운영체제에 전달' })
       .waitFor();
     await renamed.press('Shift+F10');
+    const status = page.locator('.folder-status');
+    const listTop = (await list.boundingBox()).y;
+    const beforeNotice = await scroll();
     await item('경로 복사').click();
-    await page
+    await status
       .getByRole('status')
       .filter({ hasText: '경로를 복사했습니다.' })
       .waitFor();
+    const capacity = await page.locator('.folder-capacity').boundingBox();
+    const notice = await status.boundingBox();
+    assert.ok(notice.y >= capacity.y + capacity.height - 1);
+    assert.equal((await list.boundingBox()).y, listTop);
+    assert.deepEqual(await scroll(), beforeNotice);
+    assert.equal(await focusPath(), 'renamed');
     assert.equal(
       await page.evaluate(() => window.copyMock.clipboard),
       '/other-right/renamed',
@@ -919,10 +928,12 @@ export async function testCopy(browser, url) {
     });
     await renamed.press('Shift+F10');
     await item('경로 복사').click();
-    await page
+    await status
       .getByRole('alert')
       .filter({ hasText: '클립보드 권한 없음' })
       .waitFor();
+    assert.equal((await list.boundingBox()).y, listTop);
+    assert.equal(await focusPath(), 'renamed');
     console.log('Synthetic Tauri transfer, rename and context menu passed');
   } finally {
     await page.close();

@@ -9,6 +9,7 @@ import {
   useCallback,
   useId,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
   type RefObject,
 } from 'react';
 import { invoke } from '@tauri-apps/api/core';
@@ -350,6 +351,7 @@ function Listing({
   rename,
   preparing,
   inspectEntry,
+  feedback,
 }: {
   roots: [string, string];
   rows: Row[];
@@ -371,6 +373,7 @@ function Listing({
   rename: RenameEntry;
   preparing: boolean;
   inspectEntry: (target: RenameTarget, action: EntryAction) => Promise<string>;
+  feedback: ReactNode;
 }) {
   const list = useRef<HTMLElement>(null);
   const progressSlot = useRef<HTMLDivElement>(null);
@@ -1079,40 +1082,6 @@ function Listing({
           />
         )}
       </div>
-      {entryNotice && (
-        <p
-          className="entry-notice"
-          role={entryNotice.error ? 'alert' : 'status'}
-        >
-          {entryNotice.text}
-        </p>
-      )}
-      {precisionProgress.total > 0 && (
-        <div className="precision-progress">
-          <span>
-            {precisionLabel} · {precisionProgress.total - remaining} /{' '}
-            {precisionProgress.total} · 남은 {remaining}개
-          </span>
-          <progress
-            aria-label="정밀 비교 진행률"
-            max={precisionProgress.total}
-            value={precisionProgress.total - remaining}
-          />
-          <button
-            type="button"
-            aria-disabled={!remaining || busy || transferring}
-            onClick={() => {
-              if (!remaining || busy || transferring) return;
-              if (precisionProgress.running) cancelPrecision();
-              else requestRefresh();
-            }}
-          >
-            {remaining && !precisionProgress.running
-              ? '정밀 비교 다시 시작'
-              : '정밀 비교 취소'}
-          </button>
-        </div>
-      )}
       <section
         className="list"
         ref={list}
@@ -1446,6 +1415,40 @@ function Listing({
           선택 {selection.paths.size}개 · {capacity(selectedBytes)}
         </span>
       </footer>
+      <div className="folder-status">
+        {feedback}
+        {entryNotice && (
+          <p role={entryNotice.error ? 'alert' : 'status'}>
+            {entryNotice.text}
+          </p>
+        )}
+        {precisionProgress.total > 0 && (
+          <div className="precision-progress">
+            <span role="status">
+              {precisionLabel} · {precisionProgress.total - remaining} /{' '}
+              {precisionProgress.total} · 남은 {remaining}개
+            </span>
+            <progress
+              aria-label="정밀 비교 진행률"
+              max={precisionProgress.total}
+              value={precisionProgress.total - remaining}
+            />
+            <button
+              type="button"
+              aria-disabled={!remaining || busy || transferring}
+              onClick={() => {
+                if (!remaining || busy || transferring) return;
+                if (precisionProgress.running) cancelPrecision();
+                else requestRefresh();
+              }}
+            >
+              {remaining && !precisionProgress.running
+                ? '정밀 비교 다시 시작'
+                : '정밀 비교 취소'}
+            </button>
+          </div>
+        )}
+      </div>
       {native && <div className="transfer-slot" ref={progressSlot} />}
     </>
   );
@@ -1526,7 +1529,9 @@ function App() {
   const [hover, setHover] = useState(-1);
   const generation = useRef(0);
   const baseline = useRef<string | null>(null);
-  const home = !rows && !detail;
+  const initialFolders = !rows && !detail && pair[0]?.folder && pair[1]?.folder;
+  const scanningFolders = initialFolders && pending === 'compare';
+  const home = !rows && !detail && !scanningFolders;
   const requestLeave = useCallback((action: () => void) => {
     if (
       saveLock.current ||
@@ -2070,7 +2075,9 @@ function App() {
             <span className="spacer" />
             <button
               type="button"
-              disabled={transferring || savingText || pathChanging}
+              disabled={
+                transferring || savingText || pathChanging || scanningFolders
+              }
               onClick={() => {
                 if (!pathLock.current && !saveLock.current)
                   setSwapped((value) => !value);
@@ -2197,7 +2204,7 @@ function App() {
               );
             })}
           </div>
-          {feedback}
+          {!initialFolders && feedback}
           <details className="recent">
             <summary>최근 비교</summary>
             {recentWarning && <p role="alert">{recentWarning}</p>}
@@ -2263,7 +2270,10 @@ function App() {
           })}
         </div>
       )}
-      {!home && feedback}
+      {detail && feedback}
+      {initialFolders && (
+        <div className="folder-status initial-folder-status">{feedback}</div>
+      )}
       {rows && (
         <div
           className={native ? 'folder native-folder' : 'folder'}
@@ -2289,6 +2299,7 @@ function App() {
             rename={renameEntry}
             preparing={preparing}
             inspectEntry={inspectEntry}
+            feedback={feedback}
             refresh={(beforeReplace, transferId) =>
               void run(pair[0]!, pair[1]!, '', {
                 swapped,

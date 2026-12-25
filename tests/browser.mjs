@@ -950,7 +950,9 @@ async function testFolderRefresh(browser) {
         name: '새로 고침',
         exact: true,
       });
-      const progress = page.getByRole('status').filter({ hasText: '비교 중' });
+      const progress = page
+        .getByRole('status')
+        .filter({ hasText: /^비교 중…$/ });
       const toolbar = page.locator('.folder .tools');
       const bounds = () =>
         Promise.all([toolbar.boundingBox(), list.boundingBox()]);
@@ -982,6 +984,16 @@ async function testFolderRefresh(browser) {
 
       await progress.waitFor();
       assert.equal(await list.count(), 0);
+      assert.equal(await page.locator('.paths').isVisible(), true);
+      const initialStatus = page.locator('.initial-folder-status');
+      assert.equal(await initialStatus.getByRole('status').count(), 1);
+      const initialBox = await initialStatus.boundingBox();
+      assert.ok(initialBox);
+      assert.ok(
+        Math.abs(
+          initialBox.y + initialBox.height - page.viewportSize().height,
+        ) < 1,
+      );
       await respond(initial);
       await assertSpace('여유 공간: 1 GiB', '여유 공간: 1 GiB');
       assert.equal(await progress.count(), 0);
@@ -1497,13 +1509,26 @@ async function testFolderRefresh(browser) {
       assert.equal(await target.count(), 0);
       assert.equal(await focusPath(), 'src/n.md');
 
+      const [toolbarBeforeError, listBeforeError] = await bounds();
+      const scrollBeforeError = await list.evaluate((el) => el.scrollTop);
       await shortcut(key);
       await assertRefreshing();
       await respond('폴더를 읽을 수 없습니다.');
       const error = page
+        .locator('.folder-status')
         .getByRole('alert')
         .filter({ hasText: '읽을 수 없습니다' });
       await error.waitFor();
+      const [toolbarWithError, listWithError] = await bounds();
+      const footerWithError = await footer.boundingBox();
+      const errorBox = await error.boundingBox();
+      assert.deepEqual(toolbarWithError, toolbarBeforeError);
+      assert.equal(listWithError.y, listBeforeError.y);
+      assert.ok(errorBox.y >= footerWithError.y + footerWithError.height - 1);
+      assert.equal(
+        await list.evaluate((el) => el.scrollTop),
+        scrollBeforeError,
+      );
       assert.equal(await row('src/n.md').count(), 1);
       assert.equal(await focusPath(), 'src/n.md');
 
@@ -1916,9 +1941,36 @@ async function testProgressiveComparison(browser) {
     }
     const list = page.locator('.list');
     const row = (path) => list.locator(`[data-row-path="${path}"]`);
-    const progress = page.getByRole('progressbar', {
+    const status = page.locator('.folder-status');
+    const progress = status.getByRole('progressbar', {
       name: '정밀 비교 진행률',
     });
+    const cancel = status.getByRole('button', { name: '정밀 비교 취소' });
+    const restart = status.getByRole('button', { name: '정밀 비교 다시 시작' });
+    async function assertStatusLayout(transfer) {
+      const geometry = await status.evaluate((el) => {
+        const list = el.parentElement.querySelector('.list');
+        const capacity = el.previousElementSibling;
+        return {
+          inOrder:
+            list.nextElementSibling === capacity &&
+            capacity.matches('.folder-capacity') &&
+            el.nextElementSibling.matches('.transfer-slot'),
+          listBottom: list.getBoundingClientRect().bottom,
+          capacityTop: capacity.getBoundingClientRect().top,
+          capacityBottom: capacity.getBoundingClientRect().bottom,
+        };
+      });
+      const statusBox = await status.boundingBox();
+      assert.ok(geometry.inOrder && statusBox);
+      assert.ok(geometry.capacityTop >= geometry.listBottom - 1);
+      assert.ok(statusBox.y >= geometry.capacityBottom - 1);
+      if (transfer) {
+        const box = await transfer.boundingBox();
+        assert.ok(box && box.y >= statusBox.y + statusBox.height - 1);
+        assert.ok(box.y + box.height <= page.viewportSize().height + 1);
+      }
+    }
     const back = page.getByRole('button', { name: '뒤로 가기' });
     const swap = page.getByRole('button', { name: '좌우 바꾸기' });
     const refresh = page.getByRole('button', { name: '새로 고침' });
@@ -1947,6 +1999,11 @@ async function testProgressiveComparison(browser) {
       .locator('[id$="-pending"]')
       .waitFor({ state: 'attached' });
     assert.equal(await progress.getAttribute('value'), '0');
+    await status
+      .getByRole('status')
+      .filter({ hasText: '정밀 비교 중' })
+      .waitFor();
+    await assertStatusLayout();
     assert.equal(await row('group').locator('b').textContent(), '…');
     assert.deepEqual(
       (await calls(2)).map(({ path, visible }) => [path, visible]),
@@ -1959,9 +2016,21 @@ async function testProgressiveComparison(browser) {
     await page.locator('.monaco-diff-editor').waitFor();
     await back.click();
     await scroll(true);
+    const listTop = (await list.boundingBox()).y;
+    const scrollTop = await list.evaluate((el) => el.scrollTop);
+    assert.ok(scrollTop > 0);
     await complete('1', 'a01.txt');
     const third = (await calls(3))[2];
+    await progress.and(page.locator('[value="1"]')).waitFor();
     assert.ok(third.visible && third.path > 'a20.txt');
+    assert.equal((await list.boundingBox()).y, listTop);
+    assert.equal(await list.evaluate((el) => el.scrollTop), scrollTop);
+    assert.equal(
+      await row('a00.txt')
+        .locator('button.left')
+        .evaluate((el) => el === document.activeElement),
+      true,
+    );
 
     await filter(/동일/);
     assert.equal(await row('a00.txt').count(), 0);
@@ -1994,10 +2063,19 @@ async function testProgressiveComparison(browser) {
       .getByText('선택 1개 · 3 B')
       .waitFor();
     const firstSession = await calls(7);
-    await page.getByRole('button', { name: '정밀 비교 취소' }).click();
+    await cancel.click();
     await page.waitForFunction(() =>
       window.precisionMock.cancelled.includes('1'),
     );
+    await status
+      .getByRole('status')
+      .filter({ hasText: '정밀 비교 중단' })
+      .waitFor();
+    assert.equal(
+      await restart.evaluate((el) => el === document.activeElement),
+      true,
+    );
+    await assertStatusLayout();
     const seventh = firstSession[6];
     await complete('1', sixth.path, 'same');
     await complete('1', seventh.path, 'same');
@@ -2006,8 +2084,13 @@ async function testProgressiveComparison(browser) {
 
     await swap.click();
     assert.equal(await row('one.txt').locator('b').textContent(), '□■');
-    await refresh.click();
+    await restart.click();
     await page.waitForFunction(() => window.precisionMock.finishScan);
+    await status
+      .getByRole('status')
+      .filter({ hasText: '정밀 비교 대기' })
+      .waitFor();
+    assert.equal(await restart.getAttribute('aria-disabled'), 'true');
     assert.equal(await row(sixth.path).locator('b').textContent(), '…');
     await swap.click();
     await page.evaluate(() => window.precisionMock.finishScan());
@@ -2028,8 +2111,26 @@ async function testProgressiveComparison(browser) {
     const dialog = page.getByRole('dialog', { name: '파일 복사 확인' });
     await dialog.getByRole('button', { name: '복사', exact: true }).click();
     await page.waitForFunction(() => window.precisionMock.finishCopy);
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ width: 360, height: 620 });
+    const transfer = page.getByRole('region', { name: '파일 전송 진행' });
+    await transfer.waitFor();
+    await status
+      .getByRole('status')
+      .filter({ hasText: '정밀 비교 대기' })
+      .waitFor();
+    await assertStatusLayout(transfer);
+    assert.equal(await cancel.getAttribute('aria-disabled'), 'true');
+    for (const control of [cancel, progress]) {
+      const box = await control.boundingBox();
+      assert.ok(box && box.x >= 0 && box.x + box.width <= 360);
+    }
     await page.evaluate(() => window.precisionMock.finishCopy());
     await page.waitForFunction(() => window.precisionMock.finishPatch);
+    const notice = page.locator('.transfer-notice[data-visible]');
+    await notice.getByText('1개 복사 완료', { exact: true }).waitFor();
+    await assertStatusLayout(notice);
+    await page.setViewportSize(viewport);
     await complete('2', old[0].path, 'same');
     assert.equal(await row(old[0].path).locator('b').textContent(), '…');
     assert.equal(await row(old[1].path).locator('b').textContent(), '…');
@@ -2041,6 +2142,11 @@ async function testProgressiveComparison(browser) {
       const bar = document.querySelector('.precision-progress progress');
       return bar.value === bar.max;
     });
+    await status
+      .getByRole('status')
+      .filter({ hasText: '정밀 비교 완료' })
+      .waitFor();
+    await assertStatusLayout();
     assert.equal(await row('one.txt').count(), 0);
     assert.equal(await row(old[0].path).locator('b').textContent(), '≠');
     const requests = await page.evaluate(() => window.precisionMock.requests);
@@ -2183,7 +2289,7 @@ async function testFolderPathChanges(browser) {
     const input = (side) =>
       page.getByRole('textbox', { name: `${side} 경로 입력` });
     const paths = page.locator('.paths strong');
-    const alert = page.getByRole('alert');
+    const alert = page.locator('.folder-status').getByRole('alert');
     const selection = page.getByRole('button', { name: '복사 선택 해제' });
     for (const side of ['왼쪽', '오른쪽']) {
       await button(`${side} 비교 항목 선택`).click();
@@ -2206,6 +2312,8 @@ async function testFolderPathChanges(browser) {
     const nested = page.locator('[data-row-path="src/nested.ts"]');
     assert.equal(await nested.count(), 0);
 
+    const list = page.locator('.folder .list');
+    const listTop = (await list.boundingBox()).y;
     await button('왼쪽 폴더 선택').click();
     await alert.filter({ hasText: '취소' }).waitFor();
     assert.deepEqual(await paths.allTextContents(), ['/demo/a', '/demo/b']);
@@ -2219,7 +2327,12 @@ async function testFolderPathChanges(browser) {
     ]) {
       await input('오른쪽').fill(path);
       await input('오른쪽').press('Enter');
-      await alert.filter({ hasText: message }).waitFor();
+      const pathError = alert.filter({ hasText: message });
+      await pathError.waitFor();
+      const capacity = await page.locator('.folder-capacity').boundingBox();
+      const errorBox = await pathError.boundingBox();
+      assert.ok(errorBox.y >= capacity.y + capacity.height - 1);
+      assert.equal((await list.boundingBox()).y, listTop);
       assert.deepEqual(await paths.allTextContents(), ['/demo/a', '/demo/b']);
       assert.equal(await selection.isVisible(), true);
       assert.equal(await nested.count(), 0);
