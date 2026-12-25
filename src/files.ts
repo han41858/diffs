@@ -1,4 +1,4 @@
-import { invoke, isTauri } from '@tauri-apps/api/core';
+import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 
 export type Source = {
@@ -152,9 +152,70 @@ export function cancelComparison(id: string) {
   if (native) void invoke('cancel_comparison', { id }).catch(() => {});
 }
 
-function parentFolders(files: Map<string, File>) {
+export type ComparisonProgress = { id: string } & (
+  | { phase: 'started' }
+  | { phase: 'scanning'; left: number; right: number }
+  | { phase: 'metadata'; completed: number; total: number }
+);
+
+type InitialComparison = {
+  signal: AbortSignal;
+  report: (event: ComparisonProgress) => void;
+};
+type ComparisonResult = { id: string; rows: Row[] };
+
+async function startNativeComparison(
+  roots: { left: string; right: string },
+  { signal, report }: InitialComparison,
+): Promise<ComparisonResult> {
+  signal.throwIfAborted();
+  const progress = new Channel<ComparisonProgress>();
+  let session: string | undefined;
+  let cancelled: string | undefined;
+  function cancel() {
+    if (!session || session === cancelled) return;
+    cancelled = session;
+    cancelComparison(session);
+  }
+  progress.onmessage = (event) => {
+    session ??= event.id;
+    if (event.id !== session) return;
+    if (signal.aborted) cancel();
+    // The caller also uses the first event to order native registration.
+    report(event);
+  };
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    const result = await invoke<ComparisonResult>('start_comparison', {
+      ...roots,
+      progress,
+    });
+    if (session !== undefined && session !== result.id) {
+      cancelComparison(result.id);
+      throw Error('폴더 비교 응답이 현재 요청과 일치하지 않습니다.');
+    }
+    session = result.id;
+    signal.throwIfAborted();
+    return result;
+  } catch (error) {
+    cancel();
+    throw error;
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    progress.onmessage = () => {};
+  }
+}
+
+async function comparisonTurn(signal: AbortSignal) {
+  await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+  signal.throwIfAborted();
+}
+
+async function parentFolders(files: Map<string, File>, signal?: AbortSignal) {
   const dirs = new Set<string>();
+  let visited = 0;
   for (const path of files.keys()) {
+    if (signal && ++visited % 512 === 0) await comparisonTurn(signal);
     let parent = path;
     while (parent.includes('/')) {
       parent = parent.slice(0, parent.lastIndexOf('/'));
@@ -169,28 +230,55 @@ export async function startComparison(
   left: Source,
   right: Source,
   replacementSide?: 0 | 1,
-): Promise<{ id: string; rows: Row[] }> {
+  initial?: InitialComparison,
+): Promise<ComparisonResult> {
   if (!left.files || !right.files) {
     const roots = { left: left.path, right: right.path };
-    return replacementSide === undefined
-      ? invoke('start_comparison', roots)
-      : invoke('replace_comparison', {
-          ...roots,
-          replaceLeft: replacementSide === 0,
-        });
+    if (replacementSide !== undefined)
+      return invoke('replace_comparison', {
+        ...roots,
+        replaceLeft: replacementSide === 0,
+      });
+    return initial
+      ? startNativeComparison(roots, initial)
+      : invoke('start_comparison', roots);
+  }
+  const id = 'browser';
+  const signal = initial?.signal;
+  if (initial) {
+    initial.report({
+      id,
+      phase: 'scanning',
+      left: left.files.size,
+      right: right.files.size,
+    });
+    await comparisonTurn(initial.signal);
   }
   const rows: Row[] = [];
-  const leftDirs = parentFolders(left.files),
-    rightDirs = parentFolders(right.files);
+  const leftDirs = await parentFolders(left.files, signal);
+  const rightDirs = await parentFolders(right.files, signal);
   const info = (f?: File) => f && { size: f.size, modified: f.lastModified };
-  for (const path of [
+  const paths = [
     ...new Set([
       ...left.files.keys(),
       ...right.files.keys(),
       ...leftDirs,
       ...rightDirs,
     ]),
-  ].sort()) {
+  ].sort();
+  const reportMetadata = () =>
+    initial?.report({
+      id,
+      phase: 'metadata',
+      completed: rows.length,
+      total: paths.length,
+    });
+  reportMetadata();
+  for (const path of paths) {
+    if (signal && rows.length % 512 === 0) {
+      if (rows.length) reportMetadata();
+      await comparisonTurn(signal);
+    }
     const a = left.files.get(path),
       b = right.files.get(path);
     const row: Row = {
@@ -217,5 +305,6 @@ export async function startComparison(
           : 'changed';
     rows.push(row);
   }
-  return { id: 'browser', rows };
+  if (rows.length) reportMetadata();
+  return { id, rows };
 }

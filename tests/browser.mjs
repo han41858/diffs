@@ -769,6 +769,7 @@ async function testFolderRefresh(browser) {
             plans: [],
             executions: [],
             delayedSpace: [],
+            cancelled: [],
           };
           window.folderRefreshMock = mock;
           window.addEventListener(
@@ -825,10 +826,13 @@ async function testFolderRefresh(browser) {
                     mock.pending = {
                       resolve: (rows) => resolve({ id, rows }),
                       reject,
+                      report: (phase) =>
+                        args.progress?.onmessage({ id, ...phase }),
                     };
                   });
                 }
                 case 'cancel_comparison':
+                  mock.cancelled.push(args.id);
                   return;
                 case 'refresh_transfer':
                   mock.patches ??= [];
@@ -950,9 +954,9 @@ async function testFolderRefresh(browser) {
         name: '새로 고침',
         exact: true,
       });
-      const progress = page
-        .getByRole('status')
-        .filter({ hasText: /^비교 중…$/ });
+      const progress = page.getByRole('progressbar', {
+        name: '폴더 비교 진행률',
+      });
       const toolbar = page.locator('.folder .tools');
       const bounds = () =>
         Promise.all([toolbar.boundingBox(), list.boundingBox()]);
@@ -997,15 +1001,81 @@ async function testFolderRefresh(browser) {
           initialBox.y + initialBox.height - page.viewportSize().height,
         ) < 1,
       );
+      const statusText = (text) =>
+        initialStatus.getByRole('status').filter({ hasText: text });
+      const cancelScan = initialStatus.getByRole('button', {
+        name: '폴더 비교 취소',
+      });
+      const retryScan = initialStatus.getByRole('button', {
+        name: '폴더 비교 다시 시작',
+      });
+      const report = (phase) =>
+        page.evaluate(
+          (phase) => window.folderRefreshMock.pending.report(phase),
+          phase,
+        );
+      await statusText(/^폴더 탐색 중 · 발견한 파일 0개$/).waitFor();
+      assert.equal(await progress.getAttribute('value'), null);
+      await cancelScan.click();
+      await statusText('폴더 비교를 취소했습니다.').waitFor();
+      await retryScan.click();
+      await page.evaluate(() => {
+        const mock = window.folderRefreshMock;
+        mock.stale = mock.pending;
+        mock.stale.report({ phase: 'started' });
+      });
+      await page.waitForFunction(() => {
+        const mock = window.folderRefreshMock;
+        return mock.calls.length === 2 && mock.cancelled.includes('1');
+      });
+      await report({ phase: 'scanning', left: 12, right: 8 });
+      await statusText(/^폴더 탐색 중 · 발견한 파일 20개$/).waitFor();
+      assert.equal(await progress.getAttribute('value'), null);
+      await report({ phase: 'metadata', completed: 3, total: 8 });
+      await statusText(/^파일 정보 비교 · 3 \/ 8 · 37%$/).waitFor();
+      assert.equal(await progress.getAttribute('value'), '3');
+      assert.equal(await progress.getAttribute('max'), '8');
+      assert.equal(
+        await cancelScan.evaluate((el) => el === document.activeElement),
+        true,
+      );
+      await page.evaluate((rows) => {
+        const { stale } = window.folderRefreshMock;
+        stale.report({ phase: 'scanning', left: 999, right: 999 });
+        stale.resolve(rows);
+      }, initial);
+      await report({ phase: 'metadata', completed: 8, total: 8 });
+      await statusText(/^파일 정보 비교 · 8 \/ 8 · 100%$/).waitFor();
+      assert.equal(await list.count(), 0);
+      await page.getByRole('button', { name: '뒤로 가기' }).click();
+      await page.waitForFunction(() =>
+        window.folderRefreshMock.cancelled.includes('2'),
+      );
+      await settleScan(initial);
+      await page.locator('.zones').waitFor();
+      assert.equal(await list.count(), 0);
+
+      await chooseFolders();
       const initialError = '최초 비교용 폴더를 읽을 수 없습니다.';
       await settleScan(initialError);
-      await page
-        .locator('.zones + [role="alert"]')
+      await initialStatus
+        .getByRole('alert')
         .filter({ hasText: initialError })
         .waitFor();
-      assert.equal(await initialStatus.count(), 0);
       assert.equal(await progress.count(), 0);
       assert.equal(await list.count(), 0);
+      await retryScan.click();
+      await page.waitForFunction(() => window.folderRefreshMock.pending);
+      await report({ phase: 'metadata', completed: 0, total: 0 });
+      await statusText(/^파일 정보 비교 · 0 \/ 0$/).waitFor();
+      assert.equal(await progress.count(), 0);
+      await respond([]);
+      const emptyStatus = page.locator('.folder-status');
+      await emptyStatus
+        .getByRole('status')
+        .filter({ hasText: '두 폴더에 비교할 항목이 없습니다.' })
+        .waitFor();
+      assert.equal(await emptyStatus.getByText(/비교 완료/).count(), 0);
 
       await page.reload();
       await chooseFolders();
@@ -1949,7 +2019,7 @@ async function testProgressiveComparison(browser) {
                 revision: 'saved',
               };
             case 'start_comparison': {
-              mock.starts.push(args);
+              mock.starts.push({ left: args.left, right: args.right });
               const id = String(mock.starts.length);
               const result = {
                 id,
@@ -2121,6 +2191,7 @@ async function testProgressiveComparison(browser) {
       .filter({ hasText: '정밀 비교 중' })
       .waitFor();
     await assertStatusLayout();
+    assert.equal(await status.getByText(/비교 완료/).count(), 0);
     assert.equal(await row('group').locator('b').textContent(), '…');
     const sizes = () => row('group').locator('[id$="-size"]').allTextContents();
     assert.equal(await row('group/nested.txt').count(), 0);
@@ -2268,7 +2339,7 @@ async function testProgressiveComparison(browser) {
     });
     await status
       .getByRole('status')
-      .filter({ hasText: '정밀 비교 완료' })
+      .filter({ hasText: /정밀 비교 완료 · 차이 \d+개 · \d+\.\d초 소요/ })
       .waitFor();
     await assertStatusLayout();
     assert.equal(await row('one.txt').count(), 0);
