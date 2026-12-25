@@ -2143,7 +2143,10 @@ async function testProgressiveComparison(browser) {
     await page.evaluate(() => window.precisionMock.finishCopy());
     await page.waitForFunction(() => window.precisionMock.finishPatch);
     const notice = page.locator('.transfer-notice[data-visible]');
-    await notice.getByText('1개 복사 완료', { exact: true }).waitFor();
+    await notice
+      .getByRole('status')
+      .filter({ hasText: /^1개 복사 완료$/ })
+      .waitFor();
     await assertStatusLayout(notice);
     await page.setViewportSize(viewport);
     await complete('2', old[0].path, 'same');
