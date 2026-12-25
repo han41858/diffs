@@ -45,6 +45,8 @@ const conflict = (item: Choice) => item.exists && !item.directory;
 
 export default function CopyTools({
   selection,
+  rowCount,
+  renameCommand,
   targets,
   recursive,
   filtering,
@@ -61,6 +63,8 @@ export default function CopyTools({
   renderMenu,
 }: {
   selection: Selection;
+  rowCount: number;
+  renameCommand: MenuCommand;
   targets: string[];
   recursive: boolean;
   filtering: boolean;
@@ -243,7 +247,8 @@ export default function CopyTools({
     }
   }
   const blocked = disabled || busy || !!transfer || !!request;
-  const cannotTransfer = blocked || !targets.length;
+  const selectedCount = selection.paths.size;
+  const cannotTransfer = blocked || !selectedCount || !targets.length;
   function start(action: '복사' | '이동') {
     if (cannotTransfer) return;
     onPrepareChange(true);
@@ -262,7 +267,7 @@ export default function CopyTools({
         other={to}
         side={destinationRight ? '왼쪽' : '오른쪽'}
         targets={targets}
-        selected={selection.paths.size}
+        selected={selectedCount}
         filtering={filtering}
         disabled={blocked}
         lock={onPrepareChange}
@@ -271,15 +276,64 @@ export default function CopyTools({
         restoreFocus={restoreFocus}
         renderTrigger={(trash) => (
           <>
-            {selection.paths.size > 0 && (
+            <div
+              className="folder-actions"
+              data-empty={!selectedCount || undefined}
+            >
+              <div
+                className="copy-bar"
+                data-source={destinationRight ? 'left' : 'right'}
+              >
+                {(['복사', '이동'] as const).map((action) => {
+                  const name = `${destination}으로 ${action}`;
+                  return (
+                    <button
+                      key={action}
+                      type="button"
+                      className="copy-action"
+                      disabled={cannotTransfer}
+                      title={name}
+                      aria-label={name}
+                      onClick={() => start(action)}
+                    >
+                      {destinationRight ? `${action} →` : `← ${action}`}
+                    </button>
+                  );
+                })}
+                <span
+                  style={{
+                    inlineSize: `calc(${String(rowCount).length}ch + 3.5em)`,
+                  }}
+                >
+                  {selectedCount}개 선택
+                </span>
+                <button
+                  type="button"
+                  disabled={!selectedCount}
+                  aria-label="복사 선택 해제"
+                  onClick={() => {
+                    clear();
+                    restoreFocus();
+                  }}
+                >
+                  선택 취소
+                </button>
+              </div>
               <button
                 type="button"
-                disabled={trash.disabled}
+                disabled={!selectedCount || renameCommand.disabled}
+                onClick={renameCommand.run}
+              >
+                이름 변경
+              </button>
+              <button
+                type="button"
+                disabled={!selectedCount || trash.disabled}
                 onClick={trash.run}
               >
                 휴지통으로 이동
               </button>
-            )}
+            </div>
             {renderMenu({
               copy: { disabled: cannotTransfer, run: () => start('복사') },
               move: { disabled: cannotTransfer, run: () => start('이동') },
@@ -289,33 +343,6 @@ export default function CopyTools({
           </>
         )}
       />
-      {selection.paths.size > 0 && (
-        <div
-          className="copy-bar"
-          data-source={destinationRight ? 'left' : 'right'}
-        >
-          {(['복사', '이동'] as const).map((action) => {
-            const name = `${destination}으로 ${action}`;
-            return (
-              <button
-                key={action}
-                type="button"
-                className="copy-action"
-                disabled={cannotTransfer}
-                title={name}
-                aria-label={name}
-                onClick={() => start(action)}
-              >
-                {destinationRight ? `${action} →` : `← ${action}`}
-              </button>
-            );
-          })}
-          <span>{selection.paths.size}개 선택</span>
-          <button type="button" onClick={clear} aria-label="복사 선택 해제">
-            선택 취소
-          </button>
-        </div>
-      )}
       {transfer &&
         progressSlot.current &&
         createPortal(<TransferProgress {...transfer} />, progressSlot.current)}

@@ -233,7 +233,7 @@ export async function testCopy(browser, url) {
     );
     assert.equal(await picked(rightB), true);
     await rightB.press('Space');
-    assert.equal(await page.locator('.copy-bar').count(), 0);
+    assert.equal(await page.locator('.copy-bar:visible').count(), 0);
     await rightB.click();
     await cell('오른쪽', 'src/c').click({ modifiers: ['Control'] });
     assert.equal(await picked(rightB), true);
@@ -672,7 +672,9 @@ export async function testCopy(browser, url) {
     await row('src').click();
     await row('src/a').waitFor();
     assert.equal(
-      await page.locator('[data-picked], .copy-bar, .copy-results').count(),
+      await page
+        .locator('[data-picked], .copy-bar:visible, .copy-results')
+        .count(),
       0,
     );
     await page.evaluate(async () => {
