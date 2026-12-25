@@ -57,7 +57,9 @@ impl Folder {
             }
             target.push(part.to_owned());
         }
-        if target_ids.iter().any(|entry| Some(entry) == source_ids.last())
+        if target_ids
+            .iter()
+            .any(|entry| Some(entry) == source_ids.last())
             || target_ids.first() == source_ids.first()
         {
             return Err(super::invalid("자기 자신에게 전송할 수 없습니다."));
@@ -120,7 +122,8 @@ impl Folder {
         }
         let mut prefix = String::new();
         let mut new_leaf = false;
-        for (index, (part, target)) in self.path.split('/').zip(self.target.split('/')).enumerate() {
+        for (index, (part, target)) in self.path.split('/').zip(self.target.split('/')).enumerate()
+        {
             src = src.child(part, false)?;
             if Some(&id(&src.0)?) != self.source_ids.get(index + 1) {
                 return Err(changed_error());

@@ -17,6 +17,8 @@ mod platform;
 #[cfg(windows)]
 #[path = "copy/windows.rs"]
 mod platform;
+#[path = "copy/text.rs"]
+pub mod text;
 use platform::{actual, id, Dir};
 
 #[derive(Debug, PartialEq)]
@@ -265,9 +267,10 @@ fn copy_one(
     let size = expected.size;
     let name = expected.target.rsplit('/').next().unwrap();
     let snapshot = source.metadata()?;
-    let published = destination
-        .ok_or_else(changed_error)?
-        .publish(name, &preview, |temp| {
+    let published = destination.ok_or_else(changed_error)?.publish(
+        name,
+        preview.target_revision.is_some(),
+        |temp| {
             transfer.write(key, &source, &mut *temp, size)?;
             metadata::apply(&snapshot, temp, &mut outcome.notes)?;
             temp.sync_all()?;
@@ -278,7 +281,8 @@ fn copy_one(
                 return Err(changed_error());
             }
             Ok(())
-        })?;
+        },
+    )?;
     Ok(published)
 }
 
@@ -306,12 +310,19 @@ fn ancestors(path: &str) -> impl Iterator<Item = &str> {
     path.match_indices('/').map(|(i, _)| &path[..i])
 }
 
-fn verify_parents(current: &Preview, expected: &Preview, created: &metadata::Created) -> io::Result<()> {
+fn verify_parents(
+    current: &Preview,
+    expected: &Preview,
+    created: &metadata::Created,
+) -> io::Result<()> {
     if !current.parents.starts_with(&expected.parents) {
         return Err(changed_error());
     }
     // Missing ancestors may have appeared only through this batch's mkdirs.
-    for (path, identity) in ancestors(&current.target).zip(current.parents.iter().skip(2)).skip(expected.parents.len() - 2) {
+    for (path, identity) in ancestors(&current.target)
+        .zip(current.parents.iter().skip(2))
+        .skip(expected.parents.len() - 2)
+    {
         if !created.contains(path, identity)? {
             return Err(changed_error());
         }
@@ -456,12 +467,15 @@ fn execute(
                             item.status = "moved";
                             item.published = true;
                         }
-                        Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => item.status = "skipped",
+                        Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => {
+                            item.status = "skipped"
+                        }
                         Err(e) => item.fail(e),
                     }
                 }
                 if item.status == "skipped" {
-                    item.notes.push("원본 폴더에 전송하지 않은 항목이 있어 폴더를 유지했습니다.".into());
+                    item.notes
+                        .push("원본 폴더에 전송하지 않은 항목이 있어 폴더를 유지했습니다.".into());
                 }
             }
             if item.status != "moved" {

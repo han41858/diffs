@@ -394,6 +394,9 @@ for (const file of [
       assert.equal(job.concurrency.queue, 'max');
     }
     if (id === 'reconcile') {
+      assert.deepEqual(caller.on.issues, {
+        types: ['closed', 'reopened', 'edited', 'unlabeled'],
+      });
       assert.equal(caller.on.schedule, undefined);
       assert.equal(caller.on.pull_request_target, undefined);
       assert.deepEqual(caller.on.push, { branches: [policy.base] });
@@ -411,6 +414,7 @@ for (const file of [
         job.if.replace(/\s+/g, ' ').trim(),
         "github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && " +
           'github.ref_protected && ' +
+          "(github.event_name != 'issues' || github.event.action != 'unlabeled' || github.event.label.name == 'ai:stop') && " +
           "(github.event_name != 'push' || github.event.deleted == false) && " +
           "(github.event_name != 'workflow_run' || " +
           '(github.event.workflow_run.head_repository.full_name == github.repository && ' +

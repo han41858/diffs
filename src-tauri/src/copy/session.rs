@@ -130,6 +130,31 @@ impl CompareRequest {
 }
 
 impl Copies {
+    pub fn replace_comparison(
+        copies: &Mutex<Self>,
+        left: &Path,
+        right: &Path,
+        replace_left: bool,
+    ) -> Result<ComparisonResult, String> {
+        crate::validate_folder_path(if replace_left { left } else { right })?;
+        // A failed scan must not retire the live precision session or baseline.
+        let mut pair = comparison_pair(left, right);
+        let comparison = Comparison::scan(left, right, &|| Ok(()))?;
+        record_rows(&mut pair, &comparison.rows);
+        let rows = comparison.rows.clone();
+        let mut copies = copies.lock().map_err(|_| "복사 상태를 읽을 수 없습니다.")?;
+        let request = copies.comparisons.begin()?;
+        request.if_current(|active| {
+            copies.reset_comparison();
+            copies.pair = Some(pair);
+            *active = Some(Arc::new(comparison));
+        })?;
+        Ok(ComparisonResult {
+            id: request.id(),
+            rows,
+        })
+    }
+
     pub fn comparisons(&self) -> CompareSessions {
         self.comparisons.clone()
     }
@@ -201,7 +226,8 @@ impl Copies {
                 match check_folder(src, dest, &mut choice) {
                     Ok(folder) => {
                         choice.exists = folder.target_revision.is_some();
-                        choice.parents = missing_parents(&choice.target, folder.target_ids.len() - 1);
+                        choice.parents =
+                            missing_parents(&choice.target, folder.target_ids.len() - 1);
                         folders.push(folder);
                     }
                     Err(error) => choice.error = Some(error),
@@ -230,7 +256,8 @@ impl Copies {
             .collect();
         let mut rejected = HashSet::new();
         for choice in &mut files {
-            if choice.error.is_none() && ancestors(&choice.path).any(|p| failed_folders.contains(p)) {
+            if choice.error.is_none() && ancestors(&choice.path).any(|p| failed_folders.contains(p))
+            {
                 choice.error = Some("상위 폴더의 전송 경로를 확인할 수 없습니다.".into());
             }
             if choice.error.is_some() {

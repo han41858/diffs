@@ -13,12 +13,21 @@ use windows_sys::Win32::Storage::FileSystem::*;
 
 pub struct Dir(pub File, PathBuf, Vec<Arc<File>>);
 
-pub fn id(f: &File) -> io::Result<String> {
+fn file_info(f: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: file owns the handle and the output struct lives through the call.
     if unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut info) } == 0 {
         return Err(io::Error::last_os_error());
     }
+    Ok(info)
+}
+
+pub(super) fn link_count(f: &File) -> io::Result<u32> {
+    Ok(file_info(f)?.nNumberOfLinks)
+}
+
+pub fn id(f: &File) -> io::Result<String> {
+    let info = file_info(f)?;
     Ok(format!(
         "{}:{}:{}",
         info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow
@@ -73,7 +82,7 @@ fn checked(path: &Path, dir: bool, writable: bool) -> io::Result<File> {
             .access_mode(FILE_READ_ATTRIBUTES | if writable { FILE_WRITE_ATTRIBUTES } else { 0 })
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
     } else {
-        options.read(true);
+        options.read(true).write(writable);
     }
     let file = options.open(path)?;
     let m = file.metadata()?;
@@ -129,6 +138,9 @@ impl Dir {
     pub fn file(&self, name: &str) -> io::Result<File> {
         checked(&self.1.join(name), false, false)
     }
+    pub(super) fn writable_file(&self, name: &str) -> io::Result<File> {
+        checked(&self.1.join(name), false, true)
+    }
     pub fn remove_file(&self, name: &str, expected: &str) -> io::Result<()> {
         self.remove(name, expected, false)
     }
@@ -144,8 +156,16 @@ impl Dir {
             .open(self.1.join(name))?;
         let metadata = file.metadata()?;
         if metadata.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE) != 0
-            || (if directory { !metadata.is_dir() } else { !metadata.is_file() })
-            || (if directory { id(&file)? } else { revision(&file)? }) != expected
+            || (if directory {
+                !metadata.is_dir()
+            } else {
+                !metadata.is_file()
+            })
+            || (if directory {
+                id(&file)?
+            } else {
+                revision(&file)?
+            }) != expected
         {
             return Err(super::changed_error());
         }
@@ -168,7 +188,7 @@ impl Dir {
     pub fn publish(
         &self,
         name: &str,
-        preview: &super::Preview,
+        replace: bool,
         write: impl FnOnce(&mut File) -> io::Result<()>,
     ) -> io::Result<File> {
         use std::os::windows::ffi::OsStrExt;
@@ -194,7 +214,7 @@ impl Dir {
             };
             let old = wide(tmp.path());
             let new = wide(&self.1.join(name));
-            let flags = if preview.target_revision.is_some() {
+            let flags = if replace {
                 MOVEFILE_REPLACE_EXISTING
             } else {
                 0

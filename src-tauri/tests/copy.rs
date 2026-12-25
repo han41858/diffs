@@ -850,7 +850,10 @@ fn scoped_folder_move_updates_every_path_and_retains_unapproved_content() {
     let result = copies
         .execute(plan.id, set(&[]), &Control::default(), |_| {})
         .unwrap();
-    assert_eq!(result.iter().filter(|item| item.status == "moved").count(), 3);
+    assert_eq!(
+        result.iter().filter(|item| item.status == "moved").count(),
+        3
+    );
     assert_eq!(fs::read(a.join("tree/excluded")).unwrap(), b"source");
     assert!(!b.join("tree/excluded").exists());
     assert_eq!(fs::read(a.join("tree/conflict")).unwrap(), b"source");
@@ -858,13 +861,20 @@ fn scoped_folder_move_updates_every_path_and_retains_unapproved_content() {
     assert!(!a.join("tree/deep").exists());
     assert_eq!(fs::read(b.join("tree/deep/file")).unwrap(), b"source");
     assert_eq!(
-        fs::metadata(b.join("tree/deep/empty")).unwrap().modified().unwrap(),
+        fs::metadata(b.join("tree/deep/empty"))
+            .unwrap()
+            .modified()
+            .unwrap(),
         modified
     );
     let patch = copies.refresh_transfer(plan.id, &a, &b).unwrap();
     assert!(patch.errors.is_empty());
     assert_eq!(
-        patch.rows.iter().map(|row| row.path.as_str()).collect::<Vec<_>>(),
+        patch
+            .rows
+            .iter()
+            .map(|row| row.path.as_str())
+            .collect::<Vec<_>>(),
         ["tree", "tree/deep", "tree/deep/empty", "tree/deep/file"]
     );
     // Reuse the patched baseline in the opposite direction. Only the nested
@@ -875,7 +885,10 @@ fn scoped_folder_move_updates_every_path_and_retains_unapproved_content() {
     assert_eq!(reverse.files[0].error, None);
     assert_eq!(reverse.files[0].parents, ["tree/deep"]);
     assert_eq!(
-        copies.execute(reverse.id, set(&[]), &Control::default(), |_| {}).unwrap()[0].status,
+        copies
+            .execute(reverse.id, set(&[]), &Control::default(), |_| {})
+            .unwrap()[0]
+            .status,
         "copied"
     );
     assert!(a.join("tree/deep/empty").is_dir());
@@ -908,7 +921,9 @@ fn cancelled_folder_move_and_replaced_source_preserve_originals() {
     std::os::unix::fs::symlink(a.join("saved"), a.join("dir")).unwrap();
     #[cfg(windows)]
     fs::create_dir(a.join("dir")).unwrap();
-    let output = copies.execute(id, set(&[]), &Control::default(), |_| {}).unwrap();
+    let output = copies
+        .execute(id, set(&[]), &Control::default(), |_| {})
+        .unwrap();
     assert!(output.iter().all(|item| item.status == "failed"));
     assert_eq!(fs::read(a.join("saved/file")).unwrap(), b"original");
     assert!(!b.join("dir/file").exists());
