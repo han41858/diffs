@@ -2232,8 +2232,9 @@ async function testFolderPathChanges(browser) {
     await setGlob(page, 'Exclude', '**/skip.ts');
     await button('왼쪽 크기 정렬').click();
     await button('왼쪽 크기 정렬, 오름차순').click();
-    await button('모두 접기').click();
     const nested = page.locator('[data-row-path="src/nested.ts"]');
+    await nested.waitFor();
+    await page.locator('[data-row-path="src"] [data-folder-toggle]').click();
     assert.equal(await nested.count(), 0);
 
     await left.press('Enter');
@@ -2543,6 +2544,10 @@ try {
   const leaf = page.locator('button[title="dist/nested/out.ts"]');
   await dist.waitFor();
   assert.equal(
+    await page.getByRole('button', { name: /^모두 (펼치기|접기)$/ }).count(),
+    0,
+  );
+  assert.equal(
     await page
       .locator('.folder-capacity')
       .getByText('여유 공간 확인 불가', { exact: true })
@@ -2648,15 +2653,19 @@ try {
   );
   await nested.press('ArrowLeft');
   assert.equal(await leaf.count(), 0);
-  await page.getByText('모두 펼치기').click();
+  await nested.locator('.left [data-folder-toggle]').click();
   assert.equal(await leaf.count(), 1);
-  await page.getByText('모두 접기').click();
+  await nested.press('ArrowLeft');
+  assert.equal(await leaf.count(), 0);
+  await dist.press('ArrowLeft');
   assert.equal(await nested.count(), 0);
   await dist.press('Enter');
+  assert.equal(await nested.getAttribute('aria-expanded'), 'false');
   await setGlob(page, 'Include', '**/out.ts');
   await leaf.waitFor();
   await setGlob(page, 'Include', '\n \n');
   assert.equal(await nested.getAttribute('aria-expanded'), 'false');
+  assert.equal(await leaf.count(), 0);
   assert.equal(await page.locator('button[title="binary"]').count(), 1);
   await dist.click();
   await page.locator('button[title="binary"]').dblclick();
