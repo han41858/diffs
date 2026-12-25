@@ -5,7 +5,8 @@ edition = "2021"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-build"]
+native-trash = []
+desktop = ["native-trash", "dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-build"]
 
 [[bin]]
 name = "diffs"
@@ -26,9 +27,12 @@ getrandom = "0.4"
 [target.'cfg(windows)'.dependencies]
 tempfile = "3"
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_UI_Input_KeyboardAndMouse"] }
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+windows-core = "0.62"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSEvent"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSFileManager", "NSURL", "NSString", "NSError"] }
 
 [dev-dependencies]
 tempfile = "3"
