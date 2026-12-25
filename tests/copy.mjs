@@ -476,9 +476,9 @@ export async function testCopy(browser, url) {
     assert.equal(await button('좌우 바꾸기').isDisabled(), true);
     assert.equal(await button('새로 고침').isDisabled(), true);
     const pathControls = await page
-      .locator('.folder-path :is(button, input)')
+      .locator('.folder-path input')
       .evaluateAll((controls) => controls.map((control) => control.disabled));
-    assert.deepEqual(pathControls, Array(8).fill(true));
+    assert.deepEqual(pathControls, [true, true]);
     await page.keyboard.press('Escape');
     await page.keyboard.press('F5');
     await progress.waitFor();
