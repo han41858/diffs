@@ -120,7 +120,9 @@ impl Copies {
         let mut entry = parent
             .check_rename_source(name, directory, expected)
             .map_err(describe_error)?;
-        let absolute = source.root.join(key);
+        // Comparison keys always use '/', but the shell and clipboard need native paths.
+        let mut absolute = source.root.clone();
+        absolute.extend(key.split('/'));
         if opening {
             let extension = absolute
                 .extension()

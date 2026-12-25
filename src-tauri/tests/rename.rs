@@ -36,7 +36,14 @@ fn entry_handoff_checks_orientation_membership_type_and_revision() {
             Ok(path.to_path_buf())
         })
     };
-    assert_eq!(check(1, document, true).unwrap(), right.join(document));
+    // Path equality on Windows can mask mixed separators. Check the exact OS string.
+    let expected = right.join("docs").join("a & b.txt");
+    for opening in [true, false] {
+        let actual = check(1, document, opening).unwrap();
+        assert_eq!(actual.as_os_str(), expected.as_os_str());
+        #[cfg(windows)]
+        assert!(actual.to_string_lossy().ends_with(r"\docs\a & b.txt"));
+    }
     assert_eq!(check(1, "docs", false).unwrap(), right.join("docs"));
     assert!(check(0, document, true).is_err());
     assert!(check(2, document, true).is_err());
