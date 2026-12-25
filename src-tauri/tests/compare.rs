@@ -72,7 +72,10 @@ fn failed_replacement_keeps_the_previous_session_and_transfer_baseline() {
 
     let next = Copies::replace_comparison(&copies, &new, &right, true).unwrap();
     assert!(sessions.resolve(&previous.id, "item").is_err());
-    assert_eq!(sessions.resolve(&next.id, "item").unwrap().row.status, "same");
+    assert_eq!(
+        sessions.resolve(&next.id, "item").unwrap().row.status,
+        "same"
+    );
 }
 
 #[test]
