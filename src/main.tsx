@@ -840,14 +840,6 @@ function Listing({
       anchor.current = null;
     setSelection({ side, paths });
   }
-  const folders = useMemo(
-    () => rows.filter((r) => r.left_dir || r.right_dir).map((r) => r.path),
-    [rows],
-  );
-  function expandAll(value: boolean) {
-    if (filtering) setCollapsed(new Set(value ? [] : folders));
-    else setOpen(new Set(value ? folders : []));
-  }
   function restoreListFocus() {
     const cell = selectedRow.current?.querySelector<HTMLElement>(
       `[data-source="${selection.side}"]`,
@@ -1095,12 +1087,6 @@ function Listing({
           />
         )}
         <span className="spacer" />
-        {folders.length > 0 && (
-          <>
-            <button onClick={() => expandAll(true)}>모두 펼치기</button>
-            <button onClick={() => expandAll(false)}>모두 접기</button>
-          </>
-        )}
         {native && (
           <button
             type="button"

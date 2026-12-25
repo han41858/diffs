@@ -1361,7 +1361,7 @@ async function testFolderRefresh(browser) {
         assert.equal(await mixed.isVisible(), true);
 
         const detailButton = notice.getByRole('button', { name: '상세 보기' });
-        await page.getByRole('button', { name: '복사 선택 해제' }).focus();
+        await page.getByRole('button', { name: '휴지통으로 이동' }).focus();
         await page.keyboard.press('Tab');
         const isFocused = (locator) =>
           locator.evaluate((element) => element === document.activeElement);
@@ -1460,7 +1460,7 @@ async function testFolderRefresh(browser) {
         const editor = globEditor(page, 'Exclude');
         assert.equal(await hitTest(editor), true);
         await editor.press('Escape');
-        assert.equal(await focused(excludeButton), true);
+        assert.equal(await isFocused(excludeButton), true);
         const statusButton = toolbar.getByRole('button', { name: /^상태:/ });
         await statusButton.press('ArrowDown');
         const currentStatus = page.getByRole('menuitemradio', {
@@ -1468,7 +1468,7 @@ async function testFolderRefresh(browser) {
         });
         assert.equal(await hitTest(currentStatus), true);
         await currentStatus.press('Escape');
-        assert.equal(await focused(statusButton), true);
+        assert.equal(await isFocused(statusButton), true);
 
         await swap.click();
         await row('src').locator('button.right').click();
@@ -2251,8 +2251,9 @@ async function testFolderPathChanges(browser) {
     await setGlob(page, 'Exclude', '**/skip.ts');
     await button('왼쪽 크기 정렬').click();
     await button('왼쪽 크기 정렬, 오름차순').click();
-    await button('모두 접기').click();
     const nested = page.locator('[data-row-path="src/nested.ts"]');
+    await nested.waitFor();
+    await page.locator('[data-row-path="src"] [data-folder-toggle]').click();
     assert.equal(await nested.count(), 0);
 
     await button('왼쪽 폴더 선택').click();
@@ -2561,6 +2562,10 @@ try {
   const leaf = page.locator('button[title="dist/nested/out.ts"]');
   await dist.waitFor();
   assert.equal(
+    await page.getByRole('button', { name: /^모두 (펼치기|접기)$/ }).count(),
+    0,
+  );
+  assert.equal(
     await page
       .locator('.folder-capacity')
       .getByText('여유 공간 확인 불가', { exact: true })
@@ -2666,15 +2671,19 @@ try {
   );
   await nested.press('ArrowLeft');
   assert.equal(await leaf.count(), 0);
-  await page.getByText('모두 펼치기').click();
+  await nested.locator('.left [data-folder-toggle]').click();
   assert.equal(await leaf.count(), 1);
-  await page.getByText('모두 접기').click();
+  await nested.press('ArrowLeft');
+  assert.equal(await leaf.count(), 0);
+  await dist.press('ArrowLeft');
   assert.equal(await nested.count(), 0);
   await dist.press('Enter');
+  assert.equal(await nested.getAttribute('aria-expanded'), 'false');
   await setGlob(page, 'Include', '**/out.ts');
   await leaf.waitFor();
   await setGlob(page, 'Include', '\n \n');
   assert.equal(await nested.getAttribute('aria-expanded'), 'false');
+  assert.equal(await leaf.count(), 0);
   assert.equal(await page.locator('button[title="binary"]').count(), 1);
   await dist.click();
   await page.locator('button[title="binary"]').dblclick();

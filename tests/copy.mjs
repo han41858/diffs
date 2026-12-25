@@ -865,7 +865,17 @@ export async function testCopy(browser, url) {
       },
     );
     await button('복사 선택 해제').click();
-    assert.equal(await rename.isDisabled(), true);
+    assert.equal(
+      await page
+        .getByRole('button', {
+          name: '이름 변경',
+          exact: true,
+          includeHidden: true,
+        })
+        .isDisabled(),
+      true,
+    );
+    assert.equal(await rename.count(), 0);
     await row('src').press('ArrowRight');
     const file = cell('왼쪽', 'src/b');
     await renamed.click();
