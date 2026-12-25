@@ -14,6 +14,7 @@ import {
 } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import {
@@ -379,6 +380,7 @@ function sortLabel(side: TreeSort['side'], column: TreeSort['column']) {
 function Listing({
   roots,
   rows,
+  partial,
   failedPaths,
   active,
   settings,
@@ -402,6 +404,7 @@ function Listing({
 }: {
   roots: [string, string];
   rows: Row[];
+  partial: boolean;
   failedPaths: ReadonlySet<string>;
   active: boolean;
   settings: FolderSettings;
@@ -721,15 +724,16 @@ function Listing({
   const tree = useMemo(() => {
     const inputSort =
       sort && swapped ? { ...sort, side: opposite(sort.side) } : sort;
-    return buildTree(rows, inputSort, failedPaths);
-  }, [rows, sort, swapped, failedPaths]);
+    return buildTree(rows, inputSort, failedPaths, partial);
+  }, [rows, sort, swapped, failedPaths, partial]);
   const [open, setOpen] = useState(() => {
     const parents = new Set<string>();
     if (
       lastFile &&
-      rows.some(
-        (row) => row.path === lastFile && !row.left_dir && !row.right_dir,
-      )
+      (partial ||
+        rows.some(
+          (row) => row.path === lastFile && !row.left_dir && !row.right_dir,
+        ))
     ) {
       for (
         let i = lastFile.indexOf('/');
@@ -767,6 +771,7 @@ function Listing({
   }
   const empty = useMemo(() => {
     const paths = { left: new Set<string>(), right: new Set<string>() };
+    if (partial) return paths;
     for (const node of visibleRows(tree, () => true)) {
       if (!node.folder || node.error) continue;
       for (const side of ['left', 'right'] as const) {
@@ -781,7 +786,7 @@ function Listing({
       }
     }
     return paths;
-  }, [tree]);
+  }, [tree, partial]);
   const filtered = useMemo(() => {
     if (!filtering) return tree;
     try {
@@ -791,6 +796,7 @@ function Listing({
       return filterTree(
         tree,
         (r) =>
+          !(partial && (r.left_dir || r.right_dir)) &&
           (filterMode === 'all' ||
             (filterMode === 'diff'
               ? ['left', 'right', 'changed', 'pending'].includes(r.status)
@@ -802,7 +808,7 @@ function Listing({
     } catch {
       return null;
     }
-  }, [filterMode, tree, includes, excludes, filtering, empty]);
+  }, [filterMode, tree, includes, excludes, filtering, empty, partial]);
   const { targets, recursive, selectedBytes } = useMemo(() => {
     const { side, paths } = selection;
     const eligible = new Set<string>();
@@ -900,7 +906,7 @@ function Listing({
   const entryRequest = useRef(0);
   const commandsBlocked = !active || busy || preparing || transferring;
   function menuEligible(row: Row, side: Selection['side']) {
-    return native && !row.error && canSelect(row, side);
+    return native && !partial && !row.error && canSelect(row, side);
   }
   const contextRow =
     menu &&
@@ -1164,7 +1170,7 @@ function Listing({
           </button>
         )}
         <span className="folder-count">
-          {visible.length} / {rows.length}개
+          {visible.length} / {rows.length}개{partial && ' (준비된 목록)'}
         </span>
       </div>
       <section
@@ -1214,7 +1220,11 @@ function Listing({
         {!filtered ? (
           <p role="alert">잘못된 glob 패턴입니다.</p>
         ) : !filtered.length ? (
-          <p>표시할 파일이 없습니다.</p>
+          <p>
+            {partial
+              ? '준비된 항목 중 필터와 일치하는 파일을 기다리는 중입니다.'
+              : '표시할 파일이 없습니다.'}
+          </p>
         ) : (
           visible.map((r, index) => {
             const selectable =
@@ -1461,7 +1471,15 @@ function Listing({
                         {bytes !== undefined && (
                           <span id={`${metadataId}-size`}>
                             {bytes === null ? (
-                              <abbr title="폴더 크기 확인 불가">—</abbr>
+                              <abbr
+                                title={
+                                  partial
+                                    ? '폴더 크기 집계 대기'
+                                    : '폴더 크기 확인 불가'
+                                }
+                              >
+                                —
+                              </abbr>
                             ) : (
                               capacity(bytes)
                             )}
@@ -1477,12 +1495,16 @@ function Listing({
                   })}
                   <b
                     title={
-                      r.waiting
-                        ? status === 'pending'
-                          ? pendingLabel
-                          : `${r.error || modes[status]} · ${pendingLabel}`
-                        : r.error ||
-                          (status === 'pending' ? pendingLabel : modes[status])
+                      partial && r.folder
+                        ? '폴더 상태 집계 대기'
+                        : r.waiting
+                          ? status === 'pending'
+                            ? pendingLabel
+                            : `${r.error || modes[status]} · ${pendingLabel}`
+                          : r.error ||
+                            (status === 'pending'
+                              ? pendingLabel
+                              : modes[status])
                     }
                   >
                     {glyph[status]}
@@ -1518,7 +1540,7 @@ function Listing({
             {entryNotice.text}
           </p>
         )}
-        {precisionProgress.total > 0 ? (
+        {partial ? null : precisionProgress.total > 0 ? (
           <div className="precision-progress">
             <span role="status">
               {precisionLabel}
@@ -1584,11 +1606,14 @@ function App() {
   const [initialProgress, setInitialProgress] = useState<
     ComparisonProgress | 'cancelled' | null
   >(null);
+  const [partialRows, setPartialRows] = useState<Row[] | null>(null);
+  const listingRows = rows ?? partialRows;
   const initialWork = useRef<AbortController | null>(null);
   const initialRegistration = useRef<Promise<void> | null>(null);
   const stopInitialScan = useCallback(() => {
     initialWork.current?.abort();
     initialWork.current = null;
+    setPartialRows(null);
   }, []);
   const busy = pending !== null;
   const [transferring, setTransferring] = useState(false);
@@ -1952,16 +1977,43 @@ function App() {
               initialRegistration.current = null;
             release();
           };
+          let frame: number | undefined;
+          let queued: Row[] = [];
+          let latest: ComparisonProgress;
+          const current = () =>
+            id === generation.current && !initial.signal.aborted;
           try {
             return await startComparison(left, right, undefined, {
               signal: initial.signal,
               report: (event) => {
                 registered();
-                if (id === generation.current && !initial.signal.aborted)
+                if (!current()) return;
+                if (event.phase !== 'metadata' || !event.rows?.length) {
                   setInitialProgress(event);
+                  return;
+                }
+                const { rows: batch, ...progress } = event;
+                latest = progress;
+                queued.push(...batch);
+                if (frame !== undefined) return;
+                frame = window.requestAnimationFrame(() => {
+                  frame = undefined;
+                  if (!current()) return;
+                  const batch = queued;
+                  queued = [];
+                  // Keep the anchor snapshot and the corresponding commit together.
+                  precisionView.current?.beforeBatch();
+                  flushSync(() => {
+                    setPartialRows((previous) =>
+                      previous ? previous.concat(batch) : batch,
+                    );
+                    setInitialProgress(latest);
+                  });
+                });
               },
             });
           } finally {
+            if (frame !== undefined) window.cancelAnimationFrame(frame);
             registered();
           }
         })();
@@ -1986,6 +2038,7 @@ function App() {
           0,
         );
         refresh?.beforeReplace();
+        if (initial) precisionView.current?.beforeBatch();
         if (refresh) fail('');
         if (total) {
           precision.current = new PrecisionQueue(
@@ -2054,8 +2107,10 @@ function App() {
         fail(String(e));
       }
     } finally {
-      if (initial && initialWork.current === initial)
+      if (initial && initialWork.current === initial) {
         initialWork.current = null;
+        setPartialRows(null);
+      }
       if (patchLock.current === id) {
         patchLock.current = null;
         updatePrecisionGate();
@@ -2448,6 +2503,64 @@ function App() {
         </div>
       )}
       {detail && feedback}
+      {listingRows && (
+        <div className="folder" hidden={detail}>
+          <Listing
+            key={listingRevision}
+            roots={[pair[0]!.path, pair[1]!.path]}
+            rows={listingRows}
+            partial={!rows}
+            failedPaths={failedPaths}
+            active={!detail}
+            settings={settings}
+            swapped={swapped}
+            configure={configure}
+            sort={sort}
+            setSort={setSort}
+            busy={!rows || busy || savingText || pathChanging}
+            transferring={transferring}
+            onTransferChange={onTransferChange}
+            onPrepareChange={onPrepareChange}
+            precisionView={precisionView}
+            precisionProgress={precisionProgress}
+            cancelPrecision={stopPrecision}
+            rename={renameEntry}
+            preparing={preparing}
+            inspectEntry={inspectEntry}
+            feedback={rows ? feedback : null}
+            refresh={(beforeReplace, transferId) =>
+              void run(pair[0]!, pair[1]!, '', {
+                swapped,
+                beforeReplace,
+                transferId,
+              })
+            }
+            show={(r) => {
+              if (
+                busy ||
+                detail ||
+                saveLock.current ||
+                mutationLocked() ||
+                pathLock.current
+              )
+                return;
+              if (r.error) return fail(r.error);
+              if (imageType(r.path) && (r.left || r.right)) {
+                generation.current++;
+                setPending(null);
+                fail('');
+                setKey(r.path);
+                configure((old) => ({ ...old, lastFile: r.path }));
+                setImage([r.left ? pair[0] : null, r.right ? pair[1] : null]);
+                return;
+              }
+              if (!r.left || !r.right)
+                return fail('양쪽에 파일이 있어야 열 수 있습니다.');
+              void run(pair[0]!, pair[1]!, r.path);
+            }}
+          />
+        </div>
+      )}
       {initialFolders && (
         <div className="folder-status initial-folder-status">
           {feedback}
@@ -2488,63 +2601,6 @@ function App() {
               {scanningFolders ? '폴더 비교 취소' : '폴더 비교 다시 시작'}
             </button>
           </div>
-        </div>
-      )}
-      {rows && (
-        <div className="folder" hidden={detail}>
-          <Listing
-            key={listingRevision}
-            roots={[pair[0]!.path, pair[1]!.path]}
-            rows={rows}
-            failedPaths={failedPaths}
-            active={!detail}
-            settings={settings}
-            swapped={swapped}
-            configure={configure}
-            sort={sort}
-            setSort={setSort}
-            busy={busy || savingText || pathChanging}
-            transferring={transferring}
-            onTransferChange={onTransferChange}
-            onPrepareChange={onPrepareChange}
-            precisionView={precisionView}
-            precisionProgress={precisionProgress}
-            cancelPrecision={stopPrecision}
-            rename={renameEntry}
-            preparing={preparing}
-            inspectEntry={inspectEntry}
-            feedback={feedback}
-            refresh={(beforeReplace, transferId) =>
-              void run(pair[0]!, pair[1]!, '', {
-                swapped,
-                beforeReplace,
-                transferId,
-              })
-            }
-            show={(r) => {
-              if (
-                busy ||
-                detail ||
-                saveLock.current ||
-                mutationLocked() ||
-                pathLock.current
-              )
-                return;
-              if (r.error) return fail(r.error);
-              if (imageType(r.path) && (r.left || r.right)) {
-                generation.current++;
-                setPending(null);
-                fail('');
-                setKey(r.path);
-                configure((old) => ({ ...old, lastFile: r.path }));
-                setImage([r.left ? pair[0] : null, r.right ? pair[1] : null]);
-                return;
-              }
-              if (!r.left || !r.right)
-                return fail('양쪽에 파일이 있어야 열 수 있습니다.');
-              void run(pair[0]!, pair[1]!, r.path);
-            }}
-          />
         </div>
       )}
       {image && (
