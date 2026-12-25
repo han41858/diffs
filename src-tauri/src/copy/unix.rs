@@ -71,6 +71,10 @@ impl Dir {
     pub fn file(&self, name: &str) -> io::Result<File> {
         Ok(fs::openat(&self.0, name, FLAGS, Mode::empty())?.into())
     }
+    pub(super) fn writable_file(&self, name: &str) -> io::Result<File> {
+        let flags = (FLAGS - OFlags::RDONLY) | OFlags::WRONLY;
+        Ok(fs::openat(&self.0, name, flags, Mode::empty())?.into())
+    }
     pub fn remove_file(&self, name: &str, expected: &str) -> io::Result<()> {
         let current = self.file(name)?;
         if super::revision(&current)? != expected {
@@ -84,10 +88,9 @@ impl Dir {
     pub fn publish(
         &self,
         name: &str,
-        preview: &super::Preview,
+        replace: bool,
         write: impl FnOnce(&mut File) -> io::Result<()>,
     ) -> io::Result<File> {
-        let replace = preview.target_revision.is_some();
         let random = getrandom::u64().map_err(|_| io::Error::other("임시 이름 생성 실패"))?;
         let temp = format!(".diffs-{random:016x}.tmp");
         let mut file: File = fs::openat(

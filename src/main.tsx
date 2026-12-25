@@ -12,6 +12,7 @@ import {
   type RefObject,
 } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { createRoot } from 'react-dom/client';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import {
@@ -35,6 +36,8 @@ import {
   read,
   resolveComparison,
   startComparison,
+  textTarget,
+  type TextSnapshot,
   type Source,
   type Row,
 } from './files';
@@ -57,7 +60,7 @@ import {
   remember,
   type FolderSettings,
 } from './recent';
-import type { TextFile } from './Text';
+import type { TextFile, TextSide } from './Text';
 import './style.css';
 const Text = lazy(() => import('./Text'));
 type Pair = [Source | null, Source | null];
@@ -1131,6 +1134,14 @@ function App() {
   const [pending, setPending] = useState<'compare' | 'refresh' | null>(null);
   const busy = pending !== null;
   const [transferring, setTransferring] = useState(false);
+  const [savingText, setSavingText] = useState(false);
+  const saveLock = useRef(false);
+  const dirtyText = useRef(false);
+  const leaveDialog = useRef<HTMLDialogElement>(null);
+  const leaveAction = useRef<(() => void) | null>(null);
+  const reportDirty = useCallback((dirty: boolean) => {
+    dirtyText.current = dirty;
+  }, []);
   const transferLock = useRef(false);
   const prepareLock = useRef(false);
   const patchLock = useRef<number | null>(null);
@@ -1149,7 +1160,10 @@ function App() {
   }, []);
   function updatePrecisionGate() {
     precision.current?.pause(
-      prepareLock.current || transferLock.current || patchLock.current !== null,
+      prepareLock.current ||
+        transferLock.current ||
+        saveLock.current ||
+        patchLock.current !== null,
     );
   }
   function onTransferChange(active: boolean) {
@@ -1167,15 +1181,60 @@ function App() {
   const [hover, setHover] = useState(-1);
   const generation = useRef(0);
   const home = !rows && !detail;
-  const setSide = useCallback((i: number, s: Source | null) => {
-    if (transferLock.current) return;
-    setPicker(-1);
-    fail('');
-    setInput(({ pair: old }) => ({
-      pair: i === 0 ? [s, old[1]] : [old[0], s],
-      initialSettings: defaultSettings,
-    }));
+  const requestLeave = useCallback((action: () => void) => {
+    if (
+      saveLock.current ||
+      transferLock.current ||
+      prepareLock.current ||
+      leaveDialog.current?.open
+    )
+      return;
+    if (!dirtyText.current) {
+      action();
+      return;
+    }
+    leaveAction.current = action;
+    leaveDialog.current?.showModal();
   }, []);
+  function finishLeave(discard: boolean) {
+    const action = leaveAction.current;
+    leaveAction.current = null;
+    leaveDialog.current?.close();
+    if (discard) action?.();
+  }
+  useEffect(() => {
+    if (!native) return;
+    let active = true;
+    const subscription = listen('diffs-exit-requested', () => {
+      if (active)
+        requestLeave(() => {
+          void invoke('approve_exit').catch((err) => fail(String(err)));
+        });
+    });
+    void subscription.catch((err) => {
+      if (active) fail('종료 확인을 준비하지 못했습니다: ' + String(err));
+    });
+    return () => {
+      active = false;
+      void subscription.then(
+        (unlisten) => unlisten(),
+        () => {},
+      );
+    };
+  }, [requestLeave]);
+  const setSide = useCallback(
+    (i: number, s: Source | null) => {
+      requestLeave(() => {
+        setPicker(-1);
+        fail('');
+        setInput(({ pair: old }) => ({
+          pair: i === 0 ? [s, old[1]] : [old[0], s],
+          initialSettings: defaultSettings,
+        }));
+      });
+    },
+    [requestLeave],
+  );
   const applyDrop = useCallback(
     (i: number, [first, second]: Source[]) => {
       if (transferLock.current) return;
@@ -1183,10 +1242,12 @@ function App() {
       if (!second) return setSide(i, first);
       const error = pairError(first, second);
       if (error) throw Error(error);
-      setPicker(-1);
-      setInput({ pair: [first, second], initialSettings: defaultSettings });
+      requestLeave(() => {
+        setPicker(-1);
+        setInput({ pair: [first, second], initialSettings: defaultSettings });
+      });
     },
-    [setSide],
+    [requestLeave, setSide],
   );
   useEffect(() => {
     if (!native || initialRecent.warning || recent === initialRecent.items)
@@ -1380,8 +1441,8 @@ function App() {
         if (id === generation.current) {
           setKey(path);
           setText([
-            { name: fileName(a, path), value: values[0] },
-            { name: fileName(b, path), value: values[1] },
+            { name: fileName(a, path), ...values[0] },
+            { name: fileName(b, path), ...values[1] },
           ]);
           if (path) {
             configure((old) => ({ ...old, lastFile: path }));
@@ -1428,28 +1489,69 @@ function App() {
     configure(initialSettings);
     void run(a, b);
   }, [pair, initialSettings]);
-  const back = useCallback(() => {
-    if (transferLock.current || prepareLock.current) return;
-    generation.current++;
-    setPending(null);
-    fail('');
-    setText(null);
-    setImage(null);
-    setKey('');
-    if (!detail || !rows) {
-      stopPrecision();
-      setSwapped(false);
-      setRows(null);
-      setInput({ pair: [null, null], initialSettings: defaultSettings });
-      setPicker(-1);
-      setHover(-1);
+  async function saveFile(
+    side: TextSide,
+    expected: TextSnapshot,
+    value: string,
+  ) {
+    const source = pair[side];
+    if (
+      !source ||
+      busy ||
+      saveLock.current ||
+      transferLock.current ||
+      prepareLock.current ||
+      patchLock.current !== null ||
+      leaveDialog.current?.open
+    )
+      throw Error('다른 파일 작업이 진행 중입니다.');
+    saveLock.current = true;
+    setSavingText(true);
+    updatePrecisionGate();
+    try {
+      const snapshot = await invoke<TextSnapshot>('save_text', {
+        ...textTarget(source, key),
+        expected,
+        value,
+      });
+      if (key && rows) {
+        // Retire the previous precision generation before its buffered results
+        // can be applied. Refresh metadata and the transfer baseline together.
+        await run(pair[0]!, pair[1]!, '', {
+          swapped,
+          beforeReplace: () => {},
+        });
+      }
+      return snapshot;
+    } finally {
+      saveLock.current = false;
+      setSavingText(false);
+      updatePrecisionGate();
     }
-  }, [detail, rows, stopPrecision]);
+  }
+  const back = useCallback(() => {
+    requestLeave(() => {
+      generation.current++;
+      setPending(null);
+      fail('');
+      setText(null);
+      setImage(null);
+      setKey('');
+      if (!detail || !rows) {
+        stopPrecision();
+        setSwapped(false);
+        setRows(null);
+        setInput({ pair: [null, null], initialSettings: defaultSettings });
+        setPicker(-1);
+        setHover(-1);
+      }
+    });
+  }, [detail, requestLeave, rows, stopPrecision]);
   useEffect(() => {
     function handleEscape(event: KeyboardEvent) {
       if (
         event.key !== 'Escape' ||
-        document.querySelector('.copy-dialog[open]') ||
+        document.querySelector('dialog[open]') ||
         event.defaultPrevented ||
         event.repeat ||
         event.isComposing
@@ -1491,7 +1593,7 @@ function App() {
             type="button"
             aria-label="뒤로 가기"
             title="뒤로 가기"
-            disabled={transferring}
+            disabled={transferring || savingText}
             onClick={back}
           >
             <ArrowLeft size={15} aria-hidden="true" />
@@ -1639,10 +1741,12 @@ function App() {
                       <button
                         title={label}
                         onClick={() => {
-                          setPicker(-1);
-                          setInput({
-                            pair: [...entry.pair],
-                            initialSettings: entry.settings,
+                          requestLeave(() => {
+                            setPicker(-1);
+                            setInput({
+                              pair: [...entry.pair],
+                              initialSettings: entry.settings,
+                            });
                           });
                         }}
                       >
@@ -1690,7 +1794,7 @@ function App() {
             settings={settings}
             swapped={swapped}
             configure={configure}
-            busy={busy}
+            busy={busy || savingText}
             transferring={transferring}
             onTransferChange={onTransferChange}
             onPrepareChange={onPrepareChange}
@@ -1707,6 +1811,8 @@ function App() {
             show={(r) => {
               if (
                 busy ||
+                detail ||
+                saveLock.current ||
                 patchLock.current !== null ||
                 transferLock.current ||
                 prepareLock.current
@@ -1734,9 +1840,36 @@ function App() {
       )}
       {text && (
         <Suspense fallback={<p>편집기 준비 중…</p>}>
-          <Text files={text} swapped={swapped} />
+          <Text
+            files={text}
+            swapped={swapped}
+            reportDirty={reportDirty}
+            saveFile={saveFile}
+          />
         </Suspense>
       )}
+      <dialog
+        ref={leaveDialog}
+        aria-labelledby="leave-text-title"
+        onCancel={(event) => {
+          event.preventDefault();
+          finishLeave(false);
+        }}
+      >
+        <h2 id="leave-text-title">저장하지 않은 변경이 있습니다</h2>
+        <p>
+          편집을 계속하려면 취소하세요. 폐기하면 저장하지 않은 변경만
+          사라집니다.
+        </p>
+        <div className="tools">
+          <button type="button" autoFocus onClick={() => finishLeave(false)}>
+            취소
+          </button>
+          <button type="button" onClick={() => finishLeave(true)}>
+            변경 폐기
+          </button>
+        </div>
+      </dialog>
     </main>
   );
 }

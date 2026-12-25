@@ -60,11 +60,27 @@ export function fileName(source: Source, key = '') {
   return file?.name ?? (key || source.path).split(/[/\\]/).pop()!;
 }
 
-export async function read(source: Source, key = ''): Promise<string> {
-  if (!source.files)
-    return invoke('read_text', {
-      path: key ? source.path + '/' + key : source.path,
-    });
+export type TextSnapshot = {
+  value: string;
+  parent: string;
+  revision: string | null;
+};
+
+export function textTarget(source: Source, key: string) {
+  return { root: source.path, key: key || null };
+}
+
+export async function read(
+  source: Source,
+  key = '',
+): Promise<{ value: string; snapshot?: TextSnapshot }> {
+  if (!source.files) {
+    const snapshot = await invoke<TextSnapshot>(
+      'read_text',
+      textTarget(source, key),
+    );
+    return { value: snapshot.value, snapshot };
+  }
   const file = source.files.get(key);
   if (!file) throw Error('양쪽 파일이 필요합니다.');
   if (file.size > 5 * 1024 * 1024)
@@ -72,9 +88,11 @@ export async function read(source: Source, key = ''): Promise<string> {
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (bytes.includes(0)) throw Error('바이너리 파일은 열 수 없습니다.');
   try {
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
-      bytes,
-    );
+    return {
+      value: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+        bytes,
+      ),
+    };
   } catch {
     throw Error('UTF-8로 읽을 수 없습니다.');
   }

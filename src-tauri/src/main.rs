@@ -1,5 +1,10 @@
 use diffs::comparison::{CompareSessions, ComparisonResult, PrecisionResult};
-use std::path::PathBuf;
+use diffs::copy::text::{self, Snapshot};
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicBool, Ordering},
+};
+use tauri::{Emitter, Manager};
 
 #[tauri::command]
 fn directory(path: PathBuf) -> Result<bool, String> {
@@ -16,10 +21,26 @@ async fn available_space(path: PathBuf) -> Result<u64, String> {
 }
 
 #[tauri::command]
-async fn read_text(path: PathBuf) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || diffs::read_text(&path))
-        .await
-        .map_err(|e| e.to_string())?
+async fn read_text(root: PathBuf, key: Option<String>) -> Result<Snapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        text::open(&root, key.as_deref()).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn save_text(
+    state: tauri::State<'_, Copies>,
+    root: PathBuf,
+    key: Option<String>,
+    expected: Snapshot,
+    value: String,
+) -> Result<Snapshot, String> {
+    with_copies(state, move |_| {
+        text::save(&root, key.as_deref(), &expected, &value).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -159,19 +180,38 @@ fn double_click_interval_ms() -> u32 {
     diffs::double_click_interval_ms()
 }
 
+struct ExitApproved(AtomicBool);
+
+#[tauri::command]
+fn approve_exit(app: tauri::AppHandle, approved: tauri::State<'_, ExitApproved>) {
+    approved.inner().0.store(true, Ordering::Release);
+    app.exit(0);
+}
+
 fn main() {
     let copies = diffs::copy::Copies::default();
     let sessions = copies.comparisons();
     tauri::Builder::default()
         .manage(Copies::new(std::sync::Mutex::new(copies)))
         .manage(sessions)
+        .manage(ExitApproved(AtomicBool::new(false)))
         .manage(std::sync::Arc::new(diffs::transfer::Control::default()))
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if !window.state::<ExitApproved>().inner().0.load(Ordering::Acquire) {
+                    api.prevent_close();
+                    let _ = window.emit("diffs-exit-requested", ());
+                }
+            }
+        })
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             directory,
             double_click_interval_ms,
             available_space,
             read_text,
+            save_text,
+            approve_exit,
             read_image,
             read_image_file,
             compare,
@@ -183,6 +223,14 @@ fn main() {
             refresh_transfer,
             execute_copy
         ])
-        .run(tauri::generate_context!())
-        .expect("Diffs 실행 실패");
+        .build(tauri::generate_context!())
+        .expect("Diffs 실행 실패")
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                if !app.state::<ExitApproved>().inner().0.load(Ordering::Acquire) {
+                    api.prevent_exit();
+                    let _ = app.emit("diffs-exit-requested", ());
+                }
+            }
+        });
 }

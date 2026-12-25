@@ -105,7 +105,11 @@ export async function testCopy(browser, url) {
                 errors: [],
               };
             case 'read_text':
-              return args.path.startsWith('/left/') ? 'left' : 'right';
+              return {
+                value: args.root === '/left' ? 'left' : 'right',
+                parent: args.root,
+                revision: `${args.root}/${args.key}`,
+              };
             case 'prepare_copy':
               mock.calls.push(args);
               return {
