@@ -133,14 +133,8 @@ mod windows_shell {
                 check_hresult(result)
             } else {
                 let verb: Vec<u16> = "open".encode_utf16().chain([0]).collect();
-                let result = ShellExecuteW(
-                    null_mut(),
-                    verb.as_ptr(),
-                    path.as_ptr(),
-                    null(),
-                    null(),
-                    1,
-                );
+                let result =
+                    ShellExecuteW(null_mut(), verb.as_ptr(), path.as_ptr(), null(), null(), 1);
                 if result <= 32 {
                     let reason = match result {
                         2 | 3 => "파일이나 경로를 찾을 수 없습니다.",

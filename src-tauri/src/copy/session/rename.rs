@@ -138,7 +138,14 @@ impl Copies {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                if entry.metadata().map_err(describe_error)?.permissions().mode() & 0o111 != 0 {
+                if entry
+                    .metadata()
+                    .map_err(describe_error)?
+                    .permissions()
+                    .mode()
+                    & 0o111
+                    != 0
+                {
                     return Err(UNSAFE_OPEN.into());
                 }
             }

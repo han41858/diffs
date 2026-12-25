@@ -45,7 +45,9 @@ fn entry_handoff_checks_orientation_membership_type_and_revision() {
     assert!(check(1, "renamed.txt", true).is_err());
     assert!(check(1, "../right/docs/a & b.txt", false).is_err());
     assert!(copies
-        .with_entry_path::<()>("stale", roots, 1, document, false, |_| panic!("stale handoff"))
+        .with_entry_path::<()>("stale", roots, 1, document, false, |_| panic!(
+            "stale handoff"
+        ))
         .is_err());
     assert!(copies
         .with_entry_path::<()>(

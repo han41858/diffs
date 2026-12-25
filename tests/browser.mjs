@@ -942,7 +942,10 @@ async function testFolderRefresh(browser) {
       }
       const row = (path) => list.locator(`[data-row-path="${path}"]`);
       const focusPath = () =>
-        page.evaluate(() => document.activeElement?.dataset.rowPath);
+        page.evaluate(
+          () =>
+            document.activeElement?.closest('[data-row-path]')?.dataset.rowPath,
+        );
       const refresh = page.getByRole('button', {
         name: '새로 고침',
         exact: true,
