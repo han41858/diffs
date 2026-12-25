@@ -291,14 +291,14 @@ async function testNativeDropPairs(browser, images) {
     }
 
     await drop(0, texts);
-    const pane = page.locator('.editor .monaco-editor');
+    const pane = page.locator('.editor.original, .editor.modified');
     const leftState = page.getByRole('status', { name: '왼쪽 저장 상태' });
     const rightState = page.getByRole('status', { name: '오른쪽 저장 상태' });
     const leave = page.getByRole('dialog', {
       name: '저장하지 않은 변경이 있습니다',
     });
     await pane.nth(0).locator('.view-lines').click();
-    await page.keyboard.insertText('left edit');
+    await page.keyboard.press('x');
     await leftState.getByText('미저장').waitFor();
     await page.keyboard.press('ControlOrMeta+z');
     await leftState.getByText('저장됨').waitFor();
@@ -1814,7 +1814,7 @@ async function testProgressiveComparison(browser) {
     await page.waitForFunction(() => window.precisionMock.jobs.size > 0);
     await row('a00.txt').locator('button.left').press('Enter');
     await page
-      .locator('.editor .monaco-editor')
+      .locator('.editor.original, .editor.modified')
       .first()
       .locator('.view-lines')
       .click();
@@ -3008,7 +3008,7 @@ try {
         0,
       );
       await page
-        .locator('.editor .monaco-editor')
+        .locator('.editor.original, .editor.modified')
         .last()
         .locator('.view-lines')
         .click();
