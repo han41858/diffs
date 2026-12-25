@@ -92,7 +92,7 @@ export default function TransferProgress({
                   : '전송 중…'}
         </strong>
         {progress && (
-          <div className="transfer-file" title={progress.path}>
+          <div className="transfer-file" title={progress.path} tabIndex={0}>
             {progress.index} / {count}번째 {item} · <bdi>{progress.path}</bdi>
           </div>
         )}
@@ -101,12 +101,12 @@ export default function TransferProgress({
           max={100}
           value={total ? percent : undefined}
         />
-        <div>
+        <div className="transfer-amount">
           {capacity(bytes)} / {capacity(total)}
           {total > 0 && ' · ' + percent + '%'}
         </div>
         {error && (
-          <div className="transfer-file" role="alert" title={error}>
+          <div className="transfer-error" role="alert">
             {error}
           </div>
         )}

@@ -409,7 +409,31 @@ function Listing({
   inspectEntry: (target: RenameTarget, action: EntryAction) => Promise<string>;
 }) {
   const list = useRef<HTMLElement>(null);
-  const progressSlot = useRef<HTMLDivElement>(null);
+  const [transferSlot, setTransferSlot] = useState<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const element = list.current;
+    if (!active || !element || !transferSlot) return;
+    let height = element.clientHeight;
+    let slotHeight = transferSlot.offsetHeight;
+    const observer = new ResizeObserver(() => {
+      const nextHeight = element.clientHeight;
+      const nextSlotHeight = transferSlot.offsetHeight;
+      // Keep the last row visible if the user was already at the end.
+      if (
+        nextSlotHeight > slotHeight &&
+        nextHeight < height &&
+        element.scrollTop > 0 &&
+        element.scrollHeight - element.scrollTop <= height + 1
+      ) {
+        element.scrollTop = element.scrollHeight;
+      }
+      height = nextHeight;
+      slotHeight = nextSlotHeight;
+    });
+    observer.observe(element);
+    observer.observe(transferSlot);
+    return () => observer.disconnect();
+  }, [active, transferSlot]);
   const anchor = useRef<string | null>(null);
   const [selection, setSelection] = useState<Selection>({
     side: 'left',
@@ -1075,7 +1099,7 @@ function Listing({
                   setSelection({ ...selection, paths: new Set() });
                 }}
                 restoreFocus={restoreListFocus}
-                progressSlot={progressSlot}
+                transferSlot={transferSlot}
                 onTransferChange={onTransferChange}
                 onPrepareChange={onPrepareChange}
                 refresh={requestRefresh}
@@ -1459,8 +1483,7 @@ function Listing({
           const bytes = space[swapped ? 1 - index : index];
           return (
             <div key={label}>
-              <strong>{label}</strong>
-              <span>{spaceLabel(bytes)}</span>
+              <strong>{label}</strong> <span>{spaceLabel(bytes)}</span>
             </div>
           );
         })}
@@ -1468,7 +1491,7 @@ function Listing({
           선택 {selection.paths.size}개 · {capacity(selectedBytes)}
         </span>
       </footer>
-      {native && <div className="transfer-slot" ref={progressSlot} />}
+      {native && <div className="transfer-slot" ref={setTransferSlot} />}
     </>
   );
 }
@@ -2287,10 +2310,7 @@ function App() {
       )}
       {!home && feedback}
       {rows && (
-        <div
-          className={native ? 'folder native-folder' : 'folder'}
-          hidden={detail}
-        >
+        <div className="folder" hidden={detail}>
           <Listing
             key={listingRevision}
             roots={[pair[0]!.path, pair[1]!.path]}
