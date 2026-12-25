@@ -36,12 +36,14 @@ export default function TransferProgress({
   total,
   count,
   moving,
+  includesFolders,
 }: {
   id: number;
   progress?: Progress;
   total: number;
   count: number;
   moving: boolean;
+  includesFolders: boolean;
 }) {
   const [state, setState] = useState<'resume' | 'pause' | 'cancel'>('resume');
   const [pending, setPending] = useState<typeof state>();
@@ -73,6 +75,7 @@ export default function TransferProgress({
   }
   const disabled = !progress || !!pending || cancelled;
   const operation = moving ? '이동' : '복사';
+  const item = includesFolders ? '항목' : '파일';
   return (
     <section className="transfer" aria-label="파일 전송 진행">
       <div className="transfer-info">
@@ -85,12 +88,12 @@ export default function TransferProgress({
               : !progress
                 ? '준비 중…'
                 : bytes === total && total > 0
-                  ? '파일 확인 중…'
+                  ? `${item} 확인 중…`
                   : '전송 중…'}
         </strong>
         {progress && (
           <div className="transfer-file" title={progress.path}>
-            {progress.index} / {count}번째 파일 · <bdi>{progress.path}</bdi>
+            {progress.index} / {count}번째 {item} · <bdi>{progress.path}</bdi>
           </div>
         )}
         <progress

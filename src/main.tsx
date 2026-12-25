@@ -364,6 +364,15 @@ function Listing({
     side: 'left',
     paths: new Set(),
   });
+  function sourceFolder(row: Row, side: Selection['side']) {
+    return side === 'left' ? row.left_dir : row.right_dir;
+  }
+  function canSelect(row: Row, side: Selection['side']) {
+    return (
+      sourceFolder(row, side) ||
+      Boolean(row[side] && !row.left_dir && !row.right_dir && !row.error)
+    );
+  }
   useEffect(() => {
     if (!selection.paths.size) anchor.current = null;
   }, [selection]);
@@ -371,28 +380,12 @@ function Listing({
     setSelection((prev) => {
       const paths = new Set(
         rows
-          .filter(
-            (r) =>
-              r[prev.side] &&
-              !r.left_dir &&
-              !r.right_dir &&
-              !r.error &&
-              prev.paths.has(r.path),
-          )
+          .filter((r) => prev.paths.has(r.path) && canSelect(r, prev.side))
           .map((r) => r.path),
       );
       return paths.size === prev.paths.size ? prev : { ...prev, paths };
     });
   }, [rows]);
-  const selectedBytes = useMemo(() => {
-    if (!selection.paths.size) return 0;
-    return rows.reduce(
-      (total, row) =>
-        total +
-        (selection.paths.has(row.path) ? (row[selection.side]?.size ?? 0) : 0),
-      0,
-    );
-  }, [rows, selection]);
   const [leftRoot, rightRoot] = roots;
   const [spaceRevision, setSpaceRevision] = useState(0);
   const [space, setSpace] = useState<[number | null, number | null]>([
@@ -682,6 +675,23 @@ function Listing({
       return next;
     });
   }
+  const empty = useMemo(() => {
+    const paths = { left: new Set<string>(), right: new Set<string>() };
+    for (const node of visibleRows(tree, () => true)) {
+      if (!node.folder || node.error) continue;
+      for (const side of ['left', 'right'] as const) {
+        if (
+          sourceFolder(node, side) &&
+          !node.children.some(
+            (child) => child.error || child[side] || sourceFolder(child, side),
+          )
+        ) {
+          paths[side].add(node.path);
+        }
+      }
+    }
+    return paths;
+  }, [tree]);
   const filtered = useMemo(() => {
     if (!filtering) return tree;
     try {
@@ -697,14 +707,50 @@ function Listing({
               : r.status === filterMode)) &&
           (!included.length || included.some((test) => test(r.path))) &&
           !excluded.some((test) => test(r.path)),
+        (r) => empty.left.has(r.path) || empty.right.has(r.path),
       );
     } catch {
       return null;
     }
-  }, [filterMode, tree, includes, excludes, filtering]);
+  }, [filterMode, tree, includes, excludes, filtering, empty]);
+  const { targets, recursive, selectedBytes } = useMemo(() => {
+    const { side, paths } = selection;
+    const eligible = new Set<string>();
+    function visit(group: Entry[], inherited: boolean): boolean {
+      let any = false;
+      for (const node of group) {
+        const selected = inherited || paths.has(node.path);
+        const children = visit(node.children, selected);
+        const add =
+          selected &&
+          canSelect(node, side) &&
+          (!node.folder ||
+            children ||
+            empty[side].has(node.path) ||
+            node.error);
+        if (add) eligible.add(node.path);
+        if (add || children) any = true;
+      }
+      return any;
+    }
+    if (paths.size) visit(filtered ?? [], false);
+    // Keep explicit selection order for existing file-only batches.
+    const targets = [...paths].filter((path) => eligible.delete(path));
+    targets.push(...eligible);
+    let selectedBytes = 0;
+    let recursive = false;
+    for (const row of rows) {
+      if (paths.has(row.path) && sourceFolder(row, side)) recursive = true;
+      if (paths.has(row.path) || eligible.has(row.path))
+        selectedBytes += row[side]?.size ?? 0;
+    }
+    return { targets, recursive, selectedBytes };
+  }, [empty, filtered, rows, selection]);
   const visible = visibleRows(filtered ?? [], expanded);
-  function visibleFiles(side: Selection['side']) {
-    return visible.filter((item) => item[side] && !item.folder && !item.error);
+  function visibleFiles(side: Selection['side'], includeFolders = true) {
+    return visible.filter(
+      (item) => canSelect(item, side) && (includeFolders || !item.folder),
+    );
   }
   function selectVisibleFiles(event: ReactKeyboardEvent<HTMLElement>) {
     if (
@@ -738,7 +784,7 @@ function Listing({
     if (event.repeat) return;
 
     cancelCollapse();
-    const paths = new Set(visibleFiles(side).map((item) => item.path));
+    const paths = new Set(visibleFiles(side, false).map((item) => item.path));
     if (anchor.current !== null && !paths.has(anchor.current))
       anchor.current = null;
     setSelection({ side, paths });
@@ -805,6 +851,9 @@ function Listing({
         {native && (
           <CopyTools
             selection={selection}
+            targets={targets}
+            recursive={recursive}
+            filtering={filtering}
             roots={roots}
             swapped={swapped}
             busy={busy}
@@ -897,7 +946,7 @@ function Listing({
         ) : (
           visible.map((r, index) => {
             const selectable =
-              native && !r.folder && !r.error && !!(r.left || r.right);
+              native && (canSelect(r, 'left') || canSelect(r, 'right'));
             const RowTag = selectable ? 'div' : 'button';
             const expandable = r.children.length > 0;
             const opened = expandable && expanded(r);
@@ -937,13 +986,14 @@ function Listing({
                     if (!expandable && r.folder && r.error) show(r);
                   }}
                   onDoubleClick={(e) => {
-                    if (!r.folder)
-                      openRow(
-                        r,
-                        (e.target as HTMLElement).closest<HTMLElement>(
-                          '[data-source]',
-                        ) ?? e.currentTarget,
-                      );
+                    const cell = (e.target as Element).closest<HTMLElement>(
+                      '[data-source]',
+                    );
+                    if (!r.folder) openRow(r, cell ?? e.currentTarget);
+                    else if (expandable && cell) {
+                      cancelCollapse();
+                      toggle(r.path);
+                    }
                   }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !r.folder) {
@@ -953,18 +1003,25 @@ function Listing({
                     }
                     if (
                       expandable &&
-                      (e.key === 'ArrowRight' || e.key === 'ArrowLeft')
+                      (e.key === 'ArrowRight' ||
+                        e.key === 'ArrowLeft' ||
+                        (selectable && e.key === 'Enter'))
                     ) {
                       e.preventDefault();
-                      if (opened !== (e.key === 'ArrowRight')) toggle(r.path);
+                      cancelCollapse();
+                      if (
+                        e.key === 'Enter' ||
+                        opened !== (e.key === 'ArrowRight')
+                      )
+                        toggle(r.path);
                     }
                   }}
                 >
                   {(['left', 'right'] as const).map((side) => {
                     const inputSide = swapped ? opposite(side) : side;
                     const f = r[inputSide];
-                    const dir = inputSide === 'left' ? r.left_dir : r.right_dir;
-                    const canPick = selectable && !!f;
+                    const dir = sourceFolder(r, inputSide);
+                    const canPick = selectable && canSelect(r, inputSide);
                     const metadataId = `${metadataPrefix}-${index}-${side}`;
                     const Cell = canPick ? 'button' : 'div';
                     const picked =
@@ -984,9 +1041,9 @@ function Listing({
                             : undefined
                         }
                         aria-describedby={
-                          canPick
+                          canPick && f
                             ? `${metadataId}-size ${metadataId}-modified${pendingId ? ` ${pendingId}` : ''}`
-                            : undefined
+                            : pendingId
                         }
                         aria-disabled={canPick ? busy : undefined}
                         onMouseDown={
@@ -1052,7 +1109,25 @@ function Listing({
                             style={{ paddingLeft: r.depth * 18 }}
                           >
                             {dir && expandable ? (
-                              <Arrow size={15} />
+                              <Arrow
+                                size={15}
+                                aria-hidden="true"
+                                data-folder-toggle
+                                onClick={
+                                  canPick
+                                    ? (e) => {
+                                        e.stopPropagation();
+                                        cancelCollapse();
+                                        if (e.detail < 2) toggle(r.path);
+                                      }
+                                    : undefined
+                                }
+                                onDoubleClick={
+                                  canPick
+                                    ? (e) => e.stopPropagation()
+                                    : undefined
+                                }
+                              />
                             ) : picked ? (
                               <Check size={15} aria-hidden="true" />
                             ) : (

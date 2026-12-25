@@ -612,8 +612,8 @@ async function testVisibleSelectAll(page, list, platform) {
   await row('src').focus();
   await page.keyboard.press(selectAll);
   assert.equal(await capacity.textContent(), '선택 0개 · 0 B');
-  await row('src').click();
-  await row('docs').click();
+  await row('src').locator('[data-folder-toggle]').first().click();
+  await row('docs').locator('[data-folder-toggle]').first().click();
   await cell('docs/guide.md', 'left').click();
   await cell('src/n.md', 'left').click({ modifiers: [modifier] });
   await setGlob(page, 'Include', 'src/**/*.ts\n**/*.md');
@@ -648,7 +648,7 @@ async function testVisibleSelectAll(page, list, platform) {
   );
   assert.equal(await capacity.textContent(), '선택 2개 · 6 B');
   await page.keyboard.press('Escape');
-  await row('docs').click();
+  await row('docs').locator('[data-folder-toggle]').first().click();
   assert.equal(await row('docs/guide.md').count(), 0);
   assert.equal(await row('src/n.md').count(), 0);
   assert.equal(await row('src/unreadable.ts').count(), 1);
@@ -706,7 +706,7 @@ async function testVisibleSelectAll(page, list, platform) {
   await clear.click();
   await setGlob(page, 'Include', '');
   await setGlob(page, 'Exclude', '');
-  await row('docs').click();
+  await row('docs').locator('[data-folder-toggle]').first().click();
 }
 
 async function testFolderRefresh(browser) {
@@ -1133,10 +1133,10 @@ async function testFolderRefresh(browser) {
         await setGlob(page, 'Exclude', '**/a.ts');
         assert.equal(await row('src/a.ts').count(), 0);
         assert.equal(await selectedCapacity.textContent(), '선택 2개 · 6 B');
-        await row('src').click();
+        await row('src').locator('[data-folder-toggle]').first().click();
         assert.equal(await row('src/m.ts').count(), 0);
         assert.equal(await selectedCapacity.textContent(), '선택 2개 · 6 B');
-        await row('src').click();
+        await row('src').locator('[data-folder-toggle]').first().click();
         await setGlob(page, 'Exclude', '');
         await copyRight.click();
         await copy.getByText('복사할 파일 없음', { exact: true }).waitFor();
@@ -1455,7 +1455,7 @@ async function testFolderRefresh(browser) {
       await setGlob(page, 'Exclude', exclude);
       await page.getByRole('button', { name: /^상태:/ }).click();
       await page.getByRole('menuitemradio', { name: /차이만/ }).click();
-      await row('docs').click();
+      await row('docs').locator('[data-folder-toggle]').first().click();
       await target.locator('b').click();
       await page.getByRole('button', { name: '좌우 바꾸기' }).click();
       const scrollTop = await list.evaluate((element) => {
@@ -1614,8 +1614,8 @@ async function testFolderSorting(page, respond) {
   assert.deepEqual(await paths(), ['alpha', 'zulu', ...names('abcde')]);
   const indicators = heading.getByRole('button').filter({ hasText: /[↑↓]/ });
   assert.equal(await indicators.count(), 0);
-  await row('alpha').click();
-  await row('zulu').click();
+  await row('alpha').locator('[data-folder-toggle]').first().click();
+  await row('zulu').locator('[data-folder-toggle]').first().click();
   for (const [path, size] of [
     ['e.ts', '0 B'],
     ['alpha/z.ts', '1,023 B'],
@@ -1695,7 +1695,7 @@ async function testFolderSorting(page, respond) {
   await setGlob(page, 'Include', '**/*.ts');
   await status.click();
   await page.getByRole('menuitemradio', { name: /차이만/ }).click();
-  await row('zulu').click();
+  await row('zulu').locator('[data-folder-toggle]').first().click();
   await row('a.ts').locator('b').click();
   await sortButton('왼쪽', '크기').click();
   assert.deepEqual(await paths(), [
@@ -1743,14 +1743,14 @@ async function testFolderSorting(page, respond) {
         cells.map((c) => c.closest('[data-row-path]').dataset.rowPath),
       );
   await pick('alpha/z.ts');
-  await row('alpha').click();
+  await row('alpha').locator('[data-folder-toggle]').first().click();
   await pick('e.ts', true);
   assert.deepEqual(await selected(), ['e.ts']);
   await pick('c.ts', true);
   assert.deepEqual(await selected(), names('eabc'));
-  await row('alpha').click();
+  await row('alpha').locator('[data-folder-toggle]').first().click();
   await pick('alpha/z.ts', true);
-  assert.deepEqual(await selected(), ['alpha/z.ts', 'e.ts']);
+  assert.deepEqual(await selected(), ['alpha/z.ts', 'zulu', 'e.ts']);
 }
 
 async function testProgressiveComparison(browser) {
@@ -1964,12 +1964,12 @@ async function testProgressiveComparison(browser) {
     assert.equal(await row('a00.txt').count(), 0);
     await filter(/차이만/);
     await setGlob(page, 'Include', 'group/**');
-    await row('group').click();
+    await row('group').locator('[data-folder-toggle]').first().click();
     assert.equal(await row('group/nested.txt').count(), 0);
     await complete('1', third.path);
     const fourth = (await calls(4))[3];
     assert.deepEqual([fourth.path, fourth.visible], ['a02.txt', false]);
-    await row('group').click();
+    await row('group').locator('[data-folder-toggle]').first().click();
     await complete('1', fourth.path);
     const fifth = (await calls(5))[4];
     assert.deepEqual([fifth.path, fifth.visible], ['group/nested.txt', true]);

@@ -102,12 +102,24 @@ impl Created {
         self.0.insert(key, (dir.0.try_clone()?, source));
         Ok(())
     }
-    pub fn finish(self, root: &Path, results: &mut [Outcome]) {
+    pub fn contains(&self, path: &str, identity: &str) -> io::Result<bool> {
+        match self.0.get(path) {
+            Some((handle, _)) => Ok(id(handle)? == identity),
+            None => Ok(false),
+        }
+    }
+    pub fn paths(&self) -> impl Iterator<Item = &String> {
+        self.0.keys()
+    }
+    pub fn finish(&self, root: &Path, results: &mut [Outcome]) {
         if self.0.is_empty() {
             return;
         }
         let mut children = BTreeMap::<String, Vec<usize>>::new();
         for (index, item) in results.iter().enumerate() {
+            if self.0.contains_key(&item.target) {
+                children.entry(item.target.clone()).or_default().push(index);
+            }
             for (i, _) in item.target.match_indices('/') {
                 let parent = &item.target[..i];
                 if self.0.contains_key(parent) {
@@ -116,19 +128,19 @@ impl Created {
             }
         }
         // Reverse lexicographic order places every descendant before its parent.
-        for (path, (handle, source)) in self.0.into_iter().rev() {
+        for (path, (handle, source)) in self.0.iter().rev() {
             let mut notes = vec![];
             let result = (|| {
                 let mut current = Dir::root(root)?;
                 for part in path.split('/') {
                     current = current.child(part, false)?;
                 }
-                if id(&current.0)? != id(&handle)? {
+                if id(&current.0)? != id(handle)? {
                     return Err(changed_error());
                 }
-                apply(&source, &handle, &mut notes)
+                apply(source, handle, &mut notes)
             })();
-            for index in children.remove(&path).unwrap_or_default() {
+            for index in children.remove(path).unwrap_or_default() {
                 let item = &mut results[index];
                 item.notes
                     .extend(notes.iter().map(|note| format!("{path} · {note}")));

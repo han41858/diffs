@@ -85,6 +85,15 @@ impl Dir {
         fs::unlinkat(&self.0, name, AtFlags::empty())?;
         Ok(())
     }
+    pub fn remove_dir(&self, name: &str, expected: &str) -> io::Result<()> {
+        let current = self.child(name, false)?;
+        if id(&current.0)? != expected {
+            return Err(super::changed_error());
+        }
+        // The kernel checks emptiness as part of rmdir; never traverse or delete children here.
+        fs::unlinkat(&self.0, name, AtFlags::REMOVEDIR)?;
+        Ok(())
+    }
     pub fn publish(
         &self,
         name: &str,
