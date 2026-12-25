@@ -7,6 +7,7 @@ import {
   describeLineSpan,
   observeDiffBlocks,
   type DiffBlocks,
+  type SelectedLines,
 } from './text-blocks';
 import { textLanguage } from './text-language';
 
@@ -79,6 +80,9 @@ export default function Text({
   const [error, setError] = useState('');
   const [position, setPosition] = useState('계산 중…');
   const [diffBlocks, setDiffBlocks] = useState<DiffBlocks | null>(null);
+  const [selectedLines, setSelectedLines] = useState<SelectedLines | null>(
+    null,
+  );
   const [blockIndex, setBlockIndex] = useState(0);
   const selectedBlock = Math.min(
     blockIndex,
@@ -178,7 +182,12 @@ export default function Text({
     }
     const viewModel = view.createViewModel(model);
     view.setModel(viewModel);
-    const stop = observeDiffBlocks(view, viewModel, setDiffBlocks);
+    const stop = observeDiffBlocks(
+      view,
+      viewModel,
+      setDiffBlocks,
+      setSelectedLines,
+    );
     return () => {
       stop();
       if (diff.current === view) view.setModel(null);
@@ -307,6 +316,39 @@ export default function Text({
               </button>
             );
           })}
+        </div>
+      )}
+      {native && (
+        <div className="tools" role="group" aria-label="선택 줄 반영">
+          <button
+            type="button"
+            aria-label="왼쪽 선택 줄을 오른쪽으로 반영"
+            disabled={selectedLines?.source !== 'original' || !selectedLines.to}
+            onClick={() => selectedLines?.apply()}
+          >
+            선택 줄 반영 →
+          </button>
+          <button
+            type="button"
+            aria-label="오른쪽 선택 줄을 왼쪽으로 반영"
+            disabled={selectedLines?.source !== 'modified' || !selectedLines.to}
+            onClick={() => selectedLines?.apply()}
+          >
+            ← 선택 줄 반영
+          </button>
+          <span role="status">
+            {selectedLines ? (
+              <>
+                {selectedLines.source === 'original' ? '왼쪽' : '오른쪽'}{' '}
+                {describeLineSpan(selectedLines.from)}:{' '}
+                {selectedLines.to
+                  ? `${selectedLines.source === 'original' ? '오른쪽' : '왼쪽'} ${describeLineSpan(selectedLines.to)}${selectedLines.to.start === selectedLines.to.end ? '에 삽입' : ' 교체'}`
+                  : '반대편의 대응 범위를 확정할 수 없어 반영할 수 없습니다.'}
+              </>
+            ) : (
+              '차이 계산 후 한쪽 편집기에 커서를 두거나 연속 줄을 선택하세요.'
+            )}
+          </span>
         </div>
       )}
       {native && (
