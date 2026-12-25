@@ -359,12 +359,11 @@ const guide = read('docs/ai-development.md');
 const pins = new Set();
 const stages = {
   'ai-development.yml': {
-    develop: 'select',
+    develop: 'v3-issue',
     complete: 'v3-merge',
     followup: 'v3-followup',
-    legacy: 'complete',
   },
-  'ai-reconcile.yml': { reconcile: 'mixed-reconcile' },
+  'ai-reconcile.yml': { reconcile: 'v3-reconcile' },
   'ai-compatibility.yml': { compatibility: 'check' },
 };
 for (const file of [
@@ -393,14 +392,18 @@ for (const file of [
         group: 'ai-issue-${{ github.event.issue.number || inputs.issue }}',
         queue: 'max',
       });
-      assert.equal(job.outputs.ready, '${{ steps.develop.outputs.ready }}');
+      assert.deepEqual(job.outputs, {
+        ready: '${{ steps.develop.outputs.ready }}',
+      });
       const inputs = caller.on.workflow_dispatch.inputs;
       assert.equal(inputs.resume.default, false);
+      assert.equal(inputs.confirm_sequence, undefined);
       for (const key of [
         'development_note',
         'review_head',
         'manual_ci_attempt',
-        'confirm_sequence',
+        'checkpoint',
+        'manual_development_attempt',
         'abandon_reservation',
       ]) {
         assert.equal(inputs[key].type, 'string', key);
@@ -415,14 +418,9 @@ for (const file of [
         "!cancelled() && (needs.complete.result == 'success' || needs.complete.result == 'failure')",
       );
     }
-    if (id === 'complete' || id === 'legacy') {
-      const engine = id === 'complete' ? 'v3' : 'v2';
+    if (id === 'complete') {
       assert.equal(job.needs, 'develop');
-      assert.equal(
-        job.if,
-        `needs.develop.outputs.engine == '${engine}' && needs.develop.outputs.ready == 'true'`,
-      );
-
+      assert.equal(job.if, "needs.develop.outputs.ready == 'true'");
       assert.equal(
         job.concurrency.group,
         'ai-merge-${{ github.event.repository.default_branch }}',
@@ -495,12 +493,7 @@ for (const file of [
       });
       expectedEnv.AI_GITHUB_TOKEN = '${{ secrets.AI_GITHUB_TOKEN }}';
     }
-    if (id === 'develop') {
-      assert.equal(job.outputs.engine, '${{ steps.develop.outputs.engine }}');
-      expectedEnv.AI_V3_ENABLED = '${{ vars.AI_V3_ENABLED }}';
-      expectedEnv.AI_V3_NEW_ISSUES = '${{ vars.AI_V3_NEW_ISSUES }}';
-    }
-    if (['develop', 'legacy', 'followup'].includes(id)) {
+    if (id === 'develop' || id === 'followup') {
       Object.assign(expectedEnv, {
         AI_CODEX_MODEL: '${{ vars.AI_CODEX_MODEL }}',
         AI_CLAUDE_MODEL: '${{ vars.AI_CLAUDE_MODEL }}',

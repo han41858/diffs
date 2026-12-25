@@ -41,9 +41,9 @@ jobs:
       deployments: read
     steps:
       - name: 대기 또는 중단된 이슈 재확인
-        uses: han41858/ai-dev-workflows@e7df191e99e3908870f3e99c2259a6fd1908cfa0fa45e2475ffb41561d2f1906
+        uses: han41858/ai-dev-workflows@738702f66d5ebaae599ab6bc50f107b20fce35b7be8b99fe769c97b703be1804
         with:
-          stage: mixed-reconcile
+          stage: v3-reconcile
         env:
           GH_TOKEN: ${{ github.token }}
           AI_STATE_KEY: ${{ secrets.AI_STATE_KEY }}

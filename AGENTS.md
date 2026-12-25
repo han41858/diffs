@@ -14,7 +14,7 @@ Diffs는 Tauri 2, Rust, React, TypeScript, Monaco로 개발하는 로컬 파일 
 - AI 개발 자동화를 도입·수정·검토할 때는 [Diffs의 AI 개발 자동화 지침](docs/ai-automation.md)과 [체크리스트](docs/ai-automation-checklist.md)의 관련 절을 확인합니다. 장애 수정은 [회귀 검증](docs/ai-automation-regression.md), 모델 사용량과 비용은 [집계 기준](docs/ai-automation-usage.md)을 따릅니다.
 - 자동화 기능을 추가하기 전에 고정한 공통 엔진의 지원 범위를 확인합니다. Diffs의 미충족 항목만 보완하고 보호 조건을 유지합니다. 장애는 자동화 지침 §11에 따라 분류하고 다른 저장소는 읽기 전용으로 참고합니다.
 - 자동 개발 Issue를 작성할 때는 [자동 개발 Issue 작성 기준](docs/ai-automation-issues.md)에 따라 승인 전에 직접 선행 관계와 양쪽 머지 순서를 검토합니다. 독립 작업은 병렬로 진행하고, 일부만 의존하면 필요한 관계만 연결합니다. 전체가 순서에 의존하거나 사용자가 명시적으로 순차 진행을 요청한 경우에만 상위에 `ai:sequential`을 붙입니다.
-- 신규 이슈는 라벨 승인 전에 [v3 대상 등록](docs/ai-development.md#v3-신규-이슈-선택)을 확인합니다. 기존 서명 기록이 있는 이슈는 원래 실행기로 이어갑니다.
+- [v3 전환](docs/ai-development.md#v3-전환) 이후 신규 승인과 후속 대조는 v3로만 실행합니다. 기존 v2 이슈의 서명 기록을 지우거나 v3에서 재개하지 않습니다.
 - 자동 개발은 기본적으로 검증 후 `dev`에 자동 머지하며 프리뷰는 생략합니다. 수동 머지 보류와 프리뷰는 요청한 경우에만 설정합니다.
 - 자동화 상태를 기록하거나 읽는 코드를 바꿀 때는 [상태 기록 공통 필드](docs/ai-automation-state.md)를 따릅니다.
 - `dev` 머지와 운영 배포는 별개입니다. [CI·Release 기준](docs/ci-release.md)과 [Diffs PR 양식](.github/PULL_REQUEST_TEMPLATE.md)을 따릅니다.
