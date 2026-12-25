@@ -230,7 +230,11 @@ export async function testCopy(browser, url) {
       );
     const scroll = () =>
       list.evaluate((element) => [element.scrollLeft, element.scrollTop]);
+    const sizes = (path) =>
+      row(path).locator('[id$="-size"]').allTextContents();
     await row('src').click();
+    assert.deepEqual(await sizes('src'), ['36 KiB', '35 KiB']);
+    assert.deepEqual(await sizes('other'), ['1 KiB', '0 B']);
     assert.equal(await list.getByRole('checkbox').count(), 0);
     assert.equal(await cell('오른쪽', 'src/a').count(), 0);
     const menu = page.getByRole('menu', { name: /항목 작업/ });
@@ -254,7 +258,7 @@ export async function testCopy(browser, url) {
     );
     assert.equal(await picked(rightB), true);
     await rightB.press('Space');
-    assert.equal(await page.locator('.copy-bar').count(), 0);
+    assert.equal(await page.locator('.copy-bar:visible').count(), 0);
     await rightB.click();
     await cell('오른쪽', 'src/c').click({ modifiers: ['Control'] });
     assert.equal(await picked(rightB), true);
@@ -733,7 +737,9 @@ export async function testCopy(browser, url) {
     await row('src').click();
     await row('src/a').waitFor();
     assert.equal(
-      await page.locator('[data-picked], .copy-bar, .copy-results').count(),
+      await page
+        .locator('[data-picked], .copy-bar:visible, .copy-results')
+        .count(),
       0,
     );
     await page.evaluate(async () => {
@@ -913,6 +919,8 @@ export async function testCopy(browser, url) {
     assert.equal(await focusPath(), 'renamed');
     assert.equal(await cell('오른쪽', 'other').count(), 0);
     assert.equal(await cell('왼쪽', 'other').count(), 1);
+    assert.deepEqual(await sizes('other'), ['1 KiB']);
+    assert.deepEqual(await sizes('renamed'), ['0 B']);
     assert.deepEqual(
       await page.evaluate(() => window.copyMock.renames.at(-1)),
       {
@@ -924,7 +932,17 @@ export async function testCopy(browser, url) {
       },
     );
     await button('복사 선택 해제').click();
-    assert.equal(await rename.isDisabled(), true);
+    assert.equal(
+      await page
+        .getByRole('button', {
+          name: '이름 변경',
+          exact: true,
+          includeHidden: true,
+        })
+        .isDisabled(),
+      true,
+    );
+    assert.equal(await rename.count(), 0);
     await row('src').press('ArrowRight');
     const file = cell('왼쪽', 'src/b');
     await renamed.click();
@@ -943,11 +961,20 @@ export async function testCopy(browser, url) {
       .filter({ hasText: '요청을 운영체제에 전달' })
       .waitFor();
     await renamed.press('Shift+F10');
+    const status = page.locator('.folder-status');
+    const listTop = (await list.boundingBox()).y;
+    const beforeNotice = await scroll();
     await item('경로 복사').click();
-    await page
+    await status
       .getByRole('status')
       .filter({ hasText: '경로를 복사했습니다.' })
       .waitFor();
+    const capacity = await page.locator('.folder-capacity').boundingBox();
+    const notice = await status.boundingBox();
+    assert.ok(notice.y >= capacity.y + capacity.height - 1);
+    assert.equal((await list.boundingBox()).y, listTop);
+    assert.deepEqual(await scroll(), beforeNotice);
+    assert.equal(await focusPath(), 'renamed');
     assert.equal(
       await page.evaluate(() => window.copyMock.clipboard),
       '/other-right/renamed',
@@ -980,10 +1007,12 @@ export async function testCopy(browser, url) {
     });
     await renamed.press('Shift+F10');
     await item('경로 복사').click();
-    await page
+    await status
       .getByRole('alert')
       .filter({ hasText: '클립보드 권한 없음' })
       .waitFor();
+    assert.equal((await list.boundingBox()).y, listTop);
+    assert.equal(await focusPath(), 'renamed');
     console.log('Synthetic Tauri transfer, rename and context menu passed');
   } finally {
     await page.close();

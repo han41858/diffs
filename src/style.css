@@ -290,15 +290,29 @@ button:not(.row, .zone-trigger, [data-source]):hover {
 .row.pending b {
   color: var(--blue-ink);
 }
-.precision-progress {
-  display: flex;
+.folder-status {
   flex: none;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 12px;
+  border-top: 1px solid var(--line);
   background: white;
   color: var(--muted);
   font-size: 12px;
+}
+.folder-status:empty {
+  display: none;
+}
+.initial-folder-status {
+  margin-top: auto;
+}
+.folder-status > p {
+  margin: 0;
+  padding: 4px 12px;
+}
+.precision-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 4px 12px;
   font-variant-numeric: tabular-nums;
 }
 .precision-progress progress {
@@ -372,40 +386,59 @@ button.row:hover {
   align-items: center;
   gap: 10px;
 }
-.folder-filters {
-  position: relative;
+.folder-tools {
+  flex: none;
+  flex-wrap: nowrap;
+  overflow: auto;
+  scroll-padding-inline: 6px;
+}
+.folder-tools:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+.folder-tools > :is(button, .folder-count),
+.folder-filters,
+.folder-actions {
+  flex: none;
+  white-space: nowrap;
+}
+.folder-filters,
+.folder-actions {
   display: flex;
-  min-width: 0;
+  align-items: center;
   gap: 10px;
+}
+.folder-actions[data-empty] {
+  visibility: hidden;
 }
 .glob-filter > button,
 .status-filter > button {
   height: 36px;
 }
-.status-filter {
-  position: relative;
-  flex: none;
-}
 .status-filter > button {
-  min-width: 126px;
+  inline-size: 126px;
   justify-content: space-between;
-  white-space: nowrap;
 }
 .status-menu,
 .glob-editor {
-  position: absolute;
+  position: fixed;
   z-index: 2;
-  top: calc(100% + 4px);
-  left: 0;
   display: grid;
-  min-width: 100%;
+  max-inline-size: calc(100vw - 8px);
+  overflow: auto;
+  white-space: normal;
   padding: 4px;
   border: 1px solid var(--line);
   border-radius: 7px;
   background: white;
   box-shadow: 0 4px 12px #1d294026;
 }
+.status-menu {
+  inline-size: max-content;
+  min-inline-size: 126px;
+}
 .glob-editor {
+  inline-size: 320px;
   gap: 6px;
   padding: 8px;
 }
@@ -573,21 +606,15 @@ button.row:hover {
 .entry-menu > button:focus {
   background: var(--wash);
 }
-.entry-notice {
-  margin: 0;
-  padding: 6px 22px;
-  overflow-wrap: anywhere;
-}
 
 .copy-bar {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  max-width: 100%;
-  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .copy-bar button.copy-action {
+  inline-size: 6em;
   color: var(--ink);
   background: var(--wash);
 }
