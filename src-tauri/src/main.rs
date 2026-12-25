@@ -189,6 +189,33 @@ async fn prepare_copy(
     .await
 }
 #[tauri::command]
+async fn prepare_trash(
+    state: tauri::State<'_, Copies>,
+    from: PathBuf,
+    other: PathBuf,
+    paths: Vec<String>,
+) -> Result<diffs::copy::TrashPlan, String> {
+    with_copies(state, move |s| s.prepare_trash(&from, &other, paths)).await
+}
+
+#[tauri::command]
+async fn cancel_trash(state: tauri::State<'_, Copies>, id: u32) -> Result<(), String> {
+    with_copies(state, move |s| {
+        s.cancel_trash(id);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn execute_trash(
+    state: tauri::State<'_, Copies>,
+    id: u32,
+) -> Result<Vec<diffs::copy::TrashResult>, String> {
+    with_copies(state, move |s| s.execute_trash(id)).await
+}
+
+#[tauri::command]
 async fn execute_copy(
     state: tauri::State<'_, Copies>,
     id: u32,
@@ -274,6 +301,9 @@ fn main() {
             cancel_comparison,
             rename_entry,
             prepare_copy,
+            prepare_trash,
+            execute_trash,
+            cancel_trash,
             transfer_control,
             refresh_transfer,
             execute_copy

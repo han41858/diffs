@@ -10,6 +10,8 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
+mod trash;
+pub use trash::{TrashPlan, TrashResult};
 
 #[derive(Serialize)]
 pub struct Confirmation {
@@ -49,6 +51,7 @@ pub struct Copies {
     pair: Option<[Side; 2]>,
     baseline_id: Option<String>,
     pending: Option<Pending>,
+    trash: Option<trash::Approval>,
     serial: u32,
     published: HashMap<String, [String; 2]>,
     affected: std::collections::BTreeSet<String>,
@@ -174,6 +177,7 @@ impl Copies {
         self.baseline_id = None;
         self.serial = self.serial.wrapping_add(1);
         self.pending = None;
+        self.trash = None;
         self.affected.clear();
         self.published.clear();
     }
@@ -206,6 +210,7 @@ impl Copies {
     ) -> Result<Confirmation, String> {
         self.serial = self.serial.wrapping_add(1);
         self.pending = None;
+        self.trash = None;
         self.affected.clear();
         self.published.clear();
         let stale = "폴더 비교 결과가 변경되었습니다. 새로 고침하세요.";

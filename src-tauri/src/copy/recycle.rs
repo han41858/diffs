@@ -9,7 +9,7 @@ use std::{
 #[cfg(windows)]
 mod shell;
 
-struct Target<'a> {
+pub(super) struct Target<'a> {
     path: PathBuf,
     directory: bool,
     expected: &'a str,
@@ -53,7 +53,7 @@ pub fn send(root: &Path, key: &str, directory: bool, expected: &str) -> io::Resu
     checked_send(root, key, directory, expected, platform_send)
 }
 
-fn checked_send(
+pub(super) fn checked_send(
     root: &Path,
     key: &str,
     directory: bool,
