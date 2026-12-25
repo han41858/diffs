@@ -84,25 +84,28 @@ async fn with_copies<T: Send + 'static>(
 
 async fn run_comparison(
     copies: Copies,
-    sessions: &CompareSessions,
     left: PathBuf,
     right: PathBuf,
     metadata_only: bool,
 ) -> Result<ComparisonResult, String> {
-    let request = sessions.begin()?;
-    tauri::async_runtime::spawn_blocking(move || request.run(&copies, &left, &right, metadata_only))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let request = copies
+            .lock()
+            .map_err(|_| "복사 상태를 읽을 수 없습니다.")?
+            .begin_comparison()?;
+        request.run(&copies, &left, &right, metadata_only)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn compare(
     state: tauri::State<'_, Copies>,
-    sessions: tauri::State<'_, CompareSessions>,
     left: PathBuf,
     right: PathBuf,
 ) -> Result<Vec<diffs::Row>, String> {
-    run_comparison(state.inner().clone(), sessions.inner(), left, right, false)
+    run_comparison(state.inner().clone(), left, right, false)
         .await
         .map(|result| result.rows)
 }
@@ -110,11 +113,10 @@ async fn compare(
 #[tauri::command]
 async fn start_comparison(
     state: tauri::State<'_, Copies>,
-    sessions: tauri::State<'_, CompareSessions>,
     left: PathBuf,
     right: PathBuf,
 ) -> Result<ComparisonResult, String> {
-    run_comparison(state.inner().clone(), sessions.inner(), left, right, true).await
+    run_comparison(state.inner().clone(), left, right, true).await
 }
 
 #[tauri::command]
@@ -150,6 +152,27 @@ fn cancel_comparison(
     id: String,
 ) -> Result<(), String> {
     sessions.cancel(&id)
+}
+
+#[tauri::command]
+async fn rename_entry(
+    state: tauri::State<'_, Copies>,
+    baseline: String,
+    roots: [PathBuf; 2],
+    side: usize,
+    path: String,
+    new_name: String,
+) -> Result<diffs::copy::Renamed, String> {
+    let copies = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // Hold the same gate as transfers and saves, without queuing a rename.
+        let mut copies = copies
+            .try_lock()
+            .map_err(|_| "다른 파일 작업이 진행 중입니다.")?;
+        copies.rename(&baseline, [&roots[0], &roots[1]], side, &path, &new_name)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -249,6 +272,7 @@ fn main() {
             replace_comparison,
             resolve_comparison,
             cancel_comparison,
+            rename_entry,
             prepare_copy,
             transfer_control,
             refresh_transfer,

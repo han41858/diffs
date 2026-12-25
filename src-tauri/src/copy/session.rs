@@ -1,7 +1,9 @@
 use super::{ancestors, execute, folders::Folder, inspect, Outcome, Preview, Request};
 use crate::comparison::{CompareRequest, CompareSessions, Comparison, ComparisonResult};
 mod refresh;
+mod rename;
 pub use refresh::Patch;
+pub use rename::Renamed;
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -45,6 +47,7 @@ struct Pending {
 #[derive(Default)]
 pub struct Copies {
     pair: Option<[Side; 2]>,
+    baseline_id: Option<String>,
     pending: Option<Pending>,
     serial: u32,
     published: HashMap<String, [String; 2]>,
@@ -120,6 +123,7 @@ impl CompareRequest {
             // A confirmation made while reading belongs to the old baseline.
             copies.reset_comparison();
             copies.pair = Some(pair);
+            copies.baseline_id = Some(self.id());
             *active = snapshot;
         })?;
         Ok(ComparisonResult {
@@ -147,6 +151,7 @@ impl Copies {
         request.if_current(|active| {
             copies.reset_comparison();
             copies.pair = Some(pair);
+            copies.baseline_id = Some(request.id());
             *active = Some(Arc::new(comparison));
         })?;
         Ok(ComparisonResult {
@@ -159,7 +164,14 @@ impl Copies {
         self.comparisons.clone()
     }
 
+    pub fn begin_comparison(&mut self) -> Result<CompareRequest, String> {
+        let request = self.comparisons.begin()?;
+        self.reset_comparison();
+        Ok(request)
+    }
+
     fn reset_comparison(&mut self) {
+        self.baseline_id = None;
         self.serial = self.serial.wrapping_add(1);
         self.pending = None;
         self.affected.clear();

@@ -5,7 +5,7 @@ use serde::Serialize;
 mod folders;
 mod metadata;
 mod session;
-pub use session::{Confirmation, Copies, Patch};
+pub use session::{Confirmation, Copies, Patch, Renamed};
 use std::{
     fs::File,
     io::{self, ErrorKind},

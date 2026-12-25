@@ -86,6 +86,20 @@ export async function testCopy(browser, url) {
               };
             case 'cancel_comparison':
               return;
+            case 'rename_entry':
+              (mock.renames ??= []).push(args);
+              if (args.newName === 'occupied') throw Error('이미 있는 이름');
+              return {
+                path: 'renamed',
+                patch: {
+                  rows: [
+                    { path: 'other', left_dir: true, status: 'left' },
+                    { path: 'renamed', right_dir: true, status: 'right' },
+                  ],
+                  removed: [],
+                  errors: [],
+                },
+              };
             case 'refresh_transfer':
               if (mock.defer)
                 return new Promise((resolve) => {
@@ -678,7 +692,58 @@ export async function testCopy(browser, url) {
     });
     assert.equal(await button('복사').isEnabled(), true);
     await button('취소').click();
-    console.log('Synthetic Tauri file and folder transfer controls passed');
+    const rename = button('이름 변경');
+    assert.equal(await rename.isEnabled(), true);
+    await left.click();
+    await button('복사').click();
+    await progress.waitFor();
+    assert.equal(await rename.isDisabled(), true);
+    await page.evaluate(() =>
+      window.copyMock.finish([{ path: 'other', status: 'copied' }]),
+    );
+    await progress.waitFor({ state: 'hidden' });
+
+    await button('Include').click();
+    await page.getByRole('textbox', { name: 'Include 패턴' }).fill('');
+    await page.keyboard.press('Escape');
+    const srcRight = cell('오른쪽', 'src').getByText('src', { exact: true });
+    await srcRight.click({ modifiers: ['Control'] });
+    assert.equal(await rename.isDisabled(), true);
+    await srcRight.click({ modifiers: ['Control'] });
+    await rename.click();
+    const renameDialog = page.getByRole('dialog', { name: '이름 변경' });
+    const newName = renameDialog.getByRole('textbox', { name: '새 이름' });
+    assert.equal(await newName.inputValue(), 'other');
+    await newName.press('Escape');
+    await renameDialog.waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => window.copyMock.renames), undefined);
+
+    await rename.click();
+    await newName.fill('occupied');
+    await newName.press('Enter');
+    await renameDialog.getByRole('alert').getByText('이미 있는 이름').waitFor();
+    await newName.fill('renamed');
+    await renameDialog.getByRole('button', { name: '확인' }).click();
+    await renameDialog.waitFor({ state: 'hidden' });
+    const renamed = cell('오른쪽', 'renamed');
+    await renamed.waitFor();
+    assert.equal(await picked(renamed), true);
+    assert.equal(await focusPath(), 'renamed');
+    assert.equal(await cell('오른쪽', 'other').count(), 0);
+    assert.equal(await cell('왼쪽', 'other').count(), 1);
+    assert.deepEqual(
+      await page.evaluate(() => window.copyMock.renames.at(-1)),
+      {
+        baseline: '2',
+        roots: ['/other-left', '/other-right'],
+        side: 1,
+        path: 'other',
+        newName: 'renamed',
+      },
+    );
+    await button('선택 취소').click();
+    assert.equal(await rename.isDisabled(), true);
+    console.log('Synthetic Tauri file and folder transfer and rename passed');
   } finally {
     await page.close();
   }

@@ -25,7 +25,7 @@ enum Entry {
 
 impl Side {
     // Use the same pinned directories and no-follow opens as the transfer.
-    fn entry(&self, key: &str) -> io::Result<Entry> {
+    fn entry(&self, key: &str, rename: bool) -> io::Result<Entry> {
         validate(&self.root, key)?;
         let mut dir = Dir::root(&self.root)?;
         if Some(&id(&dir.0)?) != self.identity.as_ref() {
@@ -35,16 +35,21 @@ impl Side {
         while let Some(name) = parts.next() {
             match dir.child(name, false) {
                 Ok(child) => {
-                    if actual(&child.0, name)? != name {
+                    if actual(&child.0, name)? != name || (rename && !dir.has_name(name)?) {
                         return Ok(Entry::Missing);
                     }
                     dir = child;
                 }
                 Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Entry::Missing),
-                Err(e) if parts.peek().is_some() => return Err(e),
+                Err(e) if parts.peek().is_some() => {
+                    if rename && dir.file(name).is_ok_and(|file| revision(&file).is_ok()) {
+                        return Ok(Entry::Missing);
+                    }
+                    return Err(e);
+                }
                 Err(_) => {
                     let file = dir.file(name)?;
-                    if actual(&file, name)? != name {
+                    if actual(&file, name)? != name || (rename && !dir.has_name(name)?) {
                         return Ok(Entry::Missing);
                     }
                     return Ok(Entry::File(file));
@@ -70,8 +75,9 @@ fn read_row(
     pair: [&Side; 2],
     key: &str,
     published: Option<[String; 2]>,
+    rename: bool,
 ) -> Result<Option<Row>, String> {
-    let [left, right] = pair.map(|side| side.entry(key).map_err(|e| e.to_string()));
+    let [left, right] = pair.map(|side| side.entry(key, rename).map_err(|e| e.to_string()));
     let (left, right) = (left?, right?);
     if matches!((&left, &right), (Entry::Missing, Entry::Missing)) {
         return Ok(None);
@@ -94,7 +100,7 @@ fn read_row(
         row.left.as_ref().and_then(|m| m.revision.as_ref()) == Some(&a)
             && row.right.as_ref().and_then(|m| m.revision.as_ref()) == Some(&b)
     });
-    row.status = row_status(&row, |size| match (&left, &right) {
+    let status = row_status(&row, |size| match (&left, &right) {
         (Entry::File(a), Entry::File(b)) => {
             if known_equal {
                 Ok(true)
@@ -103,7 +109,12 @@ fn read_row(
             }
         }
         _ => unreachable!(),
-    })?;
+    });
+    match status {
+        Ok(status) => row.status = status,
+        Err(error) if rename => row.error = Some(error),
+        Err(error) => return Err(error),
+    }
     Ok(Some(row))
 }
 
@@ -115,7 +126,7 @@ impl Copies {
         right: &Path,
     ) -> Result<Patch, String> {
         let stale = "만료된 전송 갱신 요청입니다.";
-        let pair = self.pair.as_mut().ok_or(stale)?;
+        let pair = self.pair.as_ref().ok_or(stale)?;
         if serial != self.serial {
             return Err(stale.into());
         }
@@ -126,7 +137,17 @@ impl Copies {
         } else {
             return Err(stale.into());
         };
-        let mut keys = std::mem::take(&mut self.affected);
+        let keys = std::mem::take(&mut self.affected);
+        self.refresh_paths(first, keys, false)
+    }
+
+    pub(super) fn refresh_paths(
+        &mut self,
+        first: usize,
+        mut keys: std::collections::BTreeSet<String>,
+        rename: bool,
+    ) -> Result<Patch, String> {
+        let pair = self.pair.as_mut().ok_or("폴더 비교 결과가 없습니다.")?;
         for path in keys.clone() {
             keys.extend(path.match_indices('/').map(|(i, _)| path[..i].to_owned()));
         }
@@ -138,7 +159,7 @@ impl Copies {
                     r.swap(0, 1);
                 }
             }
-            let row = match read_row([&pair[first], &pair[1 - first]], &key, published) {
+            let row = match read_row([&pair[first], &pair[1 - first]], &key, published, rename) {
                 Ok(row) => row,
                 Err(e) => {
                     patch.errors.push((key, e));
