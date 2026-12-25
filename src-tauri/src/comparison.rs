@@ -56,6 +56,8 @@ pub struct ComparisonProgress {
     pub id: String,
     #[serde(flatten)]
     pub phase: ComparisonPhase,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<Row>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -239,14 +241,14 @@ impl Comparison {
         right: &Path,
         checkpoint: &(impl Fn() -> io::Result<()> + Sync),
     ) -> Result<Self, String> {
-        Self::scan_with_progress(left, right, checkpoint, |_| {})
+        Self::scan_with_progress(left, right, checkpoint, |_, _| {})
     }
 
     pub(crate) fn scan_with_progress(
         left: &Path,
         right: &Path,
         checkpoint: &(impl Fn() -> io::Result<()> + Sync),
-        progress: impl FnMut(ComparisonPhase),
+        progress: impl FnMut(ComparisonPhase, &[Row]),
     ) -> Result<Self, String> {
         Ok(Self {
             roots: [left.into(), right.into()],

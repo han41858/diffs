@@ -155,7 +155,7 @@ export function cancelComparison(id: string) {
 export type ComparisonProgress = { id: string } & (
   | { phase: 'started' }
   | { phase: 'scanning'; left: number; right: number }
-  | { phase: 'metadata'; completed: number; total: number }
+  | { phase: 'metadata'; completed: number; total: number; rows?: Row[] }
 );
 
 type InitialComparison = {
@@ -226,6 +226,8 @@ async function parentFolders(files: Map<string, File>, signal?: AbortSignal) {
   return dirs;
 }
 
+let browserComparisonId = 0;
+
 export async function startComparison(
   left: Source,
   right: Source,
@@ -243,7 +245,7 @@ export async function startComparison(
       ? startNativeComparison(roots, initial)
       : invoke('start_comparison', roots);
   }
-  const id = 'browser';
+  const id = `browser-${++browserComparisonId}`;
   const signal = initial?.signal;
   if (initial) {
     initial.report({
@@ -266,13 +268,17 @@ export async function startComparison(
       ...rightDirs,
     ]),
   ].sort();
-  const reportMetadata = () =>
+  let reported = 0;
+  const reportMetadata = () => {
     initial?.report({
       id,
       phase: 'metadata',
       completed: rows.length,
       total: paths.length,
+      rows: rows.slice(reported),
     });
+    reported = rows.length;
+  };
   reportMetadata();
   for (const path of paths) {
     if (signal && rows.length % 512 === 0) {

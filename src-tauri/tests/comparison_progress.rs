@@ -35,19 +35,40 @@ fn reports_batched_counts_and_keeps_legacy_rows() {
         fs::write(right.join(format!("right-only-{index}")), b"test").unwrap();
     }
 
+    let legacy_copies = Mutex::new(Copies::default());
+    let legacy = begin(&legacy_copies)
+        .run(&legacy_copies, &left, &right, true)
+        .unwrap();
+    // The streamed scan models a first comparison with no transfer baseline.
     let copies = Mutex::new(Copies::default());
-    let legacy = begin(&copies).run(&copies, &left, &right, true).unwrap();
     let request = begin(&copies);
     let id = request.id();
     let mut phases = Vec::new();
+    let mut streamed = Vec::new();
     let result = request
         .run_with_progress(&copies, &left, &right, true, |event| {
             assert_eq!(event.id, id);
+            match event.phase {
+                Metadata { completed, total } => {
+                    assert_eq!(event.rows.len(), completed - streamed.len());
+                    assert!(event.rows.len() <= 128);
+                    streamed.extend(event.rows);
+                    if completed == 128 && completed < total {
+                        assert!(copies
+                            .lock()
+                            .unwrap()
+                            .prepare(&left, &right, vec!["nested/item-0".into()])
+                            .is_err());
+                    }
+                }
+                _ => assert!(event.rows.is_empty()),
+            }
             phases.push(event.phase);
         })
         .unwrap();
     assert_eq!(result.id, id);
     assert_eq!(result.rows.len(), 257);
+    assert_eq!(format!("{:?}", streamed), format!("{:?}", result.rows));
     assert_eq!(format!("{:?}", result.rows), format!("{:?}", legacy.rows));
     assert_eq!(phases[..2], [Started, Scanning { left: 0, right: 0 }]);
     let mut previous = [0, 0];

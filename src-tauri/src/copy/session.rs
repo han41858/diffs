@@ -106,7 +106,7 @@ impl CompareRequest {
         right: &Path,
         metadata_only: bool,
     ) -> Result<ComparisonResult, String> {
-        self.run_with_progress(copies, left, right, metadata_only, |_| {})
+        self.run_reporting(copies, left, right, metadata_only, None)
     }
 
     /// Progress runs outside the state locks and can cancel the request synchronously.
@@ -118,6 +118,17 @@ impl CompareRequest {
         metadata_only: bool,
         mut progress: impl FnMut(ComparisonProgress),
     ) -> Result<ComparisonResult, String> {
+        self.run_reporting(copies, left, right, metadata_only, Some(&mut progress))
+    }
+
+    fn run_reporting(
+        self,
+        copies: &Mutex<Copies>,
+        left: &Path,
+        right: &Path,
+        metadata_only: bool,
+        mut progress: Option<&mut dyn FnMut(ComparisonProgress)>,
+    ) -> Result<ComparisonResult, String> {
         let lock_error = "복사 상태를 읽을 수 없습니다.";
         {
             let mut copies = copies.lock().map_err(|_| lock_error)?;
@@ -128,14 +139,17 @@ impl CompareRequest {
         }
         let checkpoint = || self.checkpoint();
         let id = self.id();
-        let mut report = |phase| {
-            progress(ComparisonProgress {
-                id: id.clone(),
-                phase,
-            });
+        let mut report = |phase, rows: &[crate::Row]| {
+            if let Some(progress) = &mut progress {
+                progress(ComparisonProgress {
+                    id: id.clone(),
+                    phase,
+                    rows: rows.to_vec(),
+                });
+            }
         };
         checkpoint().map_err(|e| e.to_string())?;
-        report(ComparisonPhase::Started);
+        report(ComparisonPhase::Started, &[]);
         checkpoint().map_err(|e| e.to_string())?;
         let mut pair = comparison_pair(left, right);
         let comparison = Comparison::scan_with_progress(left, right, &checkpoint, report)?;
