@@ -141,6 +141,84 @@ impl Dir {
     pub(super) fn writable_file(&self, name: &str) -> io::Result<File> {
         checked(&self.1.join(name), false, true)
     }
+    pub fn has_name(&self, _: &str) -> io::Result<bool> {
+        // The handle-based `actual` check already tests the stored spelling.
+        Ok(true)
+    }
+
+    fn check_rename_handle(
+        file: &File,
+        name: &str,
+        directory: bool,
+        expected: &str,
+    ) -> io::Result<()> {
+        let metadata = file.metadata()?;
+        if metadata.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE) != 0
+            || (directory && !metadata.is_dir())
+            || (!directory && (!metadata.is_file() || link_count(file)? != 1))
+            || actual(file, name)? != name
+            || revision(file)? != expected
+        {
+            return Err(super::changed_error());
+        }
+        Ok(())
+    }
+
+    pub fn check_rename_source(
+        &self,
+        name: &str,
+        directory: bool,
+        expected: &str,
+    ) -> io::Result<()> {
+        let file = checked(&self.1.join(name), directory, false)?;
+        Self::check_rename_handle(&file, name, directory, expected)
+    }
+
+    pub fn rename_entry(
+        &self,
+        name: &str,
+        new_name: &str,
+        directory: bool,
+        expected: &str,
+    ) -> io::Result<()> {
+        use std::{
+            mem::{offset_of, size_of},
+            os::windows::ffi::OsStrExt,
+            ptr,
+        };
+        const DELETE_ACCESS: u32 = 0x0001_0000;
+        let file = OpenOptions::new()
+            .access_mode(DELETE_ACCESS | FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(self.1.join(name))?;
+        Self::check_rename_handle(&file, name, directory, expected)?;
+
+        let target = self.1.join(new_name);
+        let wide: Vec<_> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+        let bytes = offset_of!(FILE_RENAME_INFO, FileName) + wide.len() * size_of::<u16>();
+        let bytes = bytes.max(size_of::<FILE_RENAME_INFO>());
+        let size = u32::try_from(bytes).map_err(io::Error::other)?;
+        let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
+        let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+        // SAFETY: the aligned zeroed buffer fits the header and complete UTF-16
+        // name. RootDirectory is NULL and ReplaceIfExists is FALSE. The source
+        // handle and pinned destination parent outlive the synchronous call.
+        if unsafe {
+            (*info).FileNameLength = (size_of::<u16>() * (wide.len() - 1)) as u32;
+            ptr::copy_nonoverlapping(
+                wide.as_ptr(),
+                ptr::addr_of_mut!((*info).FileName).cast::<u16>(),
+                wide.len(),
+            );
+            SetFileInformationByHandle(file.as_raw_handle(), FileRenameInfo, info.cast(), size)
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     pub fn remove_file(&self, name: &str, expected: &str) -> io::Result<()> {
         self.remove(name, expected, false)
     }

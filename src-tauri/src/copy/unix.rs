@@ -75,6 +75,68 @@ impl Dir {
         let flags = (FLAGS - OFlags::RDONLY) | OFlags::WRONLY;
         Ok(fs::openat(&self.0, name, flags, Mode::empty())?.into())
     }
+    pub fn has_name(&self, name: &str) -> io::Result<bool> {
+        // Unlike opening a path, reading directory entries checks the stored spelling.
+        for entry in fs::Dir::read_from(&self.0)? {
+            if entry?.file_name().to_bytes() == name.as_bytes() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub fn check_rename_source(
+        &self,
+        name: &str,
+        directory: bool,
+        expected: &str,
+    ) -> io::Result<()> {
+        let stat = fs::statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        let kind = fs::FileType::from_raw_mode(stat.st_mode);
+        if (directory && kind != fs::FileType::Directory)
+            || (!directory && (kind != fs::FileType::RegularFile || stat.st_nlink != 1))
+        {
+            return Err(super::changed_error());
+        }
+        let file = if directory {
+            self.child(name, false)?.0
+        } else {
+            self.file(name)?
+        };
+        if actual(&file, name)? != name || revision(&file.metadata()?) != expected {
+            return Err(super::changed_error());
+        }
+        Ok(())
+    }
+
+    pub fn rename_entry(
+        &self,
+        name: &str,
+        new_name: &str,
+        directory: bool,
+        expected: &str,
+    ) -> io::Result<()> {
+        if !self.has_name(name)? {
+            return Err(super::changed_error());
+        }
+        self.check_rename_source(name, directory, expected)?;
+        // Unix renames by name. Check immediately before the relative syscall;
+        // the pinned parent and NOREPLACE protect the destination independently.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            fs::renameat_with(&self.0, name, &self.0, new_name, fs::RenameFlags::NOREPLACE)?;
+            Ok(())
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = new_name;
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "덮어쓰기 없는 이름 변경을 지원하지 않습니다.",
+            ))
+        }
+    }
+
     pub fn remove_file(&self, name: &str, expected: &str) -> io::Result<()> {
         let current = self.file(name)?;
         if super::revision(&current)? != expected {

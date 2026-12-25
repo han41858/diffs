@@ -42,6 +42,10 @@ import {
   type Row,
 } from './files';
 import CopyTools, { type Selection } from './CopyTools';
+import RenameTools, {
+  type RenameEntry,
+  type RenameTarget,
+} from './RenameTools';
 import FolderPath from './FolderPath';
 import { PrecisionQueue, viewportRows, type PrecisionView } from './precision';
 import { capacity, spaceLabel } from './TransferProgress';
@@ -338,6 +342,7 @@ function Listing({
   precisionProgress,
   cancelPrecision,
   refresh,
+  rename,
 }: {
   roots: [string, string];
   rows: Row[];
@@ -356,6 +361,7 @@ function Listing({
   precisionProgress: { total: number; running: boolean };
   cancelPrecision: () => void;
   refresh: (beforeReplace: () => void, transferId?: number) => void;
+  rename: RenameEntry;
 }) {
   const list = useRef<HTMLElement>(null);
   const progressSlot = useRef<HTMLDivElement>(null);
@@ -802,6 +808,46 @@ function Listing({
       preventScroll: true,
     });
   }
+  const renameRow =
+    selection.paths.size === 1
+      ? visible.find((row) => selection.paths.has(row.path))
+      : undefined;
+  const renameTarget =
+    renameRow && !renameRow.error && canSelect(renameRow, selection.side)
+      ? { path: renameRow.path, side: selection.side }
+      : undefined;
+
+  function selectRenamed(target: RenameTarget, path: string) {
+    const element = list.current;
+    if (element) {
+      const position = { top: element.scrollTop, left: element.scrollLeft };
+      restoreRefreshPosition.current = () => {
+        element.scrollTo(position);
+        const row = Array.from(
+          element.querySelectorAll<HTMLElement>('[data-row-path]'),
+        ).find((row) => row.dataset.rowPath === path);
+        const cell = row?.querySelector<HTMLElement>(
+          `[data-source="${target.side}"]`,
+        );
+        (cell ?? row ?? refreshButton.current ?? element).focus({
+          preventScroll: true,
+        });
+      };
+    }
+    const copyExpansion = (previous: Set<string>) => {
+      const next = new Set(previous);
+      for (const key of previous) {
+        if (key === target.path || key.startsWith(`${target.path}/`))
+          next.add(path + key.slice(target.path.length));
+      }
+      return next;
+    };
+    setOpen(copyExpansion);
+    setCollapsed(copyExpansion);
+    anchor.current = path;
+    select(path);
+    setSelection({ side: target.side, paths: new Set([path]) });
+  }
   const remaining = useMemo(
     () =>
       rows.reduce((count, row) => count + Number(row.status === 'pending'), 0),
@@ -848,6 +894,16 @@ function Listing({
           </button>
         )}
         {visible.length} / {rows.length}개
+        {native && (
+          <RenameTools
+            target={renameTarget}
+            disabled={!active || busy || transferring}
+            rename={rename}
+            onPrepareChange={onPrepareChange}
+            restoreFocus={restoreListFocus}
+            selectRenamed={selectRenamed}
+          />
+        )}
         {native && (
           <CopyTools
             selection={selection}
@@ -1266,6 +1322,7 @@ function App() {
   }, [rows]);
   const [hover, setHover] = useState(-1);
   const generation = useRef(0);
+  const baseline = useRef<string | null>(null);
   const home = !rows && !detail;
   const requestLeave = useCallback((action: () => void) => {
     if (
@@ -1393,6 +1450,75 @@ function App() {
       listen.then((stop) => stop());
     };
   }, [applyDrop, home]);
+
+  type FolderPatch = {
+    rows: Row[];
+    removed: string[];
+    errors: [string, string][];
+    comparisonId?: string;
+  };
+
+  function applyFolderPatch(patch: FolderPatch, beforeReplace: () => void) {
+    precision.current?.forget([
+      ...patch.rows.map((row) => row.path),
+      ...patch.removed,
+      ...patch.errors.map(([path]) => path),
+    ]);
+    if (patch.comparisonId && precision.current) {
+      precision.current.rebind(patch.comparisonId);
+    } else if (patch.comparisonId) {
+      cancelComparison(patch.comparisonId);
+    }
+    if (patch.rows.length || patch.removed.length || patch.errors.length) {
+      beforeReplace();
+      setRows((current) => {
+        if (!current) return current;
+        const byPath = new Map(current.map((row) => [row.path, row]));
+        for (const path of patch.removed) byPath.delete(path);
+        for (const row of patch.rows) byPath.set(row.path, row);
+        for (const [path, error] of patch.errors) {
+          const row = byPath.get(path);
+          if (row) byPath.set(path, { ...row, status: 'error', error });
+        }
+        return [...byPath.values()];
+      });
+    }
+    fail(patch.errors.map(([path, error]) => path + ': ' + error).join(' · '));
+  }
+
+  const renameEntry: RenameEntry = async (target, newName, committed) => {
+    const [left, right] = pair;
+    if (
+      !native ||
+      !rows ||
+      !left ||
+      !right ||
+      !baseline.current ||
+      detail ||
+      busy ||
+      !prepareLock.current ||
+      transferLock.current ||
+      patchLock.current !== null ||
+      pathLock.current ||
+      saveLock.current
+    )
+      throw Error('지금은 이름을 변경할 수 없습니다.');
+    const result = await invoke<{ path: string; patch: FolderPatch }>(
+      'rename_entry',
+      {
+        baseline: baseline.current,
+        roots: [left.path, right.path],
+        side: target.side === 'left' ? 0 : 1,
+        path: target.path,
+        newName,
+      },
+    );
+    // Keep the preparation gate paused until old responses are discarded.
+    if (!result.patch.comparisonId) stopPrecision();
+    committed(result.path);
+    applyFolderPatch(result.patch, () => {});
+  };
+
   async function run(
     a: Source,
     b: Source,
@@ -1426,50 +1552,13 @@ function App() {
       if (a.folder && !path) {
         if (refresh?.transferId !== undefined) {
           // Rust returns only the paths recorded for this single-use transfer.
-          const patch = await invoke<{
-            rows: Row[];
-            removed: string[];
-            errors: [string, string][];
-            comparisonId?: string;
-          }>('refresh_transfer', {
+          const patch = await invoke<FolderPatch>('refresh_transfer', {
             id: refresh.transferId,
             left: a.path,
             right: b.path,
           });
           if (id !== generation.current) return;
-          precision.current?.forget([
-            ...patch.rows.map((row) => row.path),
-            ...patch.removed,
-            ...patch.errors.map(([path]) => path),
-          ]);
-          if (patch.comparisonId && precision.current) {
-            precision.current.rebind(patch.comparisonId);
-          } else if (patch.comparisonId) {
-            cancelComparison(patch.comparisonId);
-          }
-          if (
-            patch.rows.length ||
-            patch.removed.length ||
-            patch.errors.length
-          ) {
-            refresh.beforeReplace();
-            setRows((current) => {
-              if (!current) return current;
-              const byPath = new Map(current.map((row) => [row.path, row]));
-              for (const path of patch.removed) byPath.delete(path);
-              for (const row of patch.rows) byPath.set(row.path, row);
-              for (const [path, error] of patch.errors) {
-                const row = byPath.get(path);
-                if (row) byPath.set(path, { ...row, status: 'error', error });
-              }
-              return [...byPath.values()];
-            });
-          }
-          fail(
-            patch.errors
-              .map(([path, error]) => path + ': ' + error)
-              .join(' · '),
-          );
+          applyFolderPatch(patch, refresh.beforeReplace);
           return;
         }
         const reverse = !!refresh?.swapped;
@@ -1488,6 +1577,7 @@ function App() {
           setKey('');
           setListingRevision((value) => value + 1);
         }
+        baseline.current = result.id;
         // Store rows in input order. The session's orientation never changes.
         const next = reverse ? result.rows.map(flipRow) : result.rows;
         const total = next.reduce(
@@ -1969,6 +2059,7 @@ function App() {
             precisionView={precisionView}
             precisionProgress={precisionProgress}
             cancelPrecision={stopPrecision}
+            rename={renameEntry}
             refresh={(beforeReplace, transferId) =>
               void run(pair[0]!, pair[1]!, '', {
                 swapped,
