@@ -163,12 +163,14 @@ export async function testCopy(browser, url) {
               mock.executions = (mock.executions ?? 0) + 1;
               mock.overwrite = args.overwrite;
               mock.sendProgress = (event) => args.progress.onmessage(event);
-              mock.sendProgress({
-                index: 1,
-                bytes: 1024,
-                committed: 0,
-                path: 'src/a',
-              });
+              mock.startProgress = () =>
+                mock.sendProgress({
+                  index: 1,
+                  bytes: 1024,
+                  committed: 0,
+                  path: 'src/a',
+                });
+              if (mock.executions > 1) mock.startProgress();
               return new Promise((resolve) => {
                 mock.finish = resolve;
               });
@@ -193,6 +195,25 @@ export async function testCopy(browser, url) {
     }
     const row = (path) => page.locator('[data-row-path="' + path + '"]');
     const list = page.locator('.list');
+    const footer = page.locator('.folder-capacity');
+    const viewport = page.viewportSize();
+    const narrow = { width: 360, height: 500 };
+    async function assertIdleFooter() {
+      const box = await footer.boundingBox();
+      assert.ok(box.height <= 40);
+      assert.ok(Math.abs(box.y + box.height - page.viewportSize().height) <= 1);
+      assert.equal(
+        await page
+          .locator('.transfer-slot')
+          .evaluate((slot) => slot.offsetHeight),
+        0,
+      );
+    }
+    await footer.getByText('여유 공간: 4 KiB').waitFor();
+    await assertIdleFooter();
+    await page.setViewportSize(narrow);
+    await assertIdleFooter();
+    await page.setViewportSize(viewport);
     const cell = (side, path) =>
       list.getByRole('button', {
         name: `${side} 전송 선택: ${path}`,
@@ -429,16 +450,25 @@ export async function testCopy(browser, url) {
     await sizeColor();
     await overwrite.check();
     await sizeColor(true);
+    await list.evaluate((element) => {
+      element.scrollTop = 100;
+    });
     const beforeTransfer = await scroll();
     const listHeight = () => list.evaluate((element) => element.clientHeight);
-    const height = await listHeight();
+    const idleHeight = await listHeight();
     await button('복사').click();
     await dialog.waitFor({ state: 'hidden' });
     const progress = page.getByRole('region', { name: '파일 전송 진행' });
+    const transferStatus = progress.getByRole('status');
+    await transferStatus.filter({ hasText: '준비 중…' }).waitFor();
+    assert.equal(await button('일시중지').isDisabled(), true);
+    assert.equal(await button('취소').isDisabled(), true);
+    await page.evaluate(() => window.copyMock.startProgress());
     await progress.getByText(/1 \/ 2번째 파일 · src\/a/).waitFor();
     await progress.getByText(/1 KiB \/ 2 KiB.*50%/).waitFor();
     assert.deepEqual(await scroll(), beforeTransfer);
-    assert.equal(await listHeight(), height);
+    const runningHeight = await listHeight();
+    assert.ok(runningHeight < idleHeight && idleHeight - runningHeight < 72);
     assert.equal(await focusPath(), 'src/c');
     assert.equal(await right.isDisabled(), true);
     assert.equal(await button('오른쪽으로 이동').isDisabled(), true);
@@ -455,9 +485,28 @@ export async function testCopy(browser, url) {
     assert.equal(await page.evaluate(() => window.copyMock.scans), 1);
     assert.equal(await page.evaluate(() => window.copyMock.executions), 1);
 
-    const viewport = page.viewportSize();
-    await page.setViewportSize({ ...viewport, width: 360 });
-    const footer = page.locator('.folder-capacity');
+    await page.setViewportSize(narrow);
+    const longPath = `src/${'long-segment-'.repeat(20)}a.ts`;
+    await page.evaluate((path) => {
+      window.copyMock.sendProgress({
+        index: 1,
+        bytes: 1024,
+        committed: 0,
+        path,
+      });
+    }, longPath);
+    const currentFile = progress.locator('.transfer-file');
+    await currentFile.getByText(longPath, { exact: true }).waitFor();
+    assert.equal(await currentFile.getAttribute('title'), longPath);
+    assert.equal(
+      await currentFile.evaluate((element) => {
+        return (
+          element.scrollWidth > element.clientWidth &&
+          getComputedStyle(element).textOverflow === 'ellipsis'
+        );
+      }),
+      true,
+    );
     await footer.getByText('여유 공간: 4 KiB').waitFor();
     await footer.getByText('여유 공간: 8 KiB').waitFor();
     await footer.getByText('선택 3개 · 3 KiB').waitFor();
@@ -471,9 +520,23 @@ export async function testCopy(browser, url) {
     assert.ok(listBox.y + listBox.height <= footerBox.y + 1);
     assert.ok(footerBox.y + footerBox.height <= progressBox.y + 1);
     for (const box of [pauseBox, cancelBox]) {
-      assert.ok(box.x >= 0 && box.x + box.width <= 360);
-      assert.ok(box.y + box.height <= viewport.height);
+      assert.ok(box.x >= 0 && box.x + box.width <= narrow.width);
+      assert.ok(box.y + box.height <= narrow.height);
     }
+    await button('일시중지').click();
+    await transferStatus.filter({ hasText: '일시중지됨' }).waitFor();
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(
+      await currentFile.evaluate(
+        (element) =>
+          element === document.activeElement &&
+          getComputedStyle(element).whiteSpace === 'normal',
+      ),
+      true,
+    );
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await button('일시중지').waitFor();
     await page.setViewportSize(viewport);
     await list.evaluate((element) => {
       element.scrollTop = 0;
@@ -483,9 +546,6 @@ export async function testCopy(browser, url) {
     await page.waitForFunction(
       () => document.querySelector('.list').scrollTop > 0,
     );
-    await button('일시중지').click();
-    await button('계속').click();
-    await button('일시중지').waitFor();
     assert.deepEqual(await page.evaluate(() => window.copyMock.actions), [
       'pause',
       'resume',
@@ -517,7 +577,8 @@ export async function testCopy(browser, url) {
     );
     await progress.waitFor({ state: 'hidden' });
     await row('src/a').locator('.right .entry').waitFor();
-    assert.equal(await listHeight(), height);
+    const resultHeight = await listHeight();
+    assert.ok(resultHeight > runningHeight && resultHeight < idleHeight);
     assert.deepEqual(await scroll(), scrolled);
     assert.equal(
       await page.evaluate(
