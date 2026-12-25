@@ -3,6 +3,11 @@ import { native, type TextSnapshot } from './files';
 import { editor } from 'monaco-editor/esm/vs/editor/editor.api.js';
 import 'monaco-editor/esm/vs/base/browser/ui/codicons/codicon/codicon.css';
 import Worker from 'monaco-editor/esm/vs/editor/editor.worker.js?worker';
+import {
+  describeLineSpan,
+  observeDiffBlocks,
+  type DiffBlocks,
+} from './text-blocks';
 import { textLanguage } from './text-language';
 
 self.MonacoEnvironment = { getWorker: () => new Worker() };
@@ -73,6 +78,12 @@ export default function Text({
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [position, setPosition] = useState('계산 중…');
+  const [diffBlocks, setDiffBlocks] = useState<DiffBlocks | null>(null);
+  const [blockIndex, setBlockIndex] = useState(0);
+  const selectedBlock = Math.min(
+    blockIndex,
+    (diffBlocks?.blocks.length ?? 0) - 1,
+  );
   const leftSide: TextSide = swapped ? 1 : 0;
   const rightSide: TextSide = swapped ? 0 : 1;
 
@@ -96,6 +107,7 @@ export default function Text({
       useInlineViewWhenSpaceIsLimited: false,
       ignoreTrimWhitespace: false,
       renderIndicators: true,
+      renderMarginRevertIcon: false,
       minimap: { enabled: false },
       fontSize: 14,
       lineHeight: 23,
@@ -125,10 +137,10 @@ export default function Text({
       const index = changes.filter(
         (c) => c.modifiedStartLineNumber <= line,
       ).length;
+      const active = Math.max(1, index);
+      if (native) setBlockIndex(active - 1);
       setPosition(
-        changes.length
-          ? Math.max(1, index) + ' / ' + changes.length
-          : '텍스트 동일',
+        changes.length ? active + ' / ' + changes.length : '텍스트 동일',
       );
     }
     let first = true;
@@ -154,11 +166,24 @@ export default function Text({
 
   useLayoutEffect(() => {
     const pair = drafts.current!;
+    const view = diff.current!;
     setPosition('계산 중…');
-    diff.current!.setModel({
+    const model = {
       original: pair[leftSide].model,
       modified: pair[rightSide].model,
-    });
+    };
+    if (!native) {
+      view.setModel(model);
+      return;
+    }
+    const viewModel = view.createViewModel(model);
+    view.setModel(viewModel);
+    const stop = observeDiffBlocks(view, viewModel, setDiffBlocks);
+    return () => {
+      stop();
+      if (diff.current === view) view.setModel(null);
+      viewModel.dispose();
+    };
   }, [files, leftSide, rightSide, reportDirty]);
 
   async function save(side: TextSide) {
@@ -235,6 +260,55 @@ export default function Text({
         </button>
         <button onClick={() => diff.current?.goToDiff('next')}>↓ 다음</button>
       </div>
+      {diffBlocks && selectedBlock >= 0 && (
+        <div
+          className="tools text-block-actions"
+          role="group"
+          aria-label="변경 블록 반영"
+        >
+          <label htmlFor="text-block-select">반영할 변경 블록</label>
+          <select
+            id="text-block-select"
+            value={selectedBlock}
+            onChange={(event) => {
+              const index = Number(event.target.value);
+              const pane = diff.current?.getModifiedEditor();
+              const lineNumber = Math.max(
+                1,
+                diffBlocks.blocks[index].modifiedAnchor,
+              );
+              pane?.setPosition({ lineNumber, column: 1 });
+              pane?.revealLineInCenter(lineNumber);
+              setBlockIndex(index);
+            }}
+          >
+            {diffBlocks.blocks.map((block, index) => (
+              <option key={index} value={index}>
+                {`${index + 1}번 · 왼쪽 ${describeLineSpan(block.original)} / 오른쪽 ${describeLineSpan(block.modified)}`}
+              </option>
+            ))}
+          </select>
+          {(['modified', 'original'] as const).map((target) => {
+            const toRight = target === 'modified';
+            const direction = toRight
+              ? '왼쪽에서 오른쪽으로'
+              : '오른쪽에서 왼쪽으로';
+            const name = files[toRight ? rightSide : leftSide].name;
+            const label = `${selectedBlock + 1}번 블록을 ${direction} 반영 (${name})`;
+            return (
+              <button
+                key={target}
+                type="button"
+                aria-label={label}
+                title={label}
+                onClick={() => diffBlocks.apply(selectedBlock, target)}
+              >
+                {toRight ? '반영 →' : '← 반영'}
+              </button>
+            );
+          })}
+        </div>
+      )}
       {native && (
         <div className="paths text-actions">
           {([leftSide, rightSide] as const).map((side, index) => {
