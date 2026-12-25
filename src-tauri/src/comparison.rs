@@ -237,7 +237,7 @@ impl Comparison {
     pub(crate) fn scan(
         left: &Path,
         right: &Path,
-        checkpoint: &impl Fn() -> io::Result<()>,
+        checkpoint: &(impl Fn() -> io::Result<()> + Sync),
     ) -> Result<Self, String> {
         Self::scan_with_progress(left, right, checkpoint, |_| {})
     }
@@ -245,7 +245,7 @@ impl Comparison {
     pub(crate) fn scan_with_progress(
         left: &Path,
         right: &Path,
-        checkpoint: &impl Fn() -> io::Result<()>,
+        checkpoint: &(impl Fn() -> io::Result<()> + Sync),
         progress: impl FnMut(ComparisonPhase),
     ) -> Result<Self, String> {
         Ok(Self {

@@ -1,0 +1,389 @@
+//! Bounded discovery of the two comparison roots.
+use crate::{comparison::ComparisonPhase, copy, directory, reparse, PROGRESS_BATCH};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::Path,
+    sync::{mpsc, OnceLock},
+    thread,
+};
+
+const INTERRUPTED: &str = "폴더 탐색 작업이 중단되었습니다.";
+
+#[derive(Default)]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+pub(super) struct Inventory {
+    pub(super) files: BTreeSet<String>,
+    pub(super) dirs: BTreeMap<String, Option<String>>,
+}
+
+struct ScanControl<'a, C> {
+    checkpoint: &'a C,
+    failure: OnceLock<String>,
+}
+
+impl<C: Fn() -> io::Result<()>> ScanControl<'_, C> {
+    fn checkpoint(&self) -> io::Result<()> {
+        if let Some(error) = self.failure.get() {
+            return Err(io::Error::other(error.clone()));
+        }
+        (self.checkpoint)()
+    }
+}
+
+struct StopOnUnwind<'a>(&'a OnceLock<String>);
+
+impl Drop for StopOnUnwind<'_> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            let _ = self.0.set(INTERRUPTED.into());
+        }
+    }
+}
+
+pub(super) fn scan_roots(
+    roots: [&Path; 2],
+    checkpoint: &(impl Fn() -> io::Result<()> + Sync),
+    progress: impl FnMut(ComparisonPhase),
+) -> Result<[Inventory; 2], String> {
+    scan_pair(checkpoint, progress, |side, control, report| {
+        scan_root(roots[side], &|| control.checkpoint(), report)
+    })
+}
+
+fn scan_pair<T: Send, C: Fn() -> io::Result<()> + Sync>(
+    checkpoint: &C,
+    mut progress: impl FnMut(ComparisonPhase),
+    walk: impl Fn(usize, &ScanControl<'_, C>, &mut dyn FnMut(usize)) -> Result<T, String> + Sync,
+) -> Result<[T; 2], String> {
+    use ComparisonPhase::Scanning;
+
+    progress(Scanning { left: 0, right: 0 });
+    checkpoint().map_err(|e| e.to_string())?;
+    let control = ScanControl {
+        checkpoint,
+        failure: OnceLock::new(),
+    };
+    thread::scope(|scope| {
+        // Keep progress on the caller thread and bound the queued updates.
+        let (sender, receiver) = mpsc::sync_channel(2);
+        let _guard = StopOnUnwind(&control.failure);
+        let spawn = |side| {
+            let sender = sender.clone();
+            let control = &control;
+            let walk = &walk;
+            thread::Builder::new().spawn_scoped(scope, move || {
+                let _guard = StopOnUnwind(&control.failure);
+                let result = walk(side, control, &mut |count| {
+                    let _ = sender.send((side, count));
+                });
+                // Publish the original failure before a peer can stop because of it.
+                if let Err(error) = &result {
+                    let _ = control.failure.set(error.clone());
+                }
+                result
+            })
+        };
+        let left = spawn(0).map_err(|e| e.to_string())?;
+        let right = spawn(1).map_err(|e| {
+            let error = e.to_string();
+            let _ = control.failure.set(error.clone());
+            error
+        })?;
+        drop(sender);
+
+        let mut found = [0, 0];
+        for (side, count) in receiver {
+            if let Err(error) = control.checkpoint() {
+                let _ = control.failure.set(error.to_string());
+                // Dropping the receiver also releases any blocked sender.
+                break;
+            }
+            if count > found[side] {
+                found[side] = count;
+                progress(Scanning {
+                    left: found[0],
+                    right: found[1],
+                });
+            }
+        }
+        let left = left.join();
+        let right = right.join();
+        control.checkpoint().map_err(|e| e.to_string())?;
+        let panicked = |_| INTERRUPTED.to_owned();
+        Ok([left.map_err(panicked)??, right.map_err(panicked)??])
+    })
+}
+
+fn scan_root(
+    root: &Path,
+    checkpoint: &impl Fn() -> io::Result<()>,
+    report_files: &mut dyn FnMut(usize),
+) -> Result<Inventory, String> {
+    checkpoint().map_err(|e| e.to_string())?;
+    if !directory(root)? {
+        return Err("폴더를 선택하세요.".into());
+    }
+    let mut inventory = Inventory::default();
+    scan(root, root, &mut inventory, checkpoint, report_files)?;
+    let count = inventory.files.len();
+    if count % PROGRESS_BATCH != 0 {
+        report_files(count);
+    }
+    Ok(inventory)
+}
+
+fn scan(
+    root: &Path,
+    dir: &Path,
+    inventory: &mut Inventory,
+    checkpoint: &impl Fn() -> io::Result<()>,
+    report_files: &mut dyn FnMut(usize),
+) -> Result<(), String> {
+    // Fail the scan as a whole if directory membership is unknown.
+    let fail = |e: io::Error| format!("{}: {e}", dir.display());
+    checkpoint().map_err(|e| e.to_string())?;
+    let mut entries = fs::read_dir(dir).map_err(fail)?;
+    loop {
+        checkpoint().map_err(|e| e.to_string())?;
+        let Some(entry) = entries.next() else {
+            break;
+        };
+        let entry = entry.map_err(fail)?;
+        let path = entry.path();
+        let relative = path
+            .strip_prefix(root)
+            .unwrap()
+            .to_str()
+            .ok_or("UTF-8 경로가 아닙니다.")?;
+        let key = relative.replace(std::path::MAIN_SEPARATOR, "/");
+        if entry.file_type().map_err(fail)?.is_dir() {
+            let metadata = entry.metadata().map_err(fail)?;
+            if metadata.is_dir() && !reparse(&metadata) {
+                inventory
+                    .dirs
+                    .insert(key, copy::compared_directory_revision(&path, &metadata));
+                scan(root, &path, inventory, checkpoint, report_files)?;
+                continue;
+            }
+        }
+        if inventory.files.insert(key) && inventory.files.len() % PROGRESS_BATCH == 0 {
+            report_files(inventory.files.len());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        path::PathBuf,
+        sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Mutex,
+        },
+        time::{Duration, Instant},
+    };
+
+    const WATCHDOG: Duration = Duration::from_secs(10);
+
+    struct Rendezvous {
+        entered: [mpsc::Sender<()>; 2],
+        peer: [Mutex<mpsc::Receiver<()>>; 2],
+        active: AtomicUsize,
+        peak: AtomicUsize,
+    }
+
+    impl Rendezvous {
+        fn new() -> Self {
+            let (left, from_left) = mpsc::channel();
+            let (right, from_right) = mpsc::channel();
+            Self {
+                entered: [left, right],
+                peer: [Mutex::new(from_right), Mutex::new(from_left)],
+                active: AtomicUsize::new(0),
+                peak: AtomicUsize::new(0),
+            }
+        }
+
+        fn enter(&self, side: usize) -> Active<'_> {
+            let count = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            let active = Active(&self.active);
+            self.peak.fetch_max(count, Ordering::SeqCst);
+            self.entered[side].send(()).unwrap();
+            self.peer[side]
+                .lock()
+                .unwrap()
+                .recv_timeout(WATCHDOG)
+                .expect("the peer must enter before this job can leave");
+            active
+        }
+
+        fn assert_joined(&self) {
+            assert_eq!(self.active.load(Ordering::SeqCst), 0);
+            assert_eq!(self.peak.load(Ordering::SeqCst), 2);
+        }
+    }
+
+    struct Active<'a>(&'a AtomicUsize);
+
+    impl Drop for Active<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    fn fixture(root: &Path, groups: usize, files: usize) -> [PathBuf; 2] {
+        ["left", "right"].map(|side| {
+            let root = root.join(side);
+            fs::create_dir_all(root.join("empty")).unwrap();
+            fs::write(root.join(format!("{side}-only")), b"test").unwrap();
+            for group in 0..groups {
+                let dir = root.join(format!("group-{group}/nested"));
+                fs::create_dir_all(&dir).unwrap();
+                for file in 0..files {
+                    fs::write(dir.join(format!("item-{file}")), b"test").unwrap();
+                }
+            }
+            #[cfg(unix)]
+            std::os::unix::fs::symlink("group-0", root.join("link")).unwrap();
+            root
+        })
+    }
+
+    fn serial(roots: [&Path; 2]) -> [Inventory; 2] {
+        roots.map(|root| scan_root(root, &|| Ok(()), &mut |_| {}).unwrap())
+    }
+
+    #[test]
+    fn two_root_jobs_overlap_and_match_serial_discovery() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = fixture(temp.path(), 3, 50);
+        let roots = roots.each_ref().map(PathBuf::as_path);
+        let rendezvous = Rendezvous::new();
+        let inventories = scan_pair(
+            &|| Ok(()),
+            |_| {},
+            |side, control, report| {
+                let _active = rendezvous.enter(side);
+                scan_root(roots[side], &|| control.checkpoint(), report)
+            },
+        )
+        .unwrap();
+        rendezvous.assert_joined();
+        assert_eq!(inventories, serial(roots));
+        assert!(inventories[0].files.contains("left-only"));
+        assert!(inventories[1].files.contains("right-only"));
+        assert!(inventories
+            .iter()
+            .all(|side| side.dirs.contains_key("empty")));
+        #[cfg(unix)]
+        for side in &inventories {
+            assert!(side.files.contains("link"));
+            assert!(!side.dirs.contains_key("link"));
+            assert!(!side.dirs.contains_key("link/nested"));
+        }
+    }
+
+    fn wait_for_stop(checkpoint: impl Fn() -> io::Result<()>) -> String {
+        let deadline = Instant::now() + WATCHDOG;
+        loop {
+            if let Err(error) = checkpoint() {
+                return error.to_string();
+            }
+            assert!(Instant::now() < deadline, "the worker did not stop");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn cancellation_or_either_root_error_stops_and_joins_the_workers() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = fixture(temp.path(), 2, 2);
+        let roots = roots.each_ref().map(PathBuf::as_path);
+        let missing = temp.path().join("missing");
+        let root_error = scan_root(&missing, &|| Ok(()), &mut |_| {}).unwrap_err();
+        let expected_inventory = serial(roots);
+        for fail_side in [None, Some(0), Some(1)] {
+            let rendezvous = Rendezvous::new();
+            let cancelled = AtomicBool::new(false);
+            let stopped = AtomicUsize::new(0);
+            let expected = if fail_side.is_some() {
+                root_error.as_str()
+            } else {
+                "합성 취소"
+            };
+            let result = scan_pair(
+                &|| {
+                    if cancelled.load(Ordering::Acquire) {
+                        return Err(io::Error::other("합성 취소"));
+                    }
+                    Ok(())
+                },
+                |phase| {
+                    if let ComparisonPhase::Scanning {
+                        left: PROGRESS_BATCH,
+                        right: 0,
+                    } = phase
+                    {
+                        cancelled.store(true, Ordering::Release);
+                    }
+                },
+                |side, control, report| {
+                    let _active = rendezvous.enter(side);
+                    if fail_side == Some(side) {
+                        return scan_root(&missing, &|| control.checkpoint(), report);
+                    }
+                    if fail_side.is_none() && side == 0 {
+                        report(PROGRESS_BATCH);
+                    }
+                    let error = wait_for_stop(|| control.checkpoint());
+                    assert_eq!(error, expected);
+                    stopped.fetch_add(1, Ordering::SeqCst);
+                    Err(error)
+                },
+            );
+            assert_eq!(result.unwrap_err(), expected);
+            rendezvous.assert_joined();
+            assert_eq!(
+                stopped.load(Ordering::SeqCst),
+                if fail_side.is_some() { 1 } else { 2 }
+            );
+            assert_eq!(
+                scan_roots(roots, &|| Ok(()), |_| {}).unwrap(),
+                expected_inventory
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "manual discovery timing, no speed threshold"]
+    fn compare_scan_timings() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = fixture(temp.path(), 100, 100);
+        let roots = roots.each_ref().map(PathBuf::as_path);
+        let parallel = || scan_roots(roots, &|| Ok(()), |_| {}).unwrap();
+        assert_eq!(serial(roots), parallel());
+
+        fn measure(scan: impl FnOnce() -> [Inventory; 2]) -> ([Inventory; 2], Duration) {
+            let start = Instant::now();
+            let result = scan();
+            (result, start.elapsed())
+        }
+
+        for run in 0..6 {
+            let ((serial_result, serial_time), (parallel_result, parallel_time)) = if run % 2 == 0 {
+                (measure(|| serial(roots)), measure(parallel))
+            } else {
+                let parallel = measure(parallel);
+                (measure(|| serial(roots)), parallel)
+            };
+            assert_eq!(serial_result, parallel_result);
+            eprintln!(
+                "{}: serial {serial_time:?}, parallel {parallel_time:?}",
+                run + 1
+            );
+        }
+    }
+}
