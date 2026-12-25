@@ -1,5 +1,8 @@
 use super::{ancestors, execute, folders::Folder, inspect, Outcome, Preview, Request};
-use crate::comparison::{CompareRequest, CompareSessions, Comparison, ComparisonResult};
+use crate::comparison::{
+    CompareRequest, CompareSessions, Comparison, ComparisonPhase, ComparisonProgress,
+    ComparisonResult,
+};
 mod refresh;
 mod rename;
 pub use refresh::Patch;
@@ -96,13 +99,24 @@ fn record_rows(pair: &mut [Side; 2], rows: &[crate::Row]) {
 }
 
 impl CompareRequest {
-    /// Only resetting and publishing the transfer baseline need the Copies lock.
     pub fn run(
         self,
         copies: &Mutex<Copies>,
         left: &Path,
         right: &Path,
         metadata_only: bool,
+    ) -> Result<ComparisonResult, String> {
+        self.run_with_progress(copies, left, right, metadata_only, |_| {})
+    }
+
+    /// Progress runs outside the state locks and can cancel the request synchronously.
+    pub fn run_with_progress(
+        self,
+        copies: &Mutex<Copies>,
+        left: &Path,
+        right: &Path,
+        metadata_only: bool,
+        mut progress: impl FnMut(ComparisonProgress),
     ) -> Result<ComparisonResult, String> {
         let lock_error = "복사 상태를 읽을 수 없습니다.";
         {
@@ -113,9 +127,22 @@ impl CompareRequest {
             self.if_current(|_| copies.reset_comparison())?;
         }
         let checkpoint = || self.checkpoint();
+        let id = self.id();
+        let mut report = |phase| {
+            progress(ComparisonProgress {
+                id: id.clone(),
+                phase,
+            });
+        };
+        checkpoint().map_err(|e| e.to_string())?;
+        report(ComparisonPhase::Started);
+        checkpoint().map_err(|e| e.to_string())?;
         let mut pair = comparison_pair(left, right);
-        let comparison = Comparison::scan(left, right, &checkpoint)?;
-        record_rows(&mut pair, &comparison.rows);
+        let comparison = Comparison::scan_with_progress(left, right, &checkpoint, report)?;
+        for row in &comparison.rows {
+            checkpoint().map_err(|e| e.to_string())?;
+            record_row(&mut pair, 0, &row.path, Some(row));
+        }
         let (rows, snapshot) = if metadata_only {
             (comparison.rows.clone(), Some(Arc::new(comparison)))
         } else {

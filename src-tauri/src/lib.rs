@@ -157,18 +157,25 @@ pub fn read_text(path: &Path) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "UTF-8로 읽을 수 없습니다.".into())
 }
 
+const PROGRESS_BATCH: usize = 128;
+
 fn scan(
     root: &Path,
     dir: &Path,
     files: &mut BTreeSet<String>,
     dirs: &mut BTreeMap<String, Option<String>>,
     checkpoint: &impl Fn() -> io::Result<()>,
+    report_files: &mut impl FnMut(usize),
 ) -> Result<(), String> {
     // Fail the scan as a whole if directory membership is unknown.
     let fail = |e: io::Error| format!("{}: {e}", dir.display());
     checkpoint().map_err(|e| e.to_string())?;
-    for entry in fs::read_dir(dir).map_err(fail)? {
+    let mut entries = fs::read_dir(dir).map_err(fail)?;
+    loop {
         checkpoint().map_err(|e| e.to_string())?;
+        let Some(entry) = entries.next() else {
+            break;
+        };
         let entry = entry.map_err(fail)?;
         let path = entry.path();
         let relative = path
@@ -181,11 +188,13 @@ fn scan(
             let metadata = entry.metadata().map_err(fail)?;
             if metadata.is_dir() && !reparse(&metadata) {
                 dirs.insert(key, copy::compared_directory_revision(&path, &metadata));
-                scan(root, &path, files, dirs, checkpoint)?;
+                scan(root, &path, files, dirs, checkpoint, report_files)?;
                 continue;
             }
         }
-        files.insert(key);
+        if files.insert(key) && files.len() % PROGRESS_BATCH == 0 {
+            report_files(files.len());
+        }
     }
     Ok(())
 }
@@ -250,28 +259,54 @@ fn metadata_rows(
     left: &Path,
     right: &Path,
     checkpoint: &impl Fn() -> io::Result<()>,
+    mut progress: impl FnMut(comparison::ComparisonPhase),
 ) -> Result<Vec<Row>, String> {
+    use comparison::ComparisonPhase::{Metadata, Scanning};
+
     let mut a = BTreeSet::new();
     let mut b = BTreeSet::new();
     let mut left_dirs = BTreeMap::new();
     let mut right_dirs = BTreeMap::new();
-    for (root, files, dirs) in [
+    let mut found = [0, 0];
+    progress(Scanning { left: 0, right: 0 });
+    for (side, (root, files, dirs)) in [
         (left, &mut a, &mut left_dirs),
         (right, &mut b, &mut right_dirs),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        checkpoint().map_err(|e| e.to_string())?;
         if !directory(root)? {
             return Err("폴더를 선택하세요.".into());
         }
-        scan(root, root, files, dirs, checkpoint)?;
+        let mut report_files = |count| {
+            if found[side] != count {
+                found[side] = count;
+                progress(Scanning {
+                    left: found[0],
+                    right: found[1],
+                });
+            }
+        };
+        scan(root, root, files, dirs, checkpoint, &mut report_files)?;
+        report_files(files.len());
     }
-    let paths: BTreeSet<_> = a
-        .union(&b)
-        .chain(left_dirs.keys())
-        .chain(right_dirs.keys())
-        .collect();
-    paths
+    let mut paths = BTreeSet::new();
+    for key in a.union(&b).chain(left_dirs.keys()).chain(right_dirs.keys()) {
+        checkpoint().map_err(|e| e.to_string())?;
+        paths.insert(key);
+    }
+    checkpoint().map_err(|e| e.to_string())?;
+    let total = paths.len();
+    progress(Metadata {
+        completed: 0,
+        total,
+    });
+    let rows = paths
         .into_iter()
-        .map(|key| {
+        .enumerate()
+        .map(|(index, key)| {
             checkpoint().map_err(|e| e.to_string())?;
             let x = left.join(key);
             let y = right.join(key);
@@ -305,9 +340,16 @@ fn metadata_rows(
                 Ok(status) => row.status = status,
                 Err(e) => row.error = Some(e),
             }
+            let completed = index + 1;
+            if completed % PROGRESS_BATCH == 0 || completed == total {
+                checkpoint().map_err(|e| e.to_string())?;
+                progress(Metadata { completed, total });
+            }
             Ok(row)
         })
-        .collect()
+        .collect::<Result<_, String>>()?;
+    checkpoint().map_err(|e| e.to_string())?;
+    Ok(rows)
 }
 
 fn row_status(
