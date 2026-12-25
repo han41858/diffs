@@ -1,4 +1,4 @@
-use diffs::comparison::{CompareSessions, ComparisonResult, PrecisionResult};
+use diffs::comparison::{CompareSessions, ComparisonProgress, ComparisonResult, PrecisionResult};
 use diffs::copy::text::{self, Snapshot};
 use std::{
     path::PathBuf,
@@ -89,13 +89,21 @@ async fn run_comparison(
     left: PathBuf,
     right: PathBuf,
     metadata_only: bool,
+    progress: Option<tauri::ipc::Channel<ComparisonProgress>>,
 ) -> Result<ComparisonResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let request = copies
             .lock()
             .map_err(|_| "복사 상태를 읽을 수 없습니다.")?
             .begin_comparison()?;
-        request.run(&copies, &left, &right, metadata_only)
+        match progress {
+            Some(channel) => {
+                request.run_with_progress(&copies, &left, &right, metadata_only, |event| {
+                    let _ = channel.send(event);
+                })
+            }
+            None => request.run(&copies, &left, &right, metadata_only),
+        }
     })
     .await
     .map_err(|e| e.to_string())?
@@ -107,7 +115,7 @@ async fn compare(
     left: PathBuf,
     right: PathBuf,
 ) -> Result<Vec<diffs::Row>, String> {
-    run_comparison(state.inner().clone(), left, right, false)
+    run_comparison(state.inner().clone(), left, right, false, None)
         .await
         .map(|result| result.rows)
 }
@@ -115,10 +123,22 @@ async fn compare(
 #[tauri::command]
 async fn start_comparison(
     state: tauri::State<'_, Copies>,
+    webview: tauri::Webview,
     left: PathBuf,
     right: PathBuf,
+    progress: Option<String>,
 ) -> Result<ComparisonResult, String> {
-    run_comparison(state.inner().clone(), left, right, true).await
+    // Tauri's Channel argument is required; decode its wire ID only when supplied.
+    let progress = match progress {
+        Some(progress) => Some(
+            progress
+                .parse::<tauri::ipc::JavaScriptChannelId>()
+                .map_err(|_| "폴더 비교 진행 채널이 올바르지 않습니다.")?
+                .channel_on(webview),
+        ),
+        None => None,
+    };
+    run_comparison(state.inner().clone(), left, right, true, progress).await
 }
 
 #[tauri::command]
