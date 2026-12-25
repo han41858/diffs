@@ -40,19 +40,20 @@ export function fromFiles(files: File[], folder: boolean): Source {
   };
 }
 
-export async function pick(folder: boolean, set: (s: Source) => void) {
+export async function pick(folder: boolean): Promise<Source | null> {
   if (native) {
     const path = await open({ directory: folder });
-    if (path) set(await fromPath(path));
-  } else {
+    return path ? fromPath(path) : null;
+  }
+  const files = await new Promise<File[]>((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
     input.webkitdirectory = folder;
-    input.onchange = () => {
-      if (input.files?.length) set(fromFiles(Array.from(input.files), folder));
-    };
+    input.onchange = () => resolve(Array.from(input.files ?? []));
+    input.oncancel = () => resolve([]);
     input.click();
-  }
+  });
+  return files.length ? fromFiles(files, folder) : null;
 }
 
 export function fileName(source: Source, key = '') {
@@ -166,9 +167,17 @@ function parentFolders(files: Map<string, File>) {
 export async function startComparison(
   left: Source,
   right: Source,
+  replacementSide?: 0 | 1,
 ): Promise<{ id: string; rows: Row[] }> {
-  if (!left.files || !right.files)
-    return invoke('start_comparison', { left: left.path, right: right.path });
+  if (!left.files || !right.files) {
+    const roots = { left: left.path, right: right.path };
+    return replacementSide === undefined
+      ? invoke('start_comparison', roots)
+      : invoke('replace_comparison', {
+          ...roots,
+          replaceLeft: replacementSide === 0,
+        });
+  }
   const rows: Row[] = [];
   const leftDirs = parentFolders(left.files),
     rightDirs = parentFolders(right.files);

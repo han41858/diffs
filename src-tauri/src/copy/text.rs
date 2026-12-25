@@ -87,7 +87,9 @@ fn encoded(original: &str, value: &str) -> io::Result<String> {
         return Err(invalid("줄바꿈 형식이 혼합된 파일은 저장할 수 없습니다."));
     }
     if value.len() > LIMIT || value.contains('\0') || value.starts_with(BOM) {
-        return Err(invalid("5 MiB 이하의 UTF-8 텍스트만 저장할 수 있습니다. NUL과 추가 BOM은 지원하지 않습니다."));
+        return Err(invalid(
+            "5 MiB 이하의 UTF-8 텍스트만 저장할 수 있습니다. NUL과 추가 BOM은 지원하지 않습니다.",
+        ));
     }
     let normalized = value.replace("\r\n", "\n").replace('\r', "\n");
     let mut output = String::new();
@@ -100,7 +102,9 @@ fn encoded(original: &str, value: &str) -> io::Result<String> {
         output.push_str(&normalized);
     }
     if output.len() > LIMIT {
-        return Err(invalid("저장할 파일은 BOM과 줄바꿈을 포함해 5 MiB 이하여야 합니다."));
+        return Err(invalid(
+            "저장할 파일은 BOM과 줄바꿈을 포함해 5 MiB 이하여야 합니다.",
+        ));
     }
     Ok(output)
 }

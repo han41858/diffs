@@ -109,6 +109,31 @@ impl CompareRequest {
 }
 
 impl Copies {
+    pub fn replace_comparison(
+        copies: &Mutex<Self>,
+        left: &Path,
+        right: &Path,
+        replace_left: bool,
+    ) -> Result<ComparisonResult, String> {
+        crate::validate_folder_path(if replace_left { left } else { right })?;
+        // A failed scan must not retire the live precision session or baseline.
+        let mut pair = comparison_pair(left, right);
+        let comparison = Comparison::scan(left, right, &|| Ok(()))?;
+        record_rows(&mut pair, &comparison.rows);
+        let rows = comparison.rows.clone();
+        let mut copies = copies.lock().map_err(|_| "복사 상태를 읽을 수 없습니다.")?;
+        let request = copies.comparisons.begin()?;
+        request.if_current(|active| {
+            copies.reset_comparison();
+            copies.pair = Some(pair);
+            *active = Some(Arc::new(comparison));
+        })?;
+        Ok(ComparisonResult {
+            id: request.id(),
+            rows,
+        })
+    }
+
     pub fn comparisons(&self) -> CompareSessions {
         self.comparisons.clone()
     }

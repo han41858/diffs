@@ -12,6 +12,15 @@ fn directory(path: PathBuf) -> Result<bool, String> {
 }
 
 #[tauri::command]
+async fn folder_parent(path: PathBuf) -> Result<Option<PathBuf>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        diffs::folder_parent(&path).map(|parent| parent.map(std::path::Path::to_path_buf))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn available_space(path: PathBuf) -> Result<u64, String> {
     tauri::async_runtime::spawn_blocking(move || {
         diffs::available_space(&path).map_err(|e| e.to_string())
@@ -109,6 +118,21 @@ async fn start_comparison(
 }
 
 #[tauri::command]
+async fn replace_comparison(
+    state: tauri::State<'_, Copies>,
+    left: PathBuf,
+    right: PathBuf,
+    replace_left: bool,
+) -> Result<ComparisonResult, String> {
+    let copies = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        diffs::copy::Copies::replace_comparison(&copies, &left, &right, replace_left)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn resolve_comparison(
     sessions: tauri::State<'_, CompareSessions>,
     id: String,
@@ -198,7 +222,12 @@ fn main() {
         .manage(std::sync::Arc::new(diffs::transfer::Control::default()))
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if !window.state::<ExitApproved>().inner().0.load(Ordering::Acquire) {
+                if !window
+                    .state::<ExitApproved>()
+                    .inner()
+                    .0
+                    .load(Ordering::Acquire)
+                {
                     api.prevent_close();
                     let _ = window.emit("diffs-exit-requested", ());
                 }
@@ -207,6 +236,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             directory,
+            folder_parent,
             double_click_interval_ms,
             available_space,
             read_text,
@@ -216,6 +246,7 @@ fn main() {
             read_image_file,
             compare,
             start_comparison,
+            replace_comparison,
             resolve_comparison,
             cancel_comparison,
             prepare_copy,
@@ -227,7 +258,12 @@ fn main() {
         .expect("Diffs 실행 실패")
         .run(|app, event| {
             if let tauri::RunEvent::ExitRequested { api, .. } = event {
-                if !app.state::<ExitApproved>().inner().0.load(Ordering::Acquire) {
+                if !app
+                    .state::<ExitApproved>()
+                    .inner()
+                    .0
+                    .load(Ordering::Acquire)
+                {
                     api.prevent_exit();
                     let _ = app.emit("diffs-exit-requested", ());
                 }

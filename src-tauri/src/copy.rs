@@ -247,9 +247,10 @@ fn copy_one(
     let size = expected.size;
     let name = expected.target.rsplit('/').next().unwrap();
     let snapshot = source.metadata()?;
-    let published = destination
-        .ok_or_else(changed_error)?
-        .publish(name, preview.target_revision.is_some(), |temp| {
+    let published = destination.ok_or_else(changed_error)?.publish(
+        name,
+        preview.target_revision.is_some(),
+        |temp| {
             transfer.write(key, &source, &mut *temp, size)?;
             metadata::apply(&snapshot, temp, &mut outcome.notes)?;
             temp.sync_all()?;
@@ -260,7 +261,8 @@ fn copy_one(
                 return Err(changed_error());
             }
             Ok(())
-        })?;
+        },
+    )?;
     Ok(published)
 }
 

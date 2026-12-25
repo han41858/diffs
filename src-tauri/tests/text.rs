@@ -27,11 +27,19 @@ fn saves_twice_preserving_format_and_refreshes_comparison() {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&file, fs::Permissions::from_mode(0o751)).unwrap();
     }
-    assert_eq!(compare(&left, &right).unwrap()[0].status, "changed");
+    let file_status = || {
+        compare(&left, &right)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.path == key)
+            .unwrap()
+            .status
+    };
+    assert_eq!(file_status(), "changed");
     let before = text::open(&left, Some(key)).unwrap();
     let saved = text::save(&left, Some(key), &before, "right\nline\n").unwrap();
     assert_eq!(fs::read(&file).unwrap(), b"\xef\xbb\xbfright\r\nline\r\n");
-    assert_eq!(compare(&left, &right).unwrap()[0].status, "same");
+    assert_eq!(file_status(), "same");
     assert!(fs::metadata(&file).unwrap().modified().unwrap() > old);
     assert!(text::save(&left, Some(key), &before, "stale\n").is_err());
     text::save(&file, None, &saved, "again\n").unwrap();
@@ -39,7 +47,10 @@ fn saves_twice_preserving_format_and_refreshes_comparison() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o751);
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o751
+        );
     }
     assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
 }
@@ -67,7 +78,10 @@ fn rejects_external_changes_invalid_text_paths_and_readonly_files() {
     let readonly = text::open(&file, None).unwrap();
     let rejected = text::save(&file, None, &readonly, "mine\n");
     fs::set_permissions(&file, original_permissions).unwrap();
-    assert_eq!(rejected.err().unwrap().kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        rejected.err().unwrap().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
     assert_eq!(fs::read(&file).unwrap(), b"plain\n");
     fs::write(&file, "mixed\r\nline\n").unwrap();
     let mixed = text::open(&file, None).unwrap();
