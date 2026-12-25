@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use diffs::comparison::{CompareSessions, ComparisonProgress, ComparisonResult, PrecisionResult};
 use diffs::copy::text::{self, Snapshot};
 use std::{
