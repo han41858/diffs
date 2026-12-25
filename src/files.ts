@@ -13,6 +13,7 @@ export type Row = {
   path: string;
   left?: Info;
   right?: Info;
+  metadata_incomplete?: [boolean, boolean];
   status: 'left' | 'right' | 'changed' | 'same' | 'error' | 'pending';
   error?: string;
 };

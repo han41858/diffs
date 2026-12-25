@@ -1834,6 +1834,15 @@ async function testProgressiveComparison(browser) {
                     file(`a${String(i).padStart(2, '0')}.txt`),
                   ),
                   file('group/nested.txt'),
+                  ...(id === '1'
+                    ? []
+                    : [
+                        {
+                          path: 'group/scanned.txt',
+                          left: { ...info, size: Number(id) },
+                          status: 'left',
+                        },
+                      ]),
                   args.left === '/left'
                     ? { path: 'one.txt', left: info, status: 'left' }
                     : { path: 'one.txt', right: info, status: 'right' },
@@ -1893,7 +1902,10 @@ async function testProgressiveComparison(browser) {
               return new Promise((resolve) => {
                 mock.finishPatch = () =>
                   resolve({
-                    rows: [file('one.txt', 'same')],
+                    rows: [
+                      file('one.txt', 'same'),
+                      file('group/copied.txt', 'same'),
+                    ],
                     removed: [],
                     errors: [],
                     comparisonId: '3',
@@ -1948,6 +1960,9 @@ async function testProgressiveComparison(browser) {
       .waitFor({ state: 'attached' });
     assert.equal(await progress.getAttribute('value'), '0');
     assert.equal(await row('group').locator('b').textContent(), '…');
+    const sizes = () => row('group').locator('[id$="-size"]').allTextContents();
+    assert.equal(await row('group/nested.txt').count(), 0);
+    assert.deepEqual(await sizes(), ['3 B', '3 B']);
     assert.deepEqual(
       (await calls(2)).map(({ path, visible }) => [path, visible]),
       [
@@ -2018,6 +2033,7 @@ async function testProgressiveComparison(browser) {
       { left: '/right', right: '/left' },
     ]);
     assert.equal(await row('one.txt').locator('b').textContent(), '■□');
+    assert.deepEqual(await sizes(), ['3 B', '5 B']);
     await row('one.txt').locator('button.left').click();
     await page.getByRole('button', { name: '오른쪽으로 복사' }).click();
     await page.waitForFunction(() => window.precisionMock.preparing);
@@ -2042,6 +2058,7 @@ async function testProgressiveComparison(browser) {
       return bar.value === bar.max;
     });
     assert.equal(await row('one.txt').count(), 0);
+    assert.deepEqual(await sizes(), ['6 B', '8 B']);
     assert.equal(await row(old[0].path).locator('b').textContent(), '≠');
     const requests = await page.evaluate(() => window.precisionMock.requests);
     assert.equal(requests.filter(({ id }) => id === '3').length, 41);
@@ -2091,6 +2108,7 @@ async function testProgressiveComparison(browser) {
       return bar.value === bar.max;
     });
     assert.equal(await row('a00.txt').locator('b').textContent(), '≠');
+    assert.deepEqual(await sizes(), ['7 B', '3 B']);
   } finally {
     await page.close();
   }
