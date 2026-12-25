@@ -230,7 +230,11 @@ export async function testCopy(browser, url) {
       );
     const scroll = () =>
       list.evaluate((element) => [element.scrollLeft, element.scrollTop]);
+    const sizes = (path) =>
+      row(path).locator('[id$="-size"]').allTextContents();
     await row('src').click();
+    assert.deepEqual(await sizes('src'), ['36 KiB', '35 KiB']);
+    assert.deepEqual(await sizes('other'), ['1 KiB', '0 B']);
     assert.equal(await list.getByRole('checkbox').count(), 0);
     assert.equal(await cell('오른쪽', 'src/a').count(), 0);
     const menu = page.getByRole('menu', { name: /항목 작업/ });
@@ -915,6 +919,8 @@ export async function testCopy(browser, url) {
     assert.equal(await focusPath(), 'renamed');
     assert.equal(await cell('오른쪽', 'other').count(), 0);
     assert.equal(await cell('왼쪽', 'other').count(), 1);
+    assert.deepEqual(await sizes('other'), ['1 KiB']);
+    assert.deepEqual(await sizes('renamed'), ['0 B']);
     assert.deepEqual(
       await page.evaluate(() => window.copyMock.renames.at(-1)),
       {
