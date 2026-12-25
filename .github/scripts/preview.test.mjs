@@ -13,15 +13,22 @@ const pr = {
 };
 const event = { repository: repo, pull_request: pr };
 function fixture(labels, overrides = {}) {
+  const { evidence, ...other } = overrides;
   const engine = {
-    repo: repo.full_name,
-    issue: 7,
-    pullNumber: 12,
-    head: 'head',
-    base: 'base',
-    validated: 'base:head',
-    reviewed: 'base:head',
-    ...overrides,
+    version: 3,
+    request: { repo: repo.full_name, issue: 7 },
+    evidence:
+      evidence === null
+        ? null
+        : {
+            pullNumber: 12,
+            head: 'head',
+            base: 'base',
+            validated: 'base:head',
+            reviewed: 'base:head',
+            ...evidence,
+          },
+    ...other,
   };
   const encoded = Buffer.from(JSON.stringify({ engine })).toString('base64');
   return async (path) => {
@@ -71,14 +78,23 @@ test('플랫폼 라벨은 공통 요청을 좁히고 정식 릴리스는 두 앱
   );
 });
 test('AI 이슈의 독립 리뷰와 검증은 정확한 후보에만 적용한다', async () => {
+  assert.deepEqual(await plan(event, fixture(['preview']), { retries: 0 }), [
+    'windows',
+    'macos',
+  ]);
   const labels = ['preview', 'preview:macos'];
   assert.deepEqual(await plan(event, fixture(labels)), ['macos']);
   for (const change of [
-    { head: 'other' },
-    { reviewed: null },
-    { validated: 'old' },
-    { pullNumber: 13 },
-    { issue: 8 },
+    { evidence: { head: 'other' } },
+    { evidence: { reviewed: null } },
+    { evidence: { validated: 'old' } },
+    { evidence: { pullNumber: 13 } },
+    { request: { repo: repo.full_name, issue: 8 } },
+    { request: { repo: 'other/repo', issue: 7 } },
+    { version: 1 },
+    { request: null },
+    { evidence: null },
+    { evidence: { base: 'old' } },
   ]) {
     await assert.rejects(
       plan(event, fixture(labels, change), { retries: 0 }),
@@ -125,12 +141,23 @@ test('두 번째 페이지의 리뷰 기록도 확인하고 중복은 거부한�
   }
 });
 
+test('봇 댓글 하나에 상태 표식이 두 개면 패키징하지 않는다', async () => {
+  const api = fixture(['preview']);
+  const duplicate = async (path) => {
+    const result = await api(path);
+    if (!path.includes('/comments?')) return result;
+    const [record] = result;
+    return [{ ...record, body: record.body + '\n' + record.body }];
+  };
+  await assert.rejects(plan(event, duplicate, { retries: 0 }), /독립 리뷰/);
+});
+
 test('보완 푸시 뒤 늦게 기록된 리뷰를 기다리고 최신 플랫폼만 고른다', async () => {
   let waits = 0;
   const api = (path) =>
     waits === 2
       ? fixture(['preview:macos'])(path)
-      : fixture(['preview'], { reviewed: null })(path);
+      : fixture(['preview'], { evidence: { reviewed: null } })(path);
   const result = await plan(event, api, {
     retries: 2,
     wait(ms) {
@@ -149,7 +176,7 @@ test('리뷰 대기 중 중단, 라벨 제거, HEAD 또는 기준 변경 시 패
     async () => ({ ...pr, head: { ...pr.head, sha: 'new' } }),
     async () => ({ ...pr, base: { ...pr.base, sha: 'new' } }),
   ]) {
-    let api = fixture(['preview'], { reviewed: null });
+    let api = fixture(['preview'], { evidence: { reviewed: null } });
     assert.deepEqual(
       await plan(event, (path) => api(path), {
         retries: 1,
@@ -165,7 +192,7 @@ test('리뷰 대기 중 중단, 라벨 제거, HEAD 또는 기준 변경 시 패
 test('리뷰 대기가 끝나면 재실행 방법을 오류로 표시한다', async () => {
   let waits = 0;
   await assert.rejects(
-    plan(event, fixture(['preview'], { reviewed: null }), {
+    plan(event, fixture(['preview'], { evidence: { reviewed: null } }), {
       wait() {
         waits++;
       },
