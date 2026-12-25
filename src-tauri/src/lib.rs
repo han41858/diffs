@@ -1,5 +1,6 @@
 pub mod comparison;
 pub mod copy;
+pub mod picker;
 pub mod transfer;
 use serde::Serialize;
 

@@ -32,6 +32,165 @@ async function assertGlob(page, label, value) {
   await page.keyboard.press('Escape');
 }
 
+async function confirmCurrentFolder(page) {
+  await page
+    .getByRole('dialog', { name: /파일·폴더 선택/ })
+    .getByRole('button', { name: '현재 폴더 선택 확정', exact: true })
+    .click();
+}
+
+async function testHomePicker(browser) {
+  const page = await browser.newPage();
+  try {
+    page.setDefaultTimeout(8000);
+    await page.addInitScript(() => {
+      const root = 'C:\\';
+      const folder = `${root}empty`;
+      const file = `${root}sample.txt`;
+      const drive = { path: root, name: 'C:', folder: true };
+      const listing = {
+        path: root,
+        parent: null,
+        selected: null,
+        entries: [
+          { path: folder, name: 'empty', folder: true },
+          { path: file, name: 'sample.txt', folder: false },
+        ],
+      };
+      const mock = (window.homePickerMock = { calls: [] });
+      window.isTauri = true;
+      window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+      window.__TAURI_INTERNALS__ = {
+        metadata: {
+          currentWindow: { label: 'main' },
+          currentWebview: { label: 'main' },
+        },
+        transformCallback: () => 0,
+        unregisterCallback() {},
+        async invoke(command, { path } = {}) {
+          switch (command) {
+            case 'plugin:event|listen':
+              return 0;
+            case 'plugin:event|unlisten':
+              return;
+            case 'browse_picker':
+              mock.calls.push(path);
+              if (path === null)
+                return { path, parent: null, entries: [drive], selected: null };
+              if (path === root) return listing;
+              if (path === file) return { ...listing, selected: file };
+              if (path === folder)
+                return { path, parent: root, entries: [], selected: null };
+              if (path === `${root}slow`)
+                return new Promise((resolve) => {
+                  mock.finishBrowse = () => resolve({ ...listing, path });
+                });
+              throw Error('경로를 읽을 권한이 없습니다.');
+            case 'picker_source':
+              if (mock.failSource) throw Error('항목이 사라졌습니다.');
+              if (mock.deferSource)
+                return new Promise((resolve) => {
+                  mock.finishSource = () => resolve(path === folder);
+                });
+              return path === folder;
+            default:
+              mock.unexpected = command;
+              throw Error(`예상하지 않은 Tauri 명령: ${command}`);
+          }
+        },
+      };
+    });
+    await page.goto(url);
+    const left = page.locator('.zone-trigger').first();
+    const dialog = page.getByRole('dialog', { name: /왼쪽 파일·폴더 선택/ });
+    const field = dialog.getByRole('textbox', { name: '경로' });
+    const button = (name) => dialog.getByRole('button', { name, exact: true });
+    const enter = async (path) => {
+      await field.fill(path);
+      await field.press('Enter');
+    };
+
+    await left.click();
+    await dialog.waitFor();
+    assert.equal(await page.locator('dialog[open]').count(), 1);
+    assert.equal(await page.locator('.zone-options').count(), 0);
+    assert.ok(await field.evaluate((el) => el === document.activeElement));
+    await button('폴더: C:').dblclick();
+    await button('파일: sample.txt').waitFor();
+    await button('폴더: empty').press('Enter');
+    await dialog.getByText('표시할 항목이 없습니다.').waitFor();
+    await button('상위 폴더').click();
+    await button('파일: sample.txt').waitFor();
+    await enter('C:\\sample.txt');
+    await button('파일: sample.txt')
+      .and(dialog.locator('[aria-pressed="true"]'))
+      .waitFor();
+    await button('파일 선택 확정').click();
+    await dialog.waitFor({ state: 'hidden' });
+    await left.getByText('C:\\sample.txt', { exact: true }).waitFor();
+    assert.ok(await left.evaluate((el) => el === document.activeElement));
+
+    await left.press('Space');
+    await button('파일: sample.txt').waitFor();
+    assert.equal(
+      await page.evaluate(() => window.homePickerMock.calls.at(-1)),
+      'C:\\',
+    );
+    await enter('C:\\slow');
+    await page.waitForFunction(() =>
+      Boolean(window.homePickerMock.finishBrowse),
+    );
+    await enter('C:\\denied');
+    const alert = dialog.getByRole('alert');
+    await alert.filter({ hasText: '권한이 없습니다.' }).waitFor();
+    await page.evaluate(() => window.homePickerMock.finishBrowse());
+    assert.equal(await field.inputValue(), 'C:\\denied');
+    await enter('C:\\empty');
+    await dialog.getByText('표시할 항목이 없습니다.').waitFor();
+    await page.evaluate(() => {
+      window.homePickerMock.deferSource = true;
+    });
+    await button('현재 폴더 선택 확정').click();
+    await page.waitForFunction(() =>
+      Boolean(window.homePickerMock.finishSource),
+    );
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    await page.evaluate(() => {
+      window.homePickerMock.finishSource();
+      window.homePickerMock.deferSource = false;
+    });
+    await left.getByText('C:\\sample.txt', { exact: true }).waitFor();
+    assert.ok(await left.evaluate((el) => el === document.activeElement));
+
+    await left.click();
+    await button('폴더: empty').click();
+    await page.evaluate(() => {
+      window.homePickerMock.failSource = true;
+    });
+    await button('폴더 선택 확정').click();
+    await alert.filter({ hasText: '항목이 사라졌습니다.' }).waitFor();
+    await button('취소').click();
+    await left.getByText('C:\\sample.txt', { exact: true }).waitFor();
+    await page.evaluate(() => {
+      window.homePickerMock.failSource = false;
+    });
+    await left.click();
+    await button('폴더: empty').click();
+    await button('폴더 선택 확정').click();
+    await left.getByText('C:\\empty', { exact: true }).waitFor();
+    await page.getByRole('button', { name: '왼쪽 선택 해제' }).click();
+    await page.getByRole('button', { name: '왼쪽 비교 항목 선택' }).waitFor();
+    assert.ok(await left.evaluate((el) => el === document.activeElement));
+    assert.equal(
+      await page.evaluate(() => window.homePickerMock.unexpected),
+      undefined,
+    );
+  } finally {
+    await page.close();
+  }
+}
+
 async function testRecentStorage(browser) {
   const key = 'diffs.recent-comparisons';
   const validEntry = {
@@ -83,8 +242,14 @@ async function testRecentStorage(browser) {
                   return 0;
                 case 'plugin:event|unlisten':
                   return;
-                case 'plugin:dialog|open':
-                  return paths.shift();
+                case 'browse_picker':
+                  return {
+                    path: paths.shift(),
+                    parent: null,
+                    entries: [],
+                    selected: null,
+                  };
+                case 'picker_source':
                 case 'directory':
                   return true;
                 case 'start_comparison':
@@ -137,9 +302,7 @@ async function testRecentStorage(browser) {
         await page
           .getByRole('button', { name: `${side} 비교 항목 선택` })
           .click();
-        await page
-          .getByRole('button', { name: '폴더 선택', exact: true })
-          .click();
+        await confirmCurrentFolder(page);
       }
       await page.getByRole('button', { name: '뒤로 가기' }).click();
       await summary.click();
@@ -191,8 +354,15 @@ async function testNativeDropPairs(browser, images) {
                 listeners.delete(args.event);
               }
               return;
-            case 'plugin:dialog|open':
-              return '/sample/kept-folder';
+            case 'browse_picker':
+              return {
+                path: '/sample/kept-folder',
+                parent: null,
+                entries: [],
+                selected: null,
+              };
+            case 'picker_source':
+              return true;
             case 'directory':
               if (args.path === '/sample/missing.txt') {
                 throw Error('경로를 확인할 수 없습니다.');
@@ -445,7 +615,7 @@ async function testNativeDropPairs(browser, images) {
       .nth(0)
       .getByRole('button', { name: '왼쪽 비교 항목 선택' })
       .click();
-    await page.getByRole('button', { name: '폴더 선택', exact: true }).click();
+    await confirmCurrentFolder(page);
     await drop(1, ['/sample/kept.txt']);
     const alert = page.getByRole('alert');
     await alert.filter({ hasText: '폴더와 파일' }).waitFor();
@@ -799,8 +969,14 @@ async function testFolderRefresh(browser) {
                   return 0;
                 case 'plugin:event|unlisten':
                   return;
-                case 'plugin:dialog|open':
-                  return paths.shift();
+                case 'browse_picker':
+                  return {
+                    path: paths.shift(),
+                    parent: null,
+                    entries: [],
+                    selected: null,
+                  };
+                case 'picker_source':
                 case 'directory':
                   return true;
                 case 'available_space': {
@@ -925,9 +1101,7 @@ async function testFolderRefresh(browser) {
           await page
             .getByRole('button', { name: `${side} 비교 항목 선택` })
             .click();
-          await page
-            .getByRole('button', { name: '폴더 선택', exact: true })
-            .click();
+          await confirmCurrentFolder(page);
         }
       }
       await chooseFolders();
@@ -2076,8 +2250,14 @@ async function testProgressiveComparison(browser) {
               return 0;
             case 'plugin:event|unlisten':
               return;
-            case 'plugin:dialog|open':
-              return roots.shift();
+            case 'browse_picker':
+              return {
+                path: roots.shift(),
+                parent: null,
+                entries: [],
+                selected: null,
+              };
+            case 'picker_source':
             case 'directory':
               return true;
             case 'available_space':
@@ -2199,9 +2379,7 @@ async function testProgressiveComparison(browser) {
       await page
         .getByRole('button', { name: `${side} 비교 항목 선택` })
         .click();
-      await page
-        .getByRole('button', { name: '폴더 선택', exact: true })
-        .click();
+      await confirmCurrentFolder(page);
     }
     const list = page.locator('.list');
     const row = (path) => list.locator(`[data-row-path="${path}"]`);
@@ -2533,8 +2711,14 @@ async function testFolderPathChanges(browser) {
               return 0;
             case 'plugin:event|unlisten':
               return;
-            case 'plugin:dialog|open':
-              return choices.shift();
+            case 'browse_picker':
+              return {
+                path: choices.shift(),
+                parent: null,
+                entries: [],
+                selected: null,
+              };
+            case 'picker_source':
             case 'directory':
               return true;
             case 'available_space':
@@ -2588,7 +2772,7 @@ async function testFolderPathChanges(browser) {
     const selection = page.getByRole('button', { name: '복사 선택 해제' });
     for (const side of ['왼쪽', '오른쪽']) {
       await button(`${side} 비교 항목 선택`).click();
-      await button('폴더 선택').click();
+      await confirmCurrentFolder(page);
     }
     await page.waitForFunction(() => Boolean(window.folderPathMock.deliverOld));
     assert.deepEqual(await nativeFolderPaths(page), ['/demo/a', '/demo/b']);
@@ -2721,6 +2905,7 @@ const dir = await mkdtemp(join(tmpdir(), 'diffs-'));
 try {
   await testNativeDrops(browser);
   await testCopy(browser, url);
+  await testHomePicker(browser);
   await testRecentStorage(browser);
   await testFolderPathChanges(browser);
   await testFolderRefresh(browser);

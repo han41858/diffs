@@ -34,7 +34,7 @@ import {
   fromFiles,
   fromPath,
   native,
-  pick,
+  pickBrowserFiles,
   read,
   resolveComparison,
   startComparison,
@@ -55,6 +55,7 @@ import RenameTools, {
   type RenameTarget,
 } from './RenameTools';
 import FolderPath from './FolderPath';
+import HomePicker from './HomePicker';
 import { PrecisionQueue, viewportRows, type PrecisionView } from './precision';
 import { capacity, spaceLabel } from './TransferProgress';
 import ImageView from './ImageView';
@@ -1592,7 +1593,9 @@ function App() {
   const [sort, setSort] = useState<TreeSort>();
   const [listingRevision, setListingRevision] = useState(0);
   const [picker, setPicker] = useState(-1);
-  const pickerTrigger = useRef<HTMLButtonElement>(null);
+  const pickerTrigger = useRef<HTMLButtonElement | null>(null);
+  const pickerLocation = useRef<string | null>(null);
+  const pickerEpoch = useRef(0);
   const [initialRecent] = useState(loadRecent);
   const [recent, setRecent] = useState(initialRecent.items);
   const [recentWarning, setRecentWarning] = useState(initialRecent.warning);
@@ -1769,6 +1772,7 @@ function App() {
     let dropRevision = 0;
     const listen = getCurrentWebview().onDragDropEvent(
       async ({ payload: p }) => {
+        if (document.querySelector('.home-picker[open]')) return;
         if (p.type === 'leave') {
           setHover(-1);
           return;
@@ -1788,12 +1792,17 @@ function App() {
         setHover(p.type === 'drop' ? -1 : i);
         if (p.type === 'drop' && i >= 0) {
           const revision = ++dropRevision;
+          const epoch = pickerEpoch.current;
+          const current = () =>
+            active &&
+            revision === dropRevision &&
+            epoch === pickerEpoch.current;
           try {
             checkDropLimit(p.paths.length);
             const sources = await Promise.all(p.paths.map(fromPath));
-            if (active && revision === dropRevision) applyDrop(i, sources);
+            if (current()) applyDrop(i, sources);
           } catch (e) {
-            if (active && revision === dropRevision) fail(String(e));
+            if (current()) fail(String(e));
           }
         }
       },
@@ -2286,6 +2295,7 @@ function App() {
     <main
       onClick={(event) => {
         if (
+          !native &&
           picker !== -1 &&
           event.target instanceof Element &&
           !event.target.closest('.zone')
@@ -2381,14 +2391,21 @@ function App() {
                 >
                   <button
                     className="zone-trigger"
-                    ref={picker === i ? pickerTrigger : undefined}
                     aria-label={
                       s
                         ? `${side} 비교 항목 교체: ${s.path}`
                         : `${side} 비교 항목 선택`
                     }
-                    aria-expanded={picker === i}
-                    onClick={() => setPicker(picker === i ? -1 : i)}
+                    aria-haspopup={native ? 'dialog' : undefined}
+                    aria-expanded={native ? undefined : picker === i}
+                    onClick={(event) => {
+                      pickerTrigger.current = event.currentTarget;
+                      if (native) {
+                        pickerEpoch.current++;
+                        setHover(-1);
+                      }
+                      setPicker(native || picker !== i ? i : -1);
+                    }}
                   >
                     {s ? (
                       <>
@@ -2399,18 +2416,15 @@ function App() {
                       <span>파일 또는 폴더를 끌어놓거나 클릭하세요</span>
                     )}
                   </button>
-                  {picker === i && (
+                  {!native && picker === i && (
                     <div className="zone-options">
                       {[false, true].map((folder) => (
                         <button
                           key={String(folder)}
-                          onClick={(e) => {
-                            e.currentTarget
-                              .closest('.zone')
-                              ?.querySelector('button')
-                              ?.focus();
+                          onClick={() => {
+                            pickerTrigger.current?.focus();
                             setPicker(-1);
-                            void pick(folder)
+                            void pickBrowserFiles(folder)
                               .then((source) => {
                                 if (source) setSide(i, source);
                               })
@@ -2420,26 +2434,42 @@ function App() {
                           {folder ? '폴더' : '파일'} {s ? '교체' : '선택'}
                         </button>
                       ))}
-                      {s && (
-                        <button
-                          aria-label="선택 해제"
-                          onClick={(e) => {
-                            e.currentTarget
-                              .closest('.zone')
-                              ?.querySelector('button')
-                              ?.focus();
-                            setSide(i, null);
-                          }}
-                        >
-                          <X size={15} />
-                        </button>
-                      )}
                     </div>
+                  )}
+                  {s && (
+                    <button
+                      type="button"
+                      className="zone-clear"
+                      aria-label={`${side} 선택 해제`}
+                      title="선택 해제"
+                      onClick={(event) => {
+                        event.currentTarget
+                          .closest('.zone')
+                          ?.querySelector<HTMLButtonElement>('.zone-trigger')
+                          ?.focus();
+                        setSide(i, null);
+                      }}
+                    >
+                      <X size={15} aria-hidden="true" />
+                    </button>
                   )}
                 </section>
               );
             })}
           </div>
+          {native && picker !== -1 && (
+            <HomePicker
+              key={picker}
+              side={picker === 0 ? '왼쪽' : '오른쪽'}
+              start={pickerLocation.current}
+              trigger={pickerTrigger.current}
+              onCancel={() => setPicker(-1)}
+              onChoose={(source, location) => {
+                pickerLocation.current = location;
+                setSide(picker, source);
+              }}
+            />
+          )}
           {feedback}
           <details className="recent">
             <summary>최근 비교</summary>

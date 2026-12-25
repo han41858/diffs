@@ -121,6 +121,13 @@ button.zone-trigger {
   gap: 5px;
   padding: 8px;
 }
+.zone-clear {
+  grid-area: 1 / 1;
+  align-self: start;
+  justify-self: end;
+  margin: 8px;
+  z-index: 1;
+}
 .recent {
   border-top: 1px solid var(--line);
   background: white;
@@ -670,6 +677,60 @@ button.row:hover {
 }
 .copy-dialog bdi {
   color: #1d2940;
+}
+.copy-dialog.home-picker {
+  width: min(680px, 94vw);
+  max-height: 90dvh;
+}
+.picker-actions,
+.picker-address {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-block: 8px;
+}
+.picker-actions {
+  flex-wrap: wrap;
+}
+.picker-address input {
+  flex: 1;
+  min-width: 0;
+}
+.picker-entries {
+  max-height: 38dvh;
+  margin: 0;
+  padding: 4px;
+  overflow: auto;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.picker-entries button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  justify-content: flex-start;
+  border-color: transparent;
+  text-align: left;
+}
+.picker-entries button[aria-pressed='true'] {
+  color: var(--ink);
+  background: var(--wash);
+  border-color: var(--accent);
+}
+.picker-entries span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.picker-entries svg {
+  flex: none;
+}
+.picker-target {
+  text-align: left;
+}
+.picker-footer {
+  justify-content: flex-end;
+  margin-bottom: 0;
 }
 .copy-paths p,
 .copy-overwrite-hint {

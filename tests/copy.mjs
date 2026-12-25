@@ -38,8 +38,14 @@ export async function testCopy(browser, url) {
               return 0;
             case 'plugin:event|unlisten':
               return;
-            case 'plugin:dialog|open':
-              return roots.shift();
+            case 'browse_picker':
+              return {
+                path: roots.shift(),
+                parent: null,
+                entries: [],
+                selected: null,
+              };
+            case 'picker_source':
             case 'directory':
               return true;
             case 'double_click_interval_ms':
@@ -191,7 +197,7 @@ export async function testCopy(browser, url) {
     const button = (name) => page.getByRole('button', { name, exact: true });
     for (const side of ['왼쪽', '오른쪽']) {
       await button(side + ' 비교 항목 선택').click();
-      await button('폴더 선택').click();
+      await button('현재 폴더 선택 확정').click();
     }
     const row = (path) => page.locator('[data-row-path="' + path + '"]');
     const list = page.locator('.list');
@@ -739,7 +745,7 @@ export async function testCopy(browser, url) {
     await button('뒤로 가기').click();
     for (const side of ['왼쪽', '오른쪽']) {
       await button(side + ' 비교 항목 선택').click();
-      await button('폴더 선택').click();
+      await button('현재 폴더 선택 확정').click();
     }
     await row('src').click();
     await row('src/a').waitFor();

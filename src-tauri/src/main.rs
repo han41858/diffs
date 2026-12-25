@@ -16,6 +16,26 @@ fn directory(path: PathBuf) -> Result<bool, String> {
 }
 
 #[tauri::command]
+async fn browse_picker(
+    app: tauri::AppHandle,
+    path: Option<PathBuf>,
+) -> Result<diffs::picker::Listing, String> {
+    tauri::async_runtime::spawn_blocking(move || match path {
+        Some(path) => diffs::picker::browse(&path),
+        None => Ok(diffs::picker::locations(app.path().home_dir().ok())),
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn picker_source(path: PathBuf) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || diffs::picker::source(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn folder_parent(path: PathBuf) -> Result<Option<PathBuf>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         diffs::folder_parent(&path).map(|parent| parent.map(std::path::Path::to_path_buf))
@@ -355,6 +375,8 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             directory,
+            browse_picker,
+            picker_source,
             folder_parent,
             double_click_interval_ms,
             available_space,

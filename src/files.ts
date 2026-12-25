@@ -1,5 +1,4 @@
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
-import { open } from '@tauri-apps/plugin-dialog';
 
 export type Source = {
   path: string;
@@ -41,11 +40,9 @@ export function fromFiles(files: File[], folder: boolean): Source {
   };
 }
 
-export async function pick(folder: boolean): Promise<Source | null> {
-  if (native) {
-    const path = await open({ directory: folder });
-    return path ? fromPath(path) : null;
-  }
+export async function pickBrowserFiles(
+  folder: boolean,
+): Promise<Source | null> {
   const files = await new Promise<File[]>((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
