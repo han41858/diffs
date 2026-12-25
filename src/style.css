@@ -550,6 +550,35 @@ button.row:hover {
   align-items: center;
   gap: 12px;
 }
+.entry-menu {
+  position: fixed;
+  z-index: 20;
+  display: grid;
+  max-width: calc(100vw - 8px);
+  max-height: calc(100vh - 8px);
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: white;
+  box-shadow: 0 6px 20px #1d294033;
+}
+.entry-menu > button {
+  justify-content: flex-start;
+  border: 0;
+  text-align: start;
+  background: white;
+}
+.entry-menu > button:hover,
+.entry-menu > button:focus {
+  background: var(--wash);
+}
+.entry-notice {
+  margin: 0;
+  padding: 6px 22px;
+  overflow-wrap: anywhere;
+}
+
 .copy-bar {
   display: flex;
   flex-wrap: wrap;

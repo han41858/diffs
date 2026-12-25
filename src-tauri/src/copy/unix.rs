@@ -90,7 +90,7 @@ impl Dir {
         name: &str,
         directory: bool,
         expected: &str,
-    ) -> io::Result<()> {
+    ) -> io::Result<File> {
         let stat = fs::statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW)?;
         let kind = fs::FileType::from_raw_mode(stat.st_mode);
         if (directory && kind != fs::FileType::Directory)
@@ -106,7 +106,7 @@ impl Dir {
         if actual(&file, name)? != name || revision(&file.metadata()?) != expected {
             return Err(super::changed_error());
         }
-        Ok(())
+        Ok(file)
     }
 
     pub fn rename_entry(

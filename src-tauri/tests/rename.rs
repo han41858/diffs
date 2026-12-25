@@ -20,6 +20,50 @@ fn scan(copies: &Mutex<Copies>, left: &Path, right: &Path) -> String {
 }
 
 #[test]
+fn entry_handoff_checks_orientation_membership_type_and_revision() {
+    let (_tmp, left, right) = roots();
+    fs::create_dir(right.join("docs")).unwrap();
+    let document = "docs/a & b.txt";
+    fs::write(right.join(document), "document").unwrap();
+    fs::write(right.join("script.cmd"), "not launched").unwrap();
+    fs::write(right.join("renamed.txt"), b"MZnot a document").unwrap();
+    let copies = Mutex::new(Copies::default());
+    let baseline = scan(&copies, &right, &left);
+    let copies = copies.lock().unwrap();
+    let roots = [left.as_path(), right.as_path()];
+    let check = |side, key: &str, opening| {
+        copies.with_entry_path(&baseline, roots, side, key, opening, |path| {
+            Ok(path.to_path_buf())
+        })
+    };
+    assert_eq!(check(1, document, true).unwrap(), right.join(document));
+    assert_eq!(check(1, "docs", false).unwrap(), right.join("docs"));
+    assert!(check(0, document, true).is_err());
+    assert!(check(2, document, true).is_err());
+    assert!(check(1, "docs", true).is_err());
+    assert!(check(1, "script.cmd", true).is_err());
+    assert!(check(1, "renamed.txt", true).is_err());
+    assert!(check(1, "../right/docs/a & b.txt", false).is_err());
+    assert!(copies
+        .with_entry_path::<()>("stale", roots, 1, document, false, |_| panic!("stale handoff"))
+        .is_err());
+    assert!(copies
+        .with_entry_path::<()>(
+            &baseline,
+            [left.as_path(), left.as_path()],
+            1,
+            document,
+            false,
+            |_| panic!("wrong pair"),
+        )
+        .is_err());
+    fs::write(right.join("new.txt"), "not compared").unwrap();
+    assert!(check(1, "new.txt", false).is_err());
+    fs::write(right.join(document), "changed since comparison").unwrap();
+    assert!(check(1, document, false).is_err());
+}
+
+#[test]
 fn nested_rename_updates_both_spellings_ancestors_and_comparison_generation() {
     let (_tmp, left, right) = roots();
     fs::create_dir_all(left.join("parent/old/nested")).unwrap();

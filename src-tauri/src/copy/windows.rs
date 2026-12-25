@@ -169,9 +169,10 @@ impl Dir {
         name: &str,
         directory: bool,
         expected: &str,
-    ) -> io::Result<()> {
+    ) -> io::Result<File> {
         let file = checked(&self.1.join(name), directory, false)?;
-        Self::check_rename_handle(&file, name, directory, expected)
+        Self::check_rename_handle(&file, name, directory, expected)?;
+        Ok(file)
     }
 
     pub fn rename_entry(

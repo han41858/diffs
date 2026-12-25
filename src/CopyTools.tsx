@@ -15,8 +15,10 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ReactNode,
   type RefObject,
 } from 'react';
+import type { MenuCommand } from './EntryMenu';
 import { createPortal } from 'react-dom';
 import { FolderInput, FolderOutput } from 'lucide-react';
 
@@ -32,6 +34,12 @@ type Choice = {
 };
 type Plan = { id: number; files: Choice[] };
 export type Selection = { side: 'left' | 'right'; paths: Set<string> };
+export type TransferCommands = {
+  copy: MenuCommand;
+  move: MenuCommand;
+  trash: MenuCommand;
+  destination: string;
+};
 
 const conflict = (item: Choice) => item.exists && !item.directory;
 
@@ -49,6 +57,8 @@ export default function CopyTools({
   progressSlot,
   onTransferChange,
   onPrepareChange,
+  disabled,
+  renderMenu,
 }: {
   selection: Selection;
   targets: string[];
@@ -63,6 +73,8 @@ export default function CopyTools({
   progressSlot: RefObject<HTMLDivElement | null>;
   onTransferChange: (active: boolean) => void;
   onPrepareChange: (active: boolean) => void;
+  disabled: boolean;
+  renderMenu: (commands: TransferCommands) => ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [request, setRequest] = useState<{
@@ -230,6 +242,19 @@ export default function CopyTools({
       onTransferChange(false);
     }
   }
+  const blocked = disabled || busy || !!transfer || !!request;
+  const cannotTransfer = blocked || !targets.length;
+  function start(action: '복사' | '이동') {
+    if (cannotTransfer) return;
+    onPrepareChange(true);
+    setRequest({
+      action,
+      paths: targets,
+      selected: [...selection.paths],
+      recursive,
+      filtering,
+    });
+  }
   return (
     <>
       <TrashTools
@@ -239,11 +264,30 @@ export default function CopyTools({
         targets={targets}
         selected={selection.paths.size}
         filtering={filtering}
-        disabled={busy || !!transfer || !!request}
+        disabled={blocked}
         lock={onPrepareChange}
         clear={clear}
         refresh={refresh}
         restoreFocus={restoreFocus}
+        renderTrigger={(trash) => (
+          <>
+            {selection.paths.size > 0 && (
+              <button
+                type="button"
+                disabled={trash.disabled}
+                onClick={trash.run}
+              >
+                휴지통으로 이동
+              </button>
+            )}
+            {renderMenu({
+              copy: { disabled: cannotTransfer, run: () => start('복사') },
+              move: { disabled: cannotTransfer, run: () => start('이동') },
+              trash,
+              destination,
+            })}
+          </>
+        )}
       />
       {selection.paths.size > 0 && (
         <div
@@ -257,19 +301,10 @@ export default function CopyTools({
                 key={action}
                 type="button"
                 className="copy-action"
-                disabled={busy || !!transfer}
+                disabled={cannotTransfer}
                 title={name}
                 aria-label={name}
-                onClick={() => {
-                  onPrepareChange(true);
-                  setRequest({
-                    action,
-                    paths: targets,
-                    selected: [...selection.paths],
-                    recursive,
-                    filtering,
-                  });
-                }}
+                onClick={() => start(action)}
               >
                 {destinationRight ? `${action} →` : `← ${action}`}
               </button>

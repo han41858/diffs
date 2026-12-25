@@ -41,7 +41,12 @@ import {
   type Source,
   type Row,
 } from './files';
-import CopyTools, { type Selection } from './CopyTools';
+import CopyTools, { type Selection, type TransferCommands } from './CopyTools';
+import EntryMenu, {
+  copyEntryPath,
+  type EntryAction,
+  type MenuCommand,
+} from './EntryMenu';
 import RenameTools, {
   type RenameEntry,
   type RenameTarget,
@@ -343,6 +348,8 @@ function Listing({
   cancelPrecision,
   refresh,
   rename,
+  preparing,
+  inspectEntry,
 }: {
   roots: [string, string];
   rows: Row[];
@@ -362,6 +369,8 @@ function Listing({
   cancelPrecision: () => void;
   refresh: (beforeReplace: () => void, transferId?: number) => void;
   rename: RenameEntry;
+  preparing: boolean;
+  inspectEntry: (target: RenameTarget, action: EntryAction) => Promise<string>;
 }) {
   const list = useRef<HTMLElement>(null);
   const progressSlot = useRef<HTMLDivElement>(null);
@@ -804,9 +813,141 @@ function Listing({
     else setOpen(new Set(value ? folders : []));
   }
   function restoreListFocus() {
-    (selectedRow.current ?? refreshButton.current)?.focus({
+    const cell = selectedRow.current?.querySelector<HTMLElement>(
+      `[data-source="${selection.side}"]`,
+    );
+    (cell ?? selectedRow.current ?? refreshButton.current)?.focus({
       preventScroll: true,
     });
+  }
+  const [menu, setMenu] = useState<{
+    target: RenameTarget;
+    trigger: HTMLElement;
+    position: { x: number; y: number };
+    swapped: boolean;
+  }>();
+  const [entryNotice, setEntryNotice] = useState<{
+    text: string;
+    error?: true;
+  }>();
+  const entryRequest = useRef(0);
+  const commandsBlocked = !active || busy || preparing || transferring;
+  function menuEligible(row: Row, side: Selection['side']) {
+    return native && !row.error && canSelect(row, side);
+  }
+  const contextRow =
+    menu &&
+    !commandsBlocked &&
+    menu.swapped === swapped &&
+    selection.side === menu.target.side &&
+    selection.paths.has(menu.target.path)
+      ? visible.find(
+          (row) =>
+            row.path === menu.target.path &&
+            menuEligible(row, menu.target.side),
+        )
+      : undefined;
+
+  function dismissMenu() {
+    setMenu(undefined);
+    if (!active) return;
+    if (menu?.trigger.isConnected) menu.trigger.focus({ preventScroll: true });
+    else restoreListFocus();
+  }
+  useLayoutEffect(() => {
+    if (menu && !contextRow) dismissMenu();
+  }, [menu, contextRow]);
+
+  function openMenu(
+    row: Row,
+    side: Selection['side'],
+    trigger: HTMLElement,
+    position: { x: number; y: number },
+  ) {
+    if (
+      commandsBlocked ||
+      !menuEligible(row, side) ||
+      document.querySelector('dialog[open]')
+    )
+      return;
+    cancelCollapse();
+    trigger.focus({ preventScroll: true });
+    select(row.path);
+    if (selection.side !== side || !selection.paths.has(row.path)) {
+      anchor.current = row.path;
+      setSelection({ side, paths: new Set([row.path]) });
+    }
+    setMenu({ target: { side, path: row.path }, trigger, position, swapped });
+  }
+
+  async function runEntryAction(target: RenameTarget, action: EntryAction) {
+    const current = ++entryRequest.current;
+    const label = {
+      open: '기본 프로그램으로 열기',
+      reveal: '파일 관리자에서 보기',
+      path: '경로 복사',
+    }[action];
+    setEntryNotice(undefined);
+    try {
+      const request = inspectEntry(target, action);
+      if (action === 'path') await copyEntryPath(request);
+      else await request;
+      if (current === entryRequest.current)
+        setEntryNotice({
+          text:
+            action === 'path'
+              ? '경로를 복사했습니다.'
+              : `${label} 요청을 운영체제에 전달했습니다.`,
+        });
+    } catch (reason) {
+      if (current === entryRequest.current)
+        setEntryNotice({
+          text: `${label} 실패: ${String(reason)}`,
+          error: true,
+        });
+    }
+  }
+
+  function renderEntryMenu(rename: MenuCommand, commands: TransferCommands) {
+    if (!menu || !contextRow) return null;
+    const { target, position } = menu;
+    const mac = navigator.platform.startsWith('Mac');
+    const windows = navigator.platform.startsWith('Win');
+    const items: { label: string; run: () => void }[] = [];
+    function add(label: string, command: MenuCommand) {
+      if (!command.disabled) items.push({ label, run: command.run });
+    }
+    add(`${commands.destination}으로 복사`, commands.copy);
+    add(`${commands.destination}으로 이동`, commands.move);
+    add('이름 변경', rename);
+    if (mac || windows) add('휴지통으로 이동', commands.trash);
+    if (selection.paths.size === 1) {
+      if (mac || windows) {
+        if (!sourceFolder(contextRow, target.side))
+          items.push({
+            label: '기본 프로그램으로 열기',
+            run: () => void runEntryAction(target, 'open'),
+          });
+        items.push({
+          label: mac ? 'Finder에서 보기' : '탐색기에서 보기',
+          run: () => void runEntryAction(target, 'reveal'),
+        });
+      }
+      items.push({
+        label: '경로 복사',
+        run: () => void runEntryAction(target, 'path'),
+      });
+    }
+    if (!items.length) return null;
+    const side = (target.side === 'left') !== swapped ? '왼쪽' : '오른쪽';
+    return (
+      <EntryMenu
+        label={`${side} 항목 작업: ${selection.paths.size}개 선택`}
+        position={position}
+        items={items}
+        close={dismissMenu}
+      />
+    );
   }
   const renameRow =
     selection.paths.size === 1
@@ -897,34 +1038,55 @@ function Listing({
         {native && (
           <RenameTools
             target={renameTarget}
-            disabled={!active || busy || transferring}
+            disabled={commandsBlocked}
             rename={rename}
             onPrepareChange={onPrepareChange}
             restoreFocus={restoreListFocus}
             selectRenamed={selectRenamed}
-          />
-        )}
-        {native && (
-          <CopyTools
-            selection={selection}
-            targets={targets}
-            recursive={recursive}
-            filtering={filtering}
-            roots={roots}
-            swapped={swapped}
-            busy={busy}
-            clear={() => {
-              anchor.current = null;
-              setSelection({ ...selection, paths: new Set() });
-            }}
-            restoreFocus={restoreListFocus}
-            progressSlot={progressSlot}
-            onTransferChange={onTransferChange}
-            onPrepareChange={onPrepareChange}
-            refresh={requestRefresh}
+            renderTrigger={(renameCommand) => (
+              <>
+                <button
+                  type="button"
+                  disabled={renameCommand.disabled}
+                  onClick={renameCommand.run}
+                >
+                  이름 변경
+                </button>
+                <CopyTools
+                  selection={selection}
+                  targets={targets}
+                  recursive={recursive}
+                  filtering={filtering}
+                  roots={roots}
+                  swapped={swapped}
+                  busy={busy}
+                  disabled={commandsBlocked}
+                  clear={() => {
+                    anchor.current = null;
+                    setSelection({ ...selection, paths: new Set() });
+                  }}
+                  restoreFocus={restoreListFocus}
+                  progressSlot={progressSlot}
+                  onTransferChange={onTransferChange}
+                  onPrepareChange={onPrepareChange}
+                  refresh={requestRefresh}
+                  renderMenu={(commands) =>
+                    renderEntryMenu(renameCommand, commands)
+                  }
+                />
+              </>
+            )}
           />
         )}
       </div>
+      {entryNotice && (
+        <p
+          className="entry-notice"
+          role={entryNotice.error ? 'alert' : 'status'}
+        >
+          {entryNotice.text}
+        </p>
+      )}
       {precisionProgress.total > 0 && (
         <div className="precision-progress">
           <span>
@@ -1102,6 +1264,47 @@ function Listing({
                             : pendingId
                         }
                         aria-disabled={canPick ? busy : undefined}
+                        aria-haspopup={
+                          menuEligible(r, inputSide) ? 'menu' : undefined
+                        }
+                        onContextMenu={
+                          native
+                            ? (event) => {
+                                event.preventDefault();
+                                const trigger = event.currentTarget;
+                                const rect = trigger.getBoundingClientRect();
+                                const position =
+                                  event.clientX === 0 && event.clientY === 0
+                                    ? { x: rect.left, y: rect.bottom }
+                                    : { x: event.clientX, y: event.clientY };
+                                openMenu(r, inputSide, trigger, position);
+                              }
+                            : undefined
+                        }
+                        onKeyDown={
+                          canPick
+                            ? (event) => {
+                                if (
+                                  event.key !== 'ContextMenu' &&
+                                  !(event.shiftKey && event.key === 'F10')
+                                )
+                                  return;
+                                event.preventDefault();
+                                event.stopPropagation();
+                                if (
+                                  event.repeat ||
+                                  event.nativeEvent.isComposing
+                                )
+                                  return;
+                                const trigger = event.currentTarget;
+                                const rect = trigger.getBoundingClientRect();
+                                openMenu(r, inputSide, trigger, {
+                                  x: rect.left,
+                                  y: rect.bottom,
+                                });
+                              }
+                            : undefined
+                        }
                         onMouseDown={
                           canPick
                             ? (e) => {
@@ -1484,6 +1687,30 @@ function App() {
       });
     }
     fail(patch.errors.map(([path, error]) => path + ': ' + error).join(' · '));
+  }
+
+  async function inspectEntry(target: RenameTarget, action: EntryAction) {
+    const [left, right] = pair;
+    if (
+      !native ||
+      !rows ||
+      !left ||
+      !right ||
+      !baseline.current ||
+      detail ||
+      busy ||
+      mutationLocked() ||
+      pathLock.current ||
+      saveLock.current
+    )
+      throw Error('지금은 해당 항목에 대한 작업을 시작할 수 없습니다.');
+    return invoke<string>('entry_action', {
+      baseline: baseline.current,
+      roots: [left.path, right.path],
+      side: target.side === 'left' ? 0 : 1,
+      path: target.path,
+      action,
+    });
   }
 
   const renameEntry: RenameEntry = async (target, newName, committed) => {
@@ -2060,6 +2287,8 @@ function App() {
             precisionProgress={precisionProgress}
             cancelPrecision={stopPrecision}
             rename={renameEntry}
+            preparing={preparing}
+            inspectEntry={inspectEntry}
             refresh={(beforeReplace, transferId) =>
               void run(pair[0]!, pair[1]!, '', {
                 swapped,
