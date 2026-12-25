@@ -31,7 +31,9 @@ fn reports_batched_counts_and_keeps_legacy_rows() {
         fs::write(left.join(format!("nested/item-{index}")), b"test").unwrap();
     }
     fs::write(right.join("nested/item-0"), b"same").unwrap();
-    fs::write(right.join("right-only"), b"test").unwrap();
+    for index in 0..127 {
+        fs::write(right.join(format!("right-only-{index}")), b"test").unwrap();
+    }
 
     let copies = Mutex::new(Copies::default());
     let legacy = begin(&copies).run(&copies, &left, &right, true).unwrap();
@@ -45,38 +47,32 @@ fn reports_batched_counts_and_keeps_legacy_rows() {
         })
         .unwrap();
     assert_eq!(result.id, id);
-    assert_eq!(result.rows.len(), 131);
+    assert_eq!(result.rows.len(), 257);
     assert_eq!(format!("{:?}", result.rows), format!("{:?}", legacy.rows));
+    assert_eq!(phases[..2], [Started, Scanning { left: 0, right: 0 }]);
+    let mut previous = [0, 0];
+    let mut updates = [Vec::new(), Vec::new()];
+    for phase in &phases[2..5] {
+        let Scanning { left, right } = *phase else {
+            panic!("expected a scanning update, got {phase:?}");
+        };
+        let counts = [left, right];
+        assert_ne!(counts, previous);
+        for side in 0..2 {
+            assert!(counts[side] >= previous[side]);
+            if counts[side] != previous[side] {
+                updates[side].push(counts[side]);
+            }
+        }
+        previous = counts;
+    }
+    assert_eq!(updates, [vec![128, 129], vec![128]]);
     assert_eq!(
-        phases,
-        [
-            Started,
-            Scanning { left: 0, right: 0 },
-            Scanning {
-                left: 128,
-                right: 0,
-            },
-            Scanning {
-                left: 129,
-                right: 0,
-            },
-            Scanning {
-                left: 129,
-                right: 2,
-            },
-            Metadata {
-                completed: 0,
-                total: 131,
-            },
-            Metadata {
-                completed: 128,
-                total: 131,
-            },
-            Metadata {
-                completed: 131,
-                total: 131,
-            },
-        ]
+        phases[5..],
+        [0, 128, 256, 257].map(|completed| Metadata {
+            completed,
+            total: 257,
+        })
     );
 }
 
@@ -133,14 +129,18 @@ fn cancellation_stops_initial_work_without_publishing_and_allows_restart() {
         let sessions = copies.lock().unwrap().comparisons();
         let request = begin(&copies);
         let old_id = request.id();
+        let reached = |phase| match (target, phase) {
+            (Scanning { left: expected, .. }, Scanning { left, .. }) => left == expected,
+            _ => phase == target,
+        };
         let mut last = None;
         let cancelled = request.run_with_progress(&copies, &left, &right, true, |event| {
             last = Some(event.phase);
-            if event.phase == target {
+            if reached(event.phase) {
                 sessions.cancel(&event.id).unwrap();
             }
         });
-        assert_eq!(last, Some(target));
+        assert!(last.is_some_and(reached));
         assert!(cancelled.is_err());
         assert!(sessions.resolve(&old_id, "item-0").is_err());
         assert!(copies

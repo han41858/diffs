@@ -4,9 +4,10 @@ pub mod transfer;
 use serde::Serialize;
 
 mod image;
+mod scan;
 pub use image::{read_image, read_image_file};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs,
     io::{self, Read},
     path::Path,
@@ -160,46 +161,6 @@ pub fn read_text(path: &Path) -> Result<String, String> {
 
 const PROGRESS_BATCH: usize = 128;
 
-fn scan(
-    root: &Path,
-    dir: &Path,
-    files: &mut BTreeSet<String>,
-    dirs: &mut BTreeMap<String, Option<String>>,
-    checkpoint: &impl Fn() -> io::Result<()>,
-    report_files: &mut impl FnMut(usize),
-) -> Result<(), String> {
-    // Fail the scan as a whole if directory membership is unknown.
-    let fail = |e: io::Error| format!("{}: {e}", dir.display());
-    checkpoint().map_err(|e| e.to_string())?;
-    let mut entries = fs::read_dir(dir).map_err(fail)?;
-    loop {
-        checkpoint().map_err(|e| e.to_string())?;
-        let Some(entry) = entries.next() else {
-            break;
-        };
-        let entry = entry.map_err(fail)?;
-        let path = entry.path();
-        let relative = path
-            .strip_prefix(root)
-            .unwrap()
-            .to_str()
-            .ok_or("UTF-8 경로가 아닙니다.")?;
-        let key = relative.replace(std::path::MAIN_SEPARATOR, "/");
-        if entry.file_type().map_err(fail)?.is_dir() {
-            let metadata = entry.metadata().map_err(fail)?;
-            if metadata.is_dir() && !reparse(&metadata) {
-                dirs.insert(key, copy::compared_directory_revision(&path, &metadata));
-                scan(root, &path, files, dirs, checkpoint, report_files)?;
-                continue;
-            }
-        }
-        if files.insert(key) && files.len() % PROGRESS_BATCH == 0 {
-            report_files(files.len());
-        }
-    }
-    Ok(())
-}
-
 fn same_bytes(a: impl Read, b: impl Read, size: u64) -> io::Result<bool> {
     same_bytes_checked(a, b, size, &|| Ok(()))
 }
@@ -262,40 +223,21 @@ pub fn compare(left: &Path, right: &Path) -> Result<Vec<Row>, String> {
 fn metadata_rows(
     left: &Path,
     right: &Path,
-    checkpoint: &impl Fn() -> io::Result<()>,
+    checkpoint: &(impl Fn() -> io::Result<()> + Sync),
     mut progress: impl FnMut(comparison::ComparisonPhase),
 ) -> Result<Vec<Row>, String> {
-    use comparison::ComparisonPhase::{Metadata, Scanning};
+    use comparison::ComparisonPhase::Metadata;
+    use scan::Inventory;
 
-    let mut a = BTreeSet::new();
-    let mut b = BTreeSet::new();
-    let mut left_dirs = BTreeMap::new();
-    let mut right_dirs = BTreeMap::new();
-    let mut found = [0, 0];
-    progress(Scanning { left: 0, right: 0 });
-    for (side, (root, files, dirs)) in [
-        (left, &mut a, &mut left_dirs),
-        (right, &mut b, &mut right_dirs),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        checkpoint().map_err(|e| e.to_string())?;
-        if !directory(root)? {
-            return Err("폴더를 선택하세요.".into());
-        }
-        let mut report_files = |count| {
-            if found[side] != count {
-                found[side] = count;
-                progress(Scanning {
-                    left: found[0],
-                    right: found[1],
-                });
-            }
-        };
-        scan(root, root, files, dirs, checkpoint, &mut report_files)?;
-        report_files(files.len());
-    }
+    let [left_scan, right_scan] = scan::scan_roots([left, right], checkpoint, &mut progress)?;
+    let Inventory {
+        files: a,
+        dirs: left_dirs,
+    } = left_scan;
+    let Inventory {
+        files: b,
+        dirs: right_dirs,
+    } = right_scan;
     let mut paths = BTreeSet::new();
     for key in a.union(&b).chain(left_dirs.keys()).chain(right_dirs.keys()) {
         checkpoint().map_err(|e| e.to_string())?;
