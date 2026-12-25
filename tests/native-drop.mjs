@@ -41,8 +41,8 @@ export async function testNativeDrops(browser) {
               }
               if (cmd === 'cancel_comparison') return;
               if (cmd === 'read_text') {
-                window.inputs.push(args.path);
-                return args.path;
+                window.inputs.push(args.root);
+                return { value: args.root, parent: '/', revision: args.root };
               }
               throw Error(cmd);
             },

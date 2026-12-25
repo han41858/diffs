@@ -16,6 +16,8 @@ mod platform;
 #[cfg(windows)]
 #[path = "copy/windows.rs"]
 mod platform;
+#[path = "copy/text.rs"]
+pub mod text;
 use platform::{actual, id, Dir};
 
 #[derive(Debug, PartialEq)]
@@ -245,9 +247,10 @@ fn copy_one(
     let size = expected.size;
     let name = expected.target.rsplit('/').next().unwrap();
     let snapshot = source.metadata()?;
-    let published = destination
-        .ok_or_else(changed_error)?
-        .publish(name, &preview, |temp| {
+    let published = destination.ok_or_else(changed_error)?.publish(
+        name,
+        preview.target_revision.is_some(),
+        |temp| {
             transfer.write(key, &source, &mut *temp, size)?;
             metadata::apply(&snapshot, temp, &mut outcome.notes)?;
             temp.sync_all()?;
@@ -258,7 +261,8 @@ fn copy_one(
                 return Err(changed_error());
             }
             Ok(())
-        })?;
+        },
+    )?;
     Ok(published)
 }
 

@@ -203,7 +203,22 @@ async function testNativeDropPairs(browser, images) {
             case 'cancel_comparison':
               return;
             case 'read_text':
-              return args.path;
+              return {
+                value: args.root,
+                parent: '/sample',
+                revision: args.root,
+              };
+            case 'save_text':
+              if (window.rejectTextSave) throw Error('외부 변경 감지');
+              window.savedText = args;
+              return {
+                value: args.value,
+                parent: '/sample',
+                revision: 'saved',
+              };
+            case 'approve_exit':
+              window.approvedExit = true;
+              return;
             case 'read_image_file':
               return Uint8Array.from(images[args.path]).buffer;
             default:
@@ -212,6 +227,11 @@ async function testNativeDropPairs(browser, images) {
         },
       };
       window.hasNativeDropListener = () => listeners.has('tauri://drag-leave');
+      window.requestNativeExit = () => {
+        const event = 'diffs-exit-requested';
+        const id = listeners.get(event);
+        callbacks.get(id)({ event, id, payload: null });
+      };
       window.emitNativeDrop = (index, paths) => {
         const event = 'tauri://drag-drop';
         const id = listeners.get(event);
@@ -269,6 +289,49 @@ async function testNativeDropPairs(browser, images) {
       assert.equal(await preview.locator('.image-mask').count(), 2);
       await back.click();
     }
+
+    await drop(0, texts);
+    const pane = page.locator('.editor.original, .editor.modified');
+    const leftState = page.getByRole('status', { name: '왼쪽 저장 상태' });
+    const rightState = page.getByRole('status', { name: '오른쪽 저장 상태' });
+    const leave = page.getByRole('dialog', {
+      name: '저장하지 않은 변경이 있습니다',
+    });
+    await pane.nth(0).locator('.view-lines').click();
+    await page.keyboard.press('x');
+    await leftState.getByText('미저장').waitFor();
+    await page.keyboard.press('ControlOrMeta+z');
+    await leftState.getByText('저장됨').waitFor();
+    await page.keyboard.insertText('left edit again');
+    await pane.nth(1).locator('.view-lines').click();
+    await page.keyboard.insertText('right edit');
+    await rightState.getByText('미저장').waitFor();
+    await page.keyboard.press('Meta+s');
+    await rightState.getByText('저장됨').waitFor();
+    assert.equal(await page.evaluate(() => window.savedText.root), texts[1]);
+    await leftState.getByText('미저장').waitFor();
+    await page.getByRole('button', { name: '좌우 바꾸기' }).click();
+    await rightState.getByText('미저장').waitFor();
+    assert.deepEqual(await paths.allTextContents(), [...texts].reverse());
+    await page.evaluate(() => (window.rejectTextSave = true));
+    await page.getByRole('button', { name: '오른쪽 저장' }).click();
+    await page
+      .getByRole('alert')
+      .filter({ hasText: '외부 변경 감지' })
+      .waitFor();
+    await rightState.getByText('미저장').waitFor();
+    await back.click();
+    await leave.getByRole('button', { name: '취소' }).click();
+    await rightState.getByText('미저장').waitFor();
+    await page.evaluate(() => window.requestNativeExit());
+    await leave.getByRole('button', { name: '취소' }).click();
+    assert.equal(await page.evaluate(() => window.approvedExit), undefined);
+    await page.evaluate(() => window.requestNativeExit());
+    await leave.getByRole('button', { name: '변경 폐기' }).click();
+    await page.waitForFunction(() => window.approvedExit);
+    // The mock records exit approval but does not tear down the actual window.
+    await back.click();
+    await leave.getByRole('button', { name: '변경 폐기' }).click();
 
     await zones
       .nth(0)
@@ -1500,7 +1563,18 @@ async function testProgressiveComparison(browser) {
             case 'available_space':
               return 4096;
             case 'read_text':
-              return args.path;
+              return {
+                value: `${args.root}/${args.key}`,
+                parent: args.root,
+                revision: `${args.root}/${args.key}`,
+              };
+            case 'save_text':
+              mock.saved = args;
+              return {
+                value: args.value,
+                parent: args.root,
+                revision: 'saved',
+              };
             case 'start_comparison': {
               mock.starts.push(args);
               const id = String(mock.starts.length);
@@ -1732,6 +1806,50 @@ async function testProgressiveComparison(browser) {
       new Set(requests.map(({ id, path }) => `${id}:${path}`)).size,
       requests.length,
     );
+
+    await page.evaluate(() => (window.precisionMock.auto = false));
+    await refresh.click();
+    await page.waitForFunction(() => window.precisionMock.starts.length === 3);
+    await page.evaluate(() => window.precisionMock.finishScan());
+    await page.waitForFunction(() => window.precisionMock.jobs.size > 0);
+    await row('a00.txt').locator('button.left').press('Enter');
+    await page
+      .locator('.editor.original, .editor.modified')
+      .first()
+      .locator('.view-lines')
+      .click();
+    await page.keyboard.insertText('saved edit');
+    await page.getByRole('button', { name: '왼쪽 저장' }).click();
+    await page.waitForFunction(() => window.precisionMock.starts.length === 4);
+    await page.waitForFunction(() =>
+      window.precisionMock.cancelled.includes('3'),
+    );
+    await page.evaluate(() => {
+      const mock = window.precisionMock;
+      for (const request of mock.requests.filter(({ id }) => id === '3')) {
+        if (mock.jobs.has(`${request.id}:${request.path}`))
+          mock.complete(request.id, request.path, 'same');
+      }
+      mock.auto = true;
+      mock.finishScan();
+    });
+    await page
+      .getByRole('status', { name: '왼쪽 저장 상태' })
+      .getByText('저장됨')
+      .waitFor();
+    assert.deepEqual(
+      await page.evaluate(() => {
+        const { root, key } = window.precisionMock.saved;
+        return { root, key };
+      }),
+      { root: '/left', key: 'a00.txt' },
+    );
+    await back.click();
+    await page.waitForFunction(() => {
+      const bar = document.querySelector('.precision-progress progress');
+      return bar.value === bar.max;
+    });
+    assert.equal(await row('a00.txt').locator('b').textContent(), '≠');
   } finally {
     await page.close();
   }
@@ -1783,7 +1901,7 @@ async function testFolderPathChanges(browser) {
             case 'available_space':
               return 4096;
             case 'read_text':
-              return 'test';
+              return { value: 'test', parent: args.root, revision: args.key };
             case 'start_comparison':
               return { id: 'old', rows: [pending, ...base] };
             case 'resolve_comparison':
@@ -2885,6 +3003,17 @@ try {
     if (i === 0) {
       const identical = page.getByText('텍스트 동일', { exact: true });
       await identical.waitFor();
+      assert.equal(
+        await page.getByRole('button', { name: /쪽 저장/ }).count(),
+        0,
+      );
+      await page
+        .locator('.editor.original, .editor.modified')
+        .last()
+        .locator('.view-lines')
+        .click();
+      await page.keyboard.insertText('browser must not edit');
+      assert.equal(await identical.isVisible(), true);
       await swap.click();
       await assertPaths(rightName, leftName);
       await assertTextLanguages(rightMode, leftMode);

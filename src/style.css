@@ -360,6 +360,13 @@ button.row:hover {
 .tools {
   flex-wrap: wrap;
 }
+.text-actions > div {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
 .folder-filters {
   position: relative;
   display: flex;

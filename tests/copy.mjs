@@ -105,7 +105,11 @@ export async function testCopy(browser, url) {
                 errors: [],
               };
             case 'read_text':
-              return args.path.startsWith('/left/') ? 'left' : 'right';
+              return {
+                value: args.root === '/left' ? 'left' : 'right',
+                parent: args.root,
+                revision: `${args.root}/${args.key}`,
+              };
             case 'prepare_copy':
               mock.calls.push(args);
               return {
@@ -286,7 +290,7 @@ export async function testCopy(browser, url) {
     await sizeColor();
     assert.equal(await button('복사').isEnabled(), true);
     await page.keyboard.press('Escape');
-    await page.locator('dialog').waitFor({ state: 'hidden' });
+    await page.locator('dialog.copy-dialog').waitFor({ state: 'hidden' });
     await button('좌우 바꾸기').click();
     for (const file of ['a', 'b', 'c'])
       await cell('왼쪽', `src/${file}`).click({ modifiers: ['Control'] });

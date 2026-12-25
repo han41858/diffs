@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { native, type TextSnapshot } from './files';
 import { editor } from 'monaco-editor/esm/vs/editor/editor.api.js';
 import 'monaco-editor/esm/vs/base/browser/ui/codicons/codicon/codicon.css';
 import Worker from 'monaco-editor/esm/vs/editor/editor.worker.js?worker';
@@ -25,7 +26,23 @@ editor.defineTheme('diffs', {
   },
 });
 
-export type TextFile = { name: string; value: string };
+export type TextFile = {
+  name: string;
+  value: string;
+  snapshot?: TextSnapshot;
+};
+export type TextSide = 0 | 1;
+
+type Draft = {
+  model: editor.ITextModel;
+  saved: string;
+  snapshot?: TextSnapshot;
+};
+
+function createDraft(file: TextFile): Draft {
+  const model = createModel(file);
+  return { model, saved: model.getValue(), snapshot: file.snapshot };
+}
 
 function createModel(file: TextFile) {
   return editor.createModel(file.value, textLanguage(file.name));
@@ -34,18 +51,45 @@ function createModel(file: TextFile) {
 export default function Text({
   files,
   swapped,
+  reportDirty,
+  saveFile,
 }: {
   files: [TextFile, TextFile];
   swapped: boolean;
+  reportDirty: (dirty: boolean) => void;
+  saveFile: (
+    side: TextSide,
+    expected: TextSnapshot,
+    value: string,
+  ) => Promise<TextSnapshot>;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const diff = useRef<editor.IStandaloneDiffEditor | null>(null);
+  const drafts = useRef<[Draft, Draft] | null>(null);
+  const focused = useRef<TextSide | null>(null);
+  const writing = useRef(false);
+  const [saving, setSaving] = useState<TextSide | null>(null);
+  const [dirty, setDirty] = useState<[boolean, boolean]>([false, false]);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
   const [position, setPosition] = useState('계산 중…');
-  useEffect(() => {
+  const leftSide: TextSide = swapped ? 1 : 0;
+  const rightSide: TextSide = swapped ? 0 : 1;
+
+  function updateDirty(pair: [Draft, Draft]) {
+    const next: [boolean, boolean] = [
+      pair[0].model.getValue() !== pair[0].saved,
+      pair[1].model.getValue() !== pair[1].saved,
+    ];
+    reportDirty(next.some(Boolean));
+    setDirty(next);
+  }
+
+  useLayoutEffect(() => {
     setPosition('계산 중…');
     const view = editor.createDiffEditor(host.current!, {
       theme: 'diffs',
-      readOnly: true,
+      readOnly: !native,
       occurrencesHighlight: 'off',
       automaticLayout: true,
       renderSideBySide: true,
@@ -56,12 +100,24 @@ export default function Text({
       fontSize: 14,
       lineHeight: 23,
       scrollBeyondLastLine: false,
-      originalEditable: false,
+      originalEditable: native,
       maxComputationTime: 0,
     });
     diff.current = view;
-    const original = createModel(files[swapped ? 1 : 0]);
-    const modified = createModel(files[swapped ? 0 : 1]);
+    const pair: [Draft, Draft] = [createDraft(files[0]), createDraft(files[1])];
+    drafts.current = pair;
+    focused.current = null;
+    setError('');
+    setMessage('');
+    updateDirty(pair);
+    for (const draft of pair) {
+      draft.model.onDidChangeContent(() => updateDirty(pair));
+    }
+    for (const pane of [view.getOriginalEditor(), view.getModifiedEditor()]) {
+      pane.onDidFocusEditorText(() => {
+        focused.current = pane.getModel() === pair[0].model ? 0 : 1;
+      });
+    }
     function update() {
       const changes = view.getLineChanges();
       if (!changes) return;
@@ -87,13 +143,87 @@ export default function Text({
       update();
     });
     view.getModifiedEditor().onDidChangeCursorPosition(update);
-    view.setModel({ original, modified });
     return () => {
+      diff.current = null;
+      drafts.current = null;
+      reportDirty(false);
       view.dispose();
-      original.dispose();
-      modified.dispose();
+      for (const draft of pair) draft.model.dispose();
     };
-  }, [files, swapped]);
+  }, [files, reportDirty]);
+
+  useLayoutEffect(() => {
+    const pair = drafts.current!;
+    setPosition('계산 중…');
+    diff.current!.setModel({
+      original: pair[leftSide].model,
+      modified: pair[rightSide].model,
+    });
+  }, [files, leftSide, rightSide, reportDirty]);
+
+  async function save(side: TextSide) {
+    const pair = drafts.current;
+    if (!pair || writing.current) return;
+    const draft = pair[side];
+    const value = draft.model.getValue();
+    if (value === draft.saved) return;
+    if (!draft.snapshot?.revision) {
+      setError(
+        '저장 기준을 확인할 수 없습니다. 편집 내용을 보관한 뒤 다시 비교하세요.',
+      );
+      return;
+    }
+    writing.current = true;
+    setSaving(side);
+    setError('');
+    setMessage('');
+    try {
+      draft.snapshot = await saveFile(side, draft.snapshot, value);
+      draft.saved = value;
+      if (drafts.current === pair) {
+        updateDirty(pair);
+        if (!draft.snapshot.revision) {
+          setMessage('저장했습니다. 다음 저장 전에 파일을 다시 여세요.');
+        }
+      }
+    } catch (err) {
+      if (drafts.current === pair) setError('저장 실패: ' + String(err));
+    } finally {
+      writing.current = false;
+      setSaving(null);
+    }
+  }
+
+  useEffect(() => {
+    if (!native) return;
+    const mac = navigator.platform.startsWith('Mac');
+    function onSave(event: KeyboardEvent) {
+      if (
+        event.key.toLowerCase() !== 's' ||
+        event.altKey ||
+        event.shiftKey ||
+        !(mac
+          ? event.metaKey && !event.ctrlKey
+          : event.ctrlKey && !event.metaKey)
+      )
+        return;
+      event.preventDefault();
+      if (
+        event.repeat ||
+        event.isComposing ||
+        document.querySelector('dialog[open]')
+      )
+        return;
+      const side =
+        focused.current ?? (dirty[0] !== dirty[1] ? (dirty[0] ? 0 : 1) : null);
+      if (side !== null) void save(side);
+      else if (dirty.some(Boolean))
+        setMessage('왼쪽 또는 오른쪽 저장 버튼을 선택하세요.');
+    }
+    window.addEventListener('keydown', onSave, true);
+    return () => window.removeEventListener('keydown', onSave, true);
+  });
+
   return (
     <>
       <div className="tools">
@@ -105,6 +235,33 @@ export default function Text({
         </button>
         <button onClick={() => diff.current?.goToDiff('next')}>↓ 다음</button>
       </div>
+      {native && (
+        <div className="paths text-actions">
+          {([leftSide, rightSide] as const).map((side, index) => {
+            const label = index === 0 ? '왼쪽' : '오른쪽';
+            return (
+              <div key={side}>
+                <button
+                  type="button"
+                  disabled={!dirty[side] || saving !== null}
+                  onClick={() => void save(side)}
+                >
+                  {label} 저장
+                </button>
+                <span role="status" aria-label={`${label} 저장 상태`}>
+                  {saving === side
+                    ? '저장 중…'
+                    : dirty[side]
+                      ? '미저장'
+                      : '저장됨'}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {message && <p role="status">{message}</p>}
+      {error && <p role="alert">{error}</p>}
       <div className="editor" ref={host} />
     </>
   );
