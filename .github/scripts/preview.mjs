@@ -60,15 +60,18 @@ export function approvedCandidate(comments, issue, pr) {
     records[0].body,
   )?.[1];
   if (!encoded) return false;
-  const { engine: s } = JSON.parse(Buffer.from(encoded, 'base64').toString());
+  const { engine } = JSON.parse(Buffer.from(encoded, 'base64').toString());
+  if (engine?.version !== 3 || !engine.request || !engine.evidence)
+    return false;
+  const { request, evidence } = engine;
   return (
-    s?.repo === pr.base.repo.full_name &&
-    s.issue === issue &&
-    s.pullNumber === pr.number &&
-    s.head === pr.head.sha &&
-    s.base === pr.base.sha &&
-    s.validated === s.base + ':' + s.head &&
-    s.reviewed === s.validated
+    request.repo === pr.base.repo.full_name &&
+    request.issue === issue &&
+    evidence.pullNumber === pr.number &&
+    evidence.head === pr.head.sha &&
+    evidence.base === pr.base.sha &&
+    evidence.validated === evidence.base + ':' + evidence.head &&
+    evidence.reviewed === evidence.validated
   );
 }
 
