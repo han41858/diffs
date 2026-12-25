@@ -970,7 +970,7 @@ async function testFolderRefresh(browser) {
         await page.keyboard.press(key);
         await page.waitForFunction(() => window.folderRefreshMock.prevented);
       }
-      async function respond(result) {
+      async function settleScan(result) {
         await page.waitForFunction(() => window.folderRefreshMock.pending);
         await page.evaluate((result) => {
           const mock = window.folderRefreshMock;
@@ -979,6 +979,9 @@ async function testFolderRefresh(browser) {
           if (typeof result === 'string') reject(result);
           else resolve(result);
         }, result);
+      }
+      async function respond(result) {
+        await settleScan(result);
         await refresh.and(page.locator('[aria-disabled="false"]')).waitFor();
       }
 
@@ -994,6 +997,18 @@ async function testFolderRefresh(browser) {
           initialBox.y + initialBox.height - page.viewportSize().height,
         ) < 1,
       );
+      const initialError = '최초 비교용 폴더를 읽을 수 없습니다.';
+      await settleScan(initialError);
+      await page
+        .locator('.zones + [role="alert"]')
+        .filter({ hasText: initialError })
+        .waitFor();
+      assert.equal(await initialStatus.count(), 0);
+      assert.equal(await progress.count(), 0);
+      assert.equal(await list.count(), 0);
+
+      await page.reload();
+      await chooseFolders();
       await respond(initial);
       await assertSpace('여유 공간: 1 GiB', '여유 공간: 1 GiB');
       assert.equal(await progress.count(), 0);

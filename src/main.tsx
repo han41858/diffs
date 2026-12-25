@@ -2204,7 +2204,7 @@ function App() {
               );
             })}
           </div>
-          {!initialFolders && feedback}
+          {feedback}
           <details className="recent">
             <summary>최근 비교</summary>
             {recentWarning && <p role="alert">{recentWarning}</p>}
@@ -2271,7 +2271,7 @@ function App() {
         </div>
       )}
       {detail && feedback}
-      {initialFolders && (
+      {scanningFolders && (
         <div className="folder-status initial-folder-status">{feedback}</div>
       )}
       {rows && (
