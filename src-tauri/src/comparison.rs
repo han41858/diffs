@@ -51,6 +51,21 @@ pub struct ComparisonResult {
     pub rows: Vec<Row>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct ComparisonProgress {
+    pub id: String,
+    #[serde(flatten)]
+    pub phase: ComparisonPhase,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub enum ComparisonPhase {
+    Started,
+    Scanning { left: usize, right: usize },
+    Metadata { completed: usize, total: usize },
+}
+
 #[derive(Serialize)]
 pub struct PrecisionResult {
     pub id: String,
@@ -224,9 +239,18 @@ impl Comparison {
         right: &Path,
         checkpoint: &impl Fn() -> io::Result<()>,
     ) -> Result<Self, String> {
+        Self::scan_with_progress(left, right, checkpoint, |_| {})
+    }
+
+    pub(crate) fn scan_with_progress(
+        left: &Path,
+        right: &Path,
+        checkpoint: &impl Fn() -> io::Result<()>,
+        progress: impl FnMut(ComparisonPhase),
+    ) -> Result<Self, String> {
         Ok(Self {
             roots: [left.into(), right.into()],
-            rows: metadata_rows(left, right, checkpoint)?,
+            rows: metadata_rows(left, right, checkpoint, progress)?,
         })
     }
 
