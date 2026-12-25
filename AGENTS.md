@@ -20,7 +20,7 @@ Diffs는 Tauri 2, Rust, React, TypeScript, Monaco로 개발하는 로컬 파일 
 
 아래 공통 지침의 상대 링크는 Diffs의 운영 정책을 반영한 저장소 내 문서로 연결됩니다.
 
-<!-- ai-native:begin 7f5fe53648a897ba7207975532bf85383467ff00 -->
+<!-- ai-native:begin ef4685b05ecdbdb29f9367bd955ceb047e7ca2c3 -->
 
 ## 작업 원칙
 

@@ -62,7 +62,7 @@ jobs:
     steps:
       - name: 승인된 이슈 개발
         id: develop
-        uses: han41858/ai-dev-workflows@b137543806c67e8f42c4408dcb68e3b6ce6e33352932418ace1b35d4c59d8b70
+        uses: han41858/ai-dev-workflows@07648ccf1634474b5538646f4fcbfd77c29c69d19c13faad81448b9f06803898
         with:
           stage: develop
         env:
@@ -99,7 +99,7 @@ jobs:
       deployments: read
     steps:
       - name: 현재 HEAD의 검증과 승인 재확인
-        uses: han41858/ai-dev-workflows@b137543806c67e8f42c4408dcb68e3b6ce6e33352932418ace1b35d4c59d8b70
+        uses: han41858/ai-dev-workflows@07648ccf1634474b5538646f4fcbfd77c29c69d19c13faad81448b9f06803898
         with:
           stage: complete
         env:

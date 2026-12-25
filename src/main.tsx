@@ -39,6 +39,7 @@ import {
   type Row,
 } from './files';
 import CopyTools, { type Selection } from './CopyTools';
+import FolderPath from './FolderPath';
 import { PrecisionQueue, viewportRows, type PrecisionView } from './precision';
 import { capacity, spaceLabel } from './TransferProgress';
 import ImageView from './ImageView';
@@ -323,6 +324,8 @@ function Listing({
   settings,
   swapped,
   configure: saveSettings,
+  sort,
+  setSort,
   show,
   busy,
   transferring,
@@ -339,6 +342,8 @@ function Listing({
   settings: FolderSettings;
   swapped: boolean;
   configure: (settings: FolderSettings) => void;
+  sort: TreeSort | undefined;
+  setSort: (change: (previous: TreeSort | undefined) => TreeSort) => void;
   show: (row: Row) => void;
   busy: boolean;
   transferring: boolean;
@@ -626,7 +631,6 @@ function Listing({
     saveSettings({ ...settings, mode: swapped ? opposite(next) : next });
   }
   const [selected, select] = useState(lastFile);
-  const [sort, setSort] = useState<TreeSort>();
   const sortDirection = sort?.descending ? '내림차순' : '오름차순';
   const tree = useMemo(() => {
     const inputSort =
@@ -1111,11 +1115,14 @@ function Listing({
 }
 
 function App() {
-  const [{ pair, initialSettings }, setInput] = useState<{
+  const [{ pair, initialSettings, installed }, setInput] = useState<{
     pair: Pair;
     initialSettings: FolderSettings;
+    installed?: true;
   }>({ pair: [null, null], initialSettings: defaultSettings });
   const [settings, configure] = useState(defaultSettings);
+  const [sort, setSort] = useState<TreeSort>();
+  const [listingRevision, setListingRevision] = useState(0);
   const [picker, setPicker] = useState(-1);
   const pickerTrigger = useRef<HTMLButtonElement>(null);
   const [initialRecent] = useState(loadRecent);
@@ -1131,9 +1138,15 @@ function App() {
   const [pending, setPending] = useState<'compare' | 'refresh' | null>(null);
   const busy = pending !== null;
   const [transferring, setTransferring] = useState(false);
+  const [preparing, setPreparing] = useState(false);
+  const [pathChanging, setPathChanging] = useState(false);
   const transferLock = useRef(false);
   const prepareLock = useRef(false);
   const patchLock = useRef<number | null>(null);
+  const pathLock = useRef(false);
+  // File mutation workflows hold this gate through preparation and reconciliation.
+  const mutationLocked = () =>
+    prepareLock.current || transferLock.current || patchLock.current !== null;
   const precision = useRef<PrecisionQueue | null>(null);
   const precisionView = useRef<PrecisionView | null>(null);
   const [precisionProgress, setPrecisionProgress] = useState({
@@ -1148,9 +1161,7 @@ function App() {
     );
   }, []);
   function updatePrecisionGate() {
-    precision.current?.pause(
-      prepareLock.current || transferLock.current || patchLock.current !== null,
-    );
+    precision.current?.pause(mutationLocked() || pathLock.current);
   }
   function onTransferChange(active: boolean) {
     transferLock.current = active;
@@ -1160,6 +1171,7 @@ function App() {
   function onPrepareChange(active: boolean) {
     prepareLock.current = active;
     updatePrecisionGate();
+    setPreparing(active);
   }
   useLayoutEffect(() => {
     precision.current?.schedule();
@@ -1254,18 +1266,21 @@ function App() {
       beforeReplace: () => void;
       transferId?: number;
     },
+    replacementSide?: 0 | 1,
   ) {
     const isPatch = refresh?.transferId !== undefined;
+    const replacing = replacementSide !== undefined;
     if (
       patchLock.current !== null ||
-      (!isPatch && (transferLock.current || prepareLock.current))
+      (!isPatch && mutationLocked()) ||
+      (pathLock.current && !replacing)
     )
       return;
     const id = ++generation.current;
     if (isPatch) {
       patchLock.current = id;
       updatePrecisionGate();
-    } else if (a.folder && !path) {
+    } else if (a.folder && !path && !replacing) {
       stopPrecision();
     }
     setPending(refresh ? 'refresh' : 'compare');
@@ -1323,10 +1338,19 @@ function App() {
         }
         const reverse = !!refresh?.swapped;
         const [left, right] = reverse ? [b, a] : [a, b];
-        const result = await startComparison(left, right);
+        const result = await startComparison(left, right, replacementSide);
         if (id !== generation.current) {
           cancelComparison(result.id);
           return;
+        }
+        if (replacing) {
+          stopPrecision();
+          setInput((old) => ({ ...old, pair: [a, b], installed: true }));
+          configure((old) => ({ ...old, lastFile: '' }));
+          setText(null);
+          setImage(null);
+          setKey('');
+          setListingRevision((value) => value + 1);
         }
         // Store rows in input order. The session's orientation never changes.
         const next = reverse ? result.rows.map(flipRow) : result.rows;
@@ -1405,8 +1429,48 @@ function App() {
       if (id === generation.current) setPending(null);
     }
   }
+  async function changeFolder(
+    index: number,
+    choose: () => Promise<Source | null>,
+  ) {
+    if (!rows || detail || busy || mutationLocked() || pathLock.current) return;
+    const side = (swapped ? index === 1 : index === 0) ? 0 : 1;
+    const [a, b] = pair;
+    if (!a || !b) return;
+    pathLock.current = true;
+    setPathChanging(true);
+    updatePrecisionGate();
+    try {
+      const source = await choose();
+      if (!source) {
+        fail(
+          native
+            ? '폴더 선택을 취소했습니다.'
+            : '폴더를 선택하지 않았거나 브라우저가 읽을 파일이 없습니다.',
+        );
+        return;
+      }
+      if (!source.folder) throw Error('파일이 아닌 폴더를 선택하세요.');
+      if (mutationLocked()) return;
+      await run(
+        side === 0 ? source : a,
+        side === 1 ? source : b,
+        '',
+        undefined,
+        side,
+      );
+    } catch (reason) {
+      fail(String(reason));
+    } finally {
+      pathLock.current = false;
+      setPathChanging(false);
+      updatePrecisionGate();
+    }
+  }
   useLayoutEffect(() => {
+    if (installed) return;
     generation.current++;
+    setSort(undefined);
     // A delayed patch from the previous pair must not block this scan or unlock a newer patch.
     patchLock.current = null;
     stopPrecision();
@@ -1427,9 +1491,9 @@ function App() {
     }
     configure(initialSettings);
     void run(a, b);
-  }, [pair, initialSettings]);
+  }, [pair, initialSettings, installed]);
   const back = useCallback(() => {
-    if (transferLock.current || prepareLock.current) return;
+    if (transferLock.current || prepareLock.current || pathLock.current) return;
     generation.current++;
     setPending(null);
     fail('');
@@ -1491,7 +1555,7 @@ function App() {
             type="button"
             aria-label="뒤로 가기"
             title="뒤로 가기"
-            disabled={transferring}
+            disabled={transferring || pathChanging}
             onClick={back}
           >
             <ArrowLeft size={15} aria-hidden="true" />
@@ -1503,8 +1567,10 @@ function App() {
             <span className="spacer" />
             <button
               type="button"
-              disabled={transferring}
-              onClick={() => setSwapped((value) => !value)}
+              disabled={transferring || pathChanging}
+              onClick={() => {
+                if (!pathLock.current) setSwapped((value) => !value);
+              }}
             >
               좌우 바꾸기
             </button>
@@ -1597,9 +1663,11 @@ function App() {
                               ?.querySelector('button')
                               ?.focus();
                             setPicker(-1);
-                            pick(folder, (v) => setSide(i, v)).catch((err) =>
-                              fail(String(err)),
-                            );
+                            void pick(folder)
+                              .then((source) => {
+                                if (source) setSide(i, source);
+                              })
+                              .catch((err) => fail(String(err)));
                           }}
                         >
                           {folder ? '폴더' : '파일'} {s ? '교체' : '선택'}
@@ -1669,6 +1737,18 @@ function App() {
         <div className="paths">
           {(swapped ? [pair[1], pair[0]] : pair).map((source, i) => {
             const path = key ? `${source!.path}/${key}` : source!.path;
+            if (rows && !detail) {
+              return (
+                <FolderPath
+                  key={i}
+                  side={i === 0 ? '왼쪽' : '오른쪽'}
+                  path={source!.path}
+                  revision={listingRevision}
+                  disabled={busy || preparing || transferring || pathChanging}
+                  onChange={(choose) => void changeFolder(i, choose)}
+                />
+              );
+            }
             return (
               <strong key={i} title={path}>
                 {path}
@@ -1684,13 +1764,16 @@ function App() {
           hidden={detail}
         >
           <Listing
+            key={listingRevision}
             roots={[pair[0]!.path, pair[1]!.path]}
             rows={rows}
             active={!detail}
             settings={settings}
             swapped={swapped}
             configure={configure}
-            busy={busy}
+            sort={sort}
+            setSort={setSort}
+            busy={busy || pathChanging}
             transferring={transferring}
             onTransferChange={onTransferChange}
             onPrepareChange={onPrepareChange}
@@ -1705,13 +1788,7 @@ function App() {
               })
             }
             show={(r) => {
-              if (
-                busy ||
-                patchLock.current !== null ||
-                transferLock.current ||
-                prepareLock.current
-              )
-                return;
+              if (busy || mutationLocked() || pathLock.current) return;
               if (r.error) return fail(r.error);
               if (imageType(r.path) && (r.left || r.right)) {
                 generation.current++;
