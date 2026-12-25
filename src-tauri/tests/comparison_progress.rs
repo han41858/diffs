@@ -35,8 +35,12 @@ fn reports_batched_counts_and_keeps_legacy_rows() {
         fs::write(right.join(format!("right-only-{index}")), b"test").unwrap();
     }
 
+    let legacy_copies = Mutex::new(Copies::default());
+    let legacy = begin(&legacy_copies)
+        .run(&legacy_copies, &left, &right, true)
+        .unwrap();
+    // The streamed scan models a first comparison with no transfer baseline.
     let copies = Mutex::new(Copies::default());
-    let legacy = begin(&copies).run(&copies, &left, &right, true).unwrap();
     let request = begin(&copies);
     let id = request.id();
     let mut phases = Vec::new();

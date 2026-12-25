@@ -1331,11 +1331,11 @@ function Listing({
                         aria-pressed={canPick ? picked : undefined}
                         aria-label={
                           canPick
-                            ? `${side === 'left' ? '왼쪽' : '오른쪽'} 전송 선택: ${r.path}`
+                            ? `${side === 'left' ? '왼쪽' : '오른쪽'} ${partial ? '항목' : '전송 선택'}: ${r.path}`
                             : undefined
                         }
                         aria-describedby={describedBy || undefined}
-                        aria-disabled={canPick ? busy : undefined}
+                        aria-disabled={canPick && !partial ? busy : undefined}
                         aria-haspopup={
                           menuEligible(r, inputSide) ? 'menu' : undefined
                         }
@@ -1393,6 +1393,10 @@ function Listing({
                             ? (e) => {
                                 e.stopPropagation();
                                 e.currentTarget.focus({ preventScroll: true });
+                                if (partial) {
+                                  select(r.path);
+                                  return;
+                                }
                                 if (e.detail > 1) {
                                   cancelCollapse();
                                   return;

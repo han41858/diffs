@@ -1071,11 +1071,14 @@ async function testFolderRefresh(browser) {
         el.scrollIntoView({ block: 'center' });
         el.focus({ preventScroll: true });
       });
-      const sampleY = (await sample.boundingBox()).y;
       assert.ok(await list.evaluate((el) => el.scrollTop > 0));
+      await sample.click();
+      assert.equal(await list.locator('[data-picked]').count(), 0);
       await sample.click({ button: 'right' });
-      await page.keyboard.press('Shift+F10');
+      await sample.press('Shift+F10');
       assert.equal(await page.getByRole('menu').count(), 0);
+      assert.equal(await focusPath(), 'src/filler-20.ts');
+      const sampleY = (await sample.boundingBox()).y;
       await refresh.and(page.locator('[aria-disabled="true"]')).waitFor();
       assert.deepEqual(
         await page.evaluate(() => window.folderRefreshMock.plans),
@@ -1107,6 +1110,14 @@ async function testFolderRefresh(browser) {
 
       await chooseFolders();
       const initialError = '최초 비교용 폴더를 읽을 수 없습니다.';
+      await page.waitForFunction(() => window.folderRefreshMock.pending);
+      await report({
+        phase: 'metadata',
+        completed: 1,
+        total: initial.length,
+        rows: initial.slice(0, 1),
+      });
+      await row('src').waitFor();
       await settleScan(initialError);
       await initialStatus
         .getByRole('alert')
