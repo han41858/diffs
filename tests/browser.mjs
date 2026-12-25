@@ -269,7 +269,7 @@ async function testNativeDropPairs(browser, images) {
     for (const index of [0, 1]) {
       await drop(index, folders);
       await page.locator('.folder .list').waitFor();
-      assert.deepEqual(await paths.allTextContents(), folders);
+      assert.deepEqual(await nativeFolderPaths(page), folders);
       await back.click();
 
       await drop(index, texts);
@@ -2096,6 +2096,27 @@ async function testProgressiveComparison(browser) {
   }
 }
 
+function nativeFolderPaths(page) {
+  return page
+    .locator('.folder-path input')
+    .evaluateAll((inputs) => inputs.map((input) => input.value));
+}
+
+async function assertNarrowFolderPathRow(page) {
+  const controls = await page.locator('.folder-path > *').all();
+  assert.equal(controls.length, 4);
+  const boxes = await Promise.all(
+    controls.map((control) => control.boundingBox()),
+  );
+  assert.ok(boxes[0]);
+  const center = boxes[0].y + boxes[0].height / 2;
+  const { width } = page.viewportSize();
+  for (const box of boxes) {
+    assert.ok(box && box.x >= 0 && box.x + box.width <= width);
+    assert.ok(Math.abs(box.y + box.height / 2 - center) <= 1);
+  }
+}
+
 async function testFolderPathChanges(browser) {
   const page = await browser.newPage();
   try {
@@ -2104,8 +2125,7 @@ async function testFolderPathChanges(browser) {
       .context()
       .grantPermissions(['clipboard-read', 'clipboard-write']);
     await page.addInitScript(() => {
-      const choices = ['/demo/a', '/demo/b', null, 'C:\\'];
-      const parents = { '/demo/new': '/demo', '/demo': '/' };
+      const choices = ['/demo/a', '/demo/b'];
       const info = { size: 4, modified: 1 };
       const pending = {
         path: 'item.ts',
@@ -2137,8 +2157,6 @@ async function testFolderPathChanges(browser) {
               return choices.shift();
             case 'directory':
               return true;
-            case 'folder_parent':
-              return parents[args.path] ?? null;
             case 'available_space':
               return 4096;
             case 'read_text':
@@ -2159,6 +2177,7 @@ async function testFolderPathChanges(browser) {
               if (target === '/invalid') throw Error('폴더 경로가 없습니다.');
               if (target === '/unreadable')
                 throw Error('폴더를 읽을 수 없습니다.');
+              if (target === '/cancelled') throw Error('탐색을 취소했습니다.');
               if (target === '/demo/new') {
                 await new Promise((resolve) => {
                   mock.finishScan = resolve;
@@ -2182,7 +2201,9 @@ async function testFolderPathChanges(browser) {
     const button = (name) => page.getByRole('button', { name, exact: true });
     const input = (side) =>
       page.getByRole('textbox', { name: `${side} 경로 입력` });
-    const paths = page.locator('.paths strong');
+    const pathArea = page.locator('.folder-path');
+    const left = input('왼쪽');
+    const right = input('오른쪽');
     const alert = page.getByRole('alert');
     const selection = page.getByRole('button', { name: '복사 선택 해제' });
     for (const side of ['왼쪽', '오른쪽']) {
@@ -2190,6 +2211,15 @@ async function testFolderPathChanges(browser) {
       await button('폴더 선택').click();
     }
     await page.waitForFunction(() => Boolean(window.folderPathMock.deliverOld));
+    assert.deepEqual(await nativeFolderPaths(page), ['/demo/a', '/demo/b']);
+    assert.equal(await page.locator('.paths strong').count(), 0);
+    for (const name of [/폴더 선택/, /경로 적용/, /상위 폴더/]) {
+      assert.equal(await page.getByRole('button', { name }).count(), 0);
+    }
+    assert.deepEqual(await pathArea.locator('span').allTextContents(), [
+      '왼쪽',
+      '오른쪽',
+    ]);
     const cell = button('왼쪽 전송 선택: item.ts');
     await cell.click();
     await cell.press('Enter');
@@ -2206,21 +2236,26 @@ async function testFolderPathChanges(browser) {
     const nested = page.locator('[data-row-path="src/nested.ts"]');
     assert.equal(await nested.count(), 0);
 
-    await button('왼쪽 폴더 선택').click();
-    await alert.filter({ hasText: '취소' }).waitFor();
-    assert.deepEqual(await paths.allTextContents(), ['/demo/a', '/demo/b']);
+    await left.press('Enter');
+    await left.fill('/draft');
+    await left.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+    assert.equal(await left.inputValue(), '/draft');
+    await left.press('Escape');
+    assert.deepEqual(await nativeFolderPaths(page), ['/demo/a', '/demo/b']);
     assert.deepEqual(
       await page.evaluate(() => window.folderPathMock.requests),
       [],
     );
+    assert.equal(await alert.count(), 0);
     for (const [path, message] of [
       ['/invalid', '경로가 없습니다'],
       ['/unreadable', '읽을 수 없습니다'],
+      ['/cancelled', '탐색을 취소했습니다'],
     ]) {
-      await input('오른쪽').fill(path);
-      await input('오른쪽').press('Enter');
+      await right.fill(path);
+      await right.press('Enter');
       await alert.filter({ hasText: message }).waitFor();
-      assert.deepEqual(await paths.allTextContents(), ['/demo/a', '/demo/b']);
+      assert.deepEqual(await nativeFolderPaths(page), ['/demo/a', '/demo/b']);
       assert.equal(await selection.isVisible(), true);
       assert.equal(await nested.count(), 0);
     }
@@ -2229,21 +2264,24 @@ async function testFolderPathChanges(browser) {
       [],
     );
 
+    await left.fill('/discard-on-swap');
     await button('좌우 바꾸기').click();
-    assert.deepEqual(await paths.allTextContents(), ['/demo/b', '/demo/a']);
+    assert.deepEqual(await nativeFolderPaths(page), ['/demo/b', '/demo/a']);
     await page.evaluate(() => navigator.clipboard.writeText('/demo/new'));
-    await input('왼쪽').focus();
-    await input('왼쪽').selectText();
+    await left.focus();
+    await left.selectText();
     await page.keyboard.press('ControlOrMeta+V');
-    assert.equal(await input('왼쪽').inputValue(), '/demo/new');
-    await button('왼쪽 경로 적용').click();
+    assert.equal(await left.inputValue(), '/demo/new');
+    await left.press('Enter');
     await page.waitForFunction(() => Boolean(window.folderPathMock.finishScan));
-    assert.equal(await button('오른쪽 폴더 선택').isDisabled(), true);
+    assert.equal(await left.isDisabled(), true);
+    assert.equal(await right.isDisabled(), true);
+    assert.equal(await button('좌우 바꾸기').isDisabled(), true);
     assert.equal(await button('왼쪽으로 복사').isDisabled(), true);
-    assert.deepEqual(await paths.allTextContents(), ['/demo/b', '/demo/a']);
+    assert.deepEqual(await nativeFolderPaths(page), ['/demo/b', '/demo/a']);
     await page.evaluate(() => window.folderPathMock.finishScan());
-    await paths.first().filter({ hasText: '/demo/new' }).waitFor();
-    assert.deepEqual(await paths.allTextContents(), ['/demo/new', '/demo/a']);
+    await pathArea.locator('input[value="/demo/new"]:enabled').waitFor();
+    assert.deepEqual(await nativeFolderPaths(page), ['/demo/new', '/demo/a']);
     assert.deepEqual(
       await page.evaluate(() => window.folderPathMock.requests.at(-1)),
       { left: '/demo/a', right: '/demo/new', replaceLeft: false },
@@ -2270,26 +2308,19 @@ async function testFolderPathChanges(browser) {
       );
     });
 
-    await button('오른쪽 폴더 선택').click();
-    await paths.nth(1).filter({ hasText: 'C:\\' }).waitFor();
-    assert.equal(await button('오른쪽 상위 폴더').isDisabled(), true);
-    for (const path of ['/demo', '/']) {
-      await button('왼쪽 상위 폴더').click();
-      await page
-        .locator('.folder-path')
-        .first()
-        .locator(`strong[title="${path}"]`)
-        .waitFor();
-    }
-    assert.deepEqual(await paths.allTextContents(), ['/', 'C:\\']);
-    assert.equal(await button('왼쪽 상위 폴더').isDisabled(), true);
+    await button('좌우 바꾸기').click();
+    assert.deepEqual(await nativeFolderPaths(page), ['/demo/a', '/demo/new']);
+    const longPath = '/demo/long-folder-name-for-a-narrow-window';
+    await right.fill(longPath);
+    await right.press('Enter');
+    await pathArea.locator(`input[value="${longPath}"]:enabled`).waitFor();
+    assert.deepEqual(await nativeFolderPaths(page), ['/demo/a', longPath]);
+    assert.deepEqual(
+      await page.evaluate(() => window.folderPathMock.requests.at(-1)),
+      { left: '/demo/a', right: longPath, replaceLeft: false },
+    );
     await page.setViewportSize({ width: 320, height: 720 });
-    for (const control of await page
-      .locator('.folder-path :is(button, input)')
-      .all()) {
-      const box = await control.boundingBox();
-      assert.ok(box && box.x >= 0 && box.x + box.width <= 320);
-    }
+    await assertNarrowFolderPathRow(page);
   } finally {
     await page.close();
   }
@@ -3283,22 +3314,19 @@ try {
   await choose(0, 'a');
   await choose(1, 'b');
   await page.locator('.folder .list').waitFor();
-  assert.equal(await page.locator('.folder-path input').count(), 0);
-  assert.equal(
-    await page.getByRole('button', { name: /상위 폴더/ }).count(),
-    0,
-  );
-  const replacementChooser = page.waitForEvent('filechooser');
-  await page
-    .getByRole('button', { name: '왼쪽 폴더 선택', exact: true })
-    .click();
-  await (await replacementChooser).setFiles(join(dir, 'b'));
-  await page
-    .locator('.folder-path')
-    .first()
-    .locator('strong[title="b"]')
-    .waitFor();
-  await assertPaths('b', 'b');
+  const browserPaths = page.locator('.folder-path');
+  assert.equal(await browserPaths.locator('input, button').count(), 0);
+  await assertPaths('a', 'b');
+  const pathViewport = page.viewportSize();
+  await page.setViewportSize({ width: 320, height: 720 });
+  await assertNarrowFolderPathRow(page);
+  await page.setViewportSize(pathViewport);
+  await returnHome();
+
+  await choose(0, 'b');
+  await choose(1, 'a');
+  await page.locator('.folder .list').waitFor();
+  await assertPaths('b', 'a');
   await returnHome();
 
   await choose(0, 'a');
