@@ -942,7 +942,10 @@ async function testFolderRefresh(browser) {
       }
       const row = (path) => list.locator(`[data-row-path="${path}"]`);
       const focusPath = () =>
-        page.evaluate(() => document.activeElement?.dataset.rowPath);
+        page.evaluate(
+          () =>
+            document.activeElement?.closest('[data-row-path]')?.dataset.rowPath,
+        );
       const refresh = page.getByRole('button', {
         name: '새로 고침',
         exact: true,
@@ -2714,6 +2717,15 @@ try {
   await setGlob(page, 'Include', '**/*.ts');
   const row = page.locator('button.row');
   assert.equal(await row.count(), 1);
+  await row.locator('.left').click({ button: 'right' });
+  await row.press('Shift+F10');
+  assert.equal(await page.getByRole('menu', { name: /항목 작업/ }).count(), 0);
+  assert.equal(
+    await page
+      .getByRole('button', { name: /이름 변경|휴지통으로 이동/ })
+      .count(),
+    0,
+  );
   await row.click();
   await row.press('Enter');
   await page.getByText('1 / 2', { exact: true }).waitFor();

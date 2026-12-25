@@ -6,6 +6,8 @@ use std::{
 };
 use tauri::{Emitter, Manager};
 
+mod entry_shell;
+
 #[tauri::command]
 fn directory(path: PathBuf) -> Result<bool, String> {
     diffs::directory(&path)
@@ -175,6 +177,51 @@ async fn rename_entry(
     .map_err(|e| e.to_string())?
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum EntryAction {
+    Open,
+    Reveal,
+    Path,
+}
+
+#[tauri::command]
+async fn entry_action(
+    state: tauri::State<'_, Copies>,
+    baseline: String,
+    roots: [PathBuf; 2],
+    side: usize,
+    path: String,
+    action: EntryAction,
+) -> Result<String, String> {
+    let copies = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let copies = copies
+            .try_lock()
+            .map_err(|_| "다른 파일 작업이 진행 중입니다.")?;
+        copies.with_entry_path(
+            &baseline,
+            [&roots[0], &roots[1]],
+            side,
+            &path,
+            matches!(action, EntryAction::Open),
+            |absolute| match action {
+                EntryAction::Path => absolute
+                    .to_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| "경로를 텍스트로 표시할 수 없습니다.".into()),
+                EntryAction::Open | EntryAction::Reveal => {
+                    entry_shell::show(absolute, matches!(action, EntryAction::Reveal))
+                        .map_err(|error| error.to_string())?;
+                    Ok(String::new())
+                }
+            },
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 async fn prepare_copy(
     state: tauri::State<'_, Copies>,
@@ -300,6 +347,7 @@ fn main() {
             resolve_comparison,
             cancel_comparison,
             rename_entry,
+            entry_action,
             prepare_copy,
             prepare_trash,
             execute_trash,
