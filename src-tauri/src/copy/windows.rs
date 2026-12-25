@@ -216,7 +216,7 @@ impl Dir {
         {
             return Err(io::Error::last_os_error());
         }
-        Ok(()
+        Ok(())
     }
 
     pub fn remove_file(&self, name: &str, expected: &str) -> io::Result<()> {
