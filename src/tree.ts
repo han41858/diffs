@@ -5,6 +5,7 @@ export type Entry = Row & {
   depth: number;
   folder: boolean;
   waiting: number;
+  folderBytes?: Partial<Record<TreeSort['side'], number | null>>;
   children: Entry[];
 };
 
@@ -14,13 +15,25 @@ export type TreeSort = {
   descending: boolean;
 };
 
+const sides = ['left', 'right'] as const;
+
+function directoryOn(node: Row, side: TreeSort['side']) {
+  return side === 'left' ? node.left_dir : node.right_dir;
+}
+
 function sortValue(node: Entry, { side, column }: TreeSort) {
+  if (column === 'size' && directoryOn(node, side))
+    return node.folderBytes?.[side] ?? undefined;
   if (column !== 'name') return node[side]?.[column];
   const directory = side === 'left' ? node.left_dir : node.right_dir;
   return directory || node[side] ? node.name : undefined;
 }
 
-export function buildTree(rows: Row[], sort?: TreeSort) {
+export function buildTree(
+  rows: Row[],
+  sort?: TreeSort,
+  failedPaths: ReadonlySet<string> = new Set(),
+) {
   const byPath = new Map<string, Entry>();
   const roots: Entry[] = [];
   for (const row of rows) {
@@ -41,6 +54,23 @@ export function buildTree(rows: Row[], sort?: TreeSort) {
     const group = parent?.children ?? roots;
     group.push(node);
   }
+  const incomplete = new Set<string>();
+  function markNearest(path: string) {
+    while (true) {
+      if (byPath.has(path)) {
+        incomplete.add(path);
+        return;
+      }
+      const separator = path.lastIndexOf('/');
+      if (separator < 0) return;
+      path = path.slice(0, separator);
+    }
+  }
+  for (const path of failedPaths) markNearest(path);
+  for (const node of roots) {
+    // An orphan is still displayed as before, but cannot establish a total.
+    if (node.depth) markNearest(node.path.slice(0, node.path.lastIndexOf('/')));
+  }
   function compareSiblings(a: Entry, b: Entry) {
     const folderFirst = Number(b.folder) - Number(a.folder);
     if (folderFirst) return folderFirst;
@@ -59,11 +89,38 @@ export function buildTree(rows: Row[], sort?: TreeSort) {
     }
     return a.name.localeCompare(b.name);
   }
-  function summarize(group: Entry[]) {
-    group.sort(compareSiblings);
+  type Bytes = number | null | undefined;
+  function summarize(group: Entry[]): [Bytes, Bytes] {
+    const totals: [Bytes, Bytes] = [undefined, undefined];
     for (const node of group) {
+      const children = summarize(node.children);
+      for (const side of sides) {
+        const index = side === 'left' ? 0 : 1;
+        const file = node[side];
+        const directory = directoryOn(node, side);
+        const descendants = children[index];
+        const missingMetadata =
+          node.metadata_incomplete?.[index] ??
+          (node.status === 'error' && !file && !directory);
+        let bytes: Bytes;
+        if (incomplete.has(node.path) || missingMetadata) bytes = null;
+        else if (directory) bytes = descendants === undefined ? 0 : descendants;
+        else if (descendants !== undefined) bytes = null;
+        else if (file)
+          bytes =
+            Number.isSafeInteger(file.size) && file.size >= 0
+              ? file.size
+              : null;
+        if (directory) (node.folderBytes ??= {})[side] = bytes ?? null;
+        if (bytes === undefined) continue;
+        const total = totals[index];
+        if (bytes === null || total === null) totals[index] = null;
+        else {
+          const sum = (total ?? 0) + bytes;
+          totals[index] = Number.isSafeInteger(sum) ? sum : null;
+        }
+      }
       if (!node.folder) continue;
-      summarize(node.children);
       node.waiting += node.children.reduce(
         (sum, child) => sum + child.waiting,
         0,
@@ -80,6 +137,8 @@ export function buildTree(rows: Row[], sort?: TreeSort) {
         else if (node.waiting) node.status = 'pending';
       }
     }
+    group.sort(compareSiblings);
+    return totals;
   }
   summarize(roots);
   return roots;
