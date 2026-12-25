@@ -1,8 +1,8 @@
 # Diffs AI 자동 개발
 
-[운영 기준](https://github.com/han41858/ai-native/blob/ef4685b05ecdbdb29f9367bd955ceb047e7ca2c3/docs/ai-automation.md)과 [엔진 도입 지침](https://github.com/han41858/ai-dev-workflows/blob/07648ccf1634474b5538646f4fcbfd77c29c69d19c13faad81448b9f06803898/docs/adoption.md)을 바탕으로 [설정 v2](../.github/ai-development.json)를 사용합니다. 이번 갱신의 기준은 `dev` 커밋 `082123901845d12d079108e11d26b394f3974aff`입니다.
+[운영 기준](https://github.com/han41858/ai-native/blob/8cd0409ba0cb4e529312fe45eea3d3205c2ba666/docs/ai-automation.md)과 [엔진 도입 지침](https://github.com/han41858/ai-dev-workflows/blob/e7df191e99e3908870f3e99c2259a6fd1908cfa0fa45e2475ffb41561d2f1906/docs/adoption.md)을 바탕으로 [설정 v2](../.github/ai-development.json)를 사용합니다. 설정 파일의 `version: 2`는 정책 형식입니다. 실행기는 이슈별로 v3 또는 v2를 선택합니다. 전환 검토 기준은 Diffs `dev` 커밋 `39c10812cb5c843bf3ffbde43a75a989dd2829b7`입니다.
 
-엔진 참고 문서는 [설정 필드](https://github.com/han41858/ai-dev-workflows/blob/07648ccf1634474b5538646f4fcbfd77c29c69d19c13faad81448b9f06803898/docs/configuration.md), [운영 절차](https://github.com/han41858/ai-dev-workflows/blob/07648ccf1634474b5538646f4fcbfd77c29c69d19c13faad81448b9f06803898/docs/operations.md), [장애 대응](https://github.com/han41858/ai-dev-workflows/blob/07648ccf1634474b5538646f4fcbfd77c29c69d19c13faad81448b9f06803898/docs/troubleshooting.md), [버전 갱신과 복귀](https://github.com/han41858/ai-dev-workflows/blob/07648ccf1634474b5538646f4fcbfd77c29c69d19c13faad81448b9f06803898/docs/updates.md)로 나뉩니다.
+엔진 참고 문서는 [설정 필드](https://github.com/han41858/ai-dev-workflows/blob/e7df191e99e3908870f3e99c2259a6fd1908cfa0fa45e2475ffb41561d2f1906/docs/configuration.md), [운영 절차](https://github.com/han41858/ai-dev-workflows/blob/e7df191e99e3908870f3e99c2259a6fd1908cfa0fa45e2475ffb41561d2f1906/docs/operations.md), [장애 대응](https://github.com/han41858/ai-dev-workflows/blob/e7df191e99e3908870f3e99c2259a6fd1908cfa0fa45e2475ffb41561d2f1906/docs/troubleshooting.md), [버전 갱신과 복귀](https://github.com/han41858/ai-dev-workflows/blob/e7df191e99e3908870f3e99c2259a6fd1908cfa0fa45e2475ffb41561d2f1906/docs/updates.md)로 나뉩니다.
 
 ## 실행 전 관리자 설정
 
@@ -15,11 +15,21 @@
 | 종류 | 이름 | 용도 |
 | --- | --- | --- |
 | 변수 | `AI_CODEX_MODEL`, `AI_CLAUDE_MODEL` | 도구와 구조화 응답을 지원하는 OpenAI 및 Anthropic 모델 ID |
+| 변수 | `AI_V3_NEW_ISSUES`, `AI_V3_ENABLED` | 신규 이슈 번호 목록과 v3 진입 스위치 |
 | 비밀 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | 개발과 독립 리뷰에 모두 필요 |
 | 비밀 | `AI_STATE_KEY` | 저장소 전용 무작위 32바이트 이상을 인코딩한 서명 키. 진행 중 교체 금지 |
 | 비밀 | `AI_GITHUB_TOKEN` | 이 저장소만 허용한 fine-grained PAT. Contents와 Pull requests 읽기·쓰기, 보호 우회 금지 |
 
-개발과 완료 단계에서만 `AI_GITHUB_TOKEN`을 사용합니다. 후속 대조는 기본 토큰과 서명 키만 받고, 호환성 검사는 읽기 전용 기본 토큰만 받습니다. 후보 코드에는 이 자격 증명을 전달하지 않습니다.
+개발·머지·머지 결과 확인 단계에서 `AI_GITHUB_TOKEN`을 사용합니다. v3 머지 단계에는 모델 키를 전달하지 않습니다. 후속 대조는 기본 토큰과 서명 키만 받고, 호환성 검사는 읽기 전용 기본 토큰만 받습니다. 후보 코드에는 이 자격 증명을 전달하지 않습니다.
+
+## v3 신규 이슈 선택
+
+1. 전환 전에 신규 승인을 멈추고 [판정 비교](https://github.com/han41858/ai-dev-workflows/blob/e7df191e99e3908870f3e99c2259a6fd1908cfa0fa45e2475ffb41561d2f1906/docs/v3-shadow.md)에서 동일 시점의 승인·대상·미충족 선행 조건과 실행 결과를 대조합니다. 비교 누락이나 설명되지 않은 차이가 있으면 활성화를 보류합니다. 기존 실행과 대기열을 비우고 미결 예약 및 사용량을 확인합니다.
+2. [혼합 설치](https://github.com/han41858/ai-dev-workflows/blob/e7df191e99e3908870f3e99c2259a6fd1908cfa0fa45e2475ffb41561d2f1906/docs/v3-transition.md)가 `dev`에 반영되고 호환성 검사가 통과한 뒤 **Settings → Environments → ai-development → Environment variables**에서 `AI_V3_NEW_ISSUES`에 승인할 새 이슈 번호를 쉼표로 구분해 추가합니다. 기존 목록을 보존합니다. `#`, 범위, `*`는 지원하지 않습니다.
+3. `AI_V3_ENABLED`를 `true`로 설정한 뒤 아래 절차에 따라 개발 라벨을 부여합니다. 변수만으로 개발을 승인할 수 없습니다. 첫 실행에서 `develop`의 실행기 출력과 서명된 상태를 확인합니다. 목록 밖 신규 승인은 v2입니다. 목록 안에서 활성화되지 않은 신규 승인은 보류됩니다.
+4. 기존 서명 기록이 있으면 변수보다 기록이 우선합니다. 손상·중복된 기록은 사람 확인으로 넘깁니다. 기존 v2 작업을 v3로 옮기기 위해 기록을 지우거나 라벨을 다시 붙이지 않습니다.
+
+**복귀** 시에는 목록을 유지하고 `AI_V3_ENABLED=false`로 신규 진입을 막습니다. 진행 중인 v3와 후속 관계를 완료하거나 격리하고 예약·PR·실제 머지 결과를 확인합니다. 이후에만 검토한 엔진에서 `node scripts/adopt.ts /path/to/diffs --v2`와 `--check`를 차례로 실행합니다. v3 기록을 v2로 재개하지 않습니다.
 
 ## Issue 승인과 복구
 
@@ -30,7 +40,7 @@
 - 확인한 뒤 쓰기 권한자가 Issue에서 `preview`를 제거합니다. HEAD나 산출물이 바뀌면 새 링크를 다시 확인합니다. `ai:manual-merge`는 독립적으로 유지되며 담당자가 직접 머지하거나 라벨을 제거해 자동 머지를 재개합니다.
 - 긴급 중단은 `ai:stop`입니다. 원인과 누적 사용량을 확인한 뒤 중단 라벨을 제거하고 수동 실행에서 `issue`와 `resume=true`를 지정합니다. 서명된 상태가 없으면 기존 작업과 중복 여부를 확인한 뒤 권한자가 개발 라벨을 다시 부여합니다.
 - 하위 작업은 [실행 순서 판단](ai-automation-issues.md#하위-issue의-실행-순서-정하기)을 거쳐 각각 승인합니다. 병렬 또는 부분 의존 작업의 상위에는 `ai:sequential`을 붙이지 않습니다. 전체 순차 실행에만 상위에 이 라벨을 사용합니다. 상위는 통합 검증 후 사람이 닫습니다.
-- [AI 자동 개발](../.github/workflows/ai-development.yml)은 Issue별로 개발하고 완료 단계는 대상 브랜치별로 직렬화합니다. [후속 작업 대조](../.github/workflows/ai-reconcile.yml)는 선행 조건이 충족된 대기 작업을 재확인합니다. 대기 중인 Issue를 재개하려고 승인 라벨을 반복해서 붙이지 않습니다.
+- [AI 자동 개발](../.github/workflows/ai-development.yml)은 Issue별로 개발하고 머지 요청은 대상 브랜치별로 직렬화합니다. [후속 작업 대조](../.github/workflows/ai-reconcile.yml)는 선행 조건이 충족된 대기 작업을 재확인합니다. 대기 중인 Issue를 재개하려고 승인 라벨을 반복해서 붙이지 않습니다.
 
 ### 선행 작업 확인
 
@@ -56,7 +66,7 @@ Diffs는 `dependencies.githubCompletion`을 사용합니다. 서명된 중단 �
 1. 선행 Issue 제목·본문(체크박스 포함), 정책 설정과 순차 계획을 유지합니다. 진행 상황은 댓글로 남깁니다. 기존 엔진 PR이 있으면 변경을 확인하고 머지 없이 닫습니다.
 2. 별도 브랜치에서 작업하고 PR 본문에 `Closes #번호`로 선행 Issue를 연결합니다. 검증과 머지 승인을 거쳐 `dev`에 머지합니다. 머지 시각은 서명된 중단 기록의 `updatedAt`보다 늦어야 합니다. 엔진 작업 브랜치나 해당 엔진 표식이 있는 PR은 대체할 수 없습니다.
 3. 별도 PR을 머지한 뒤에는 선행 Issue의 자동 개발을 다시 실행하지 않습니다. 중단 기록의 `updatedAt`이 머지 시각 이후로 갱신되면 완료 조건을 충족하지 못합니다.
-4. GitHub에서 완료 종료와 종료 PR 연결, `dev` 이력, 중단 라벨 해제 여부를 확인합니다. 후속 Issue 본문과 승인 라벨을 유지하면 정기 대조가 조건을 다시 확인해 개발을 요청합니다. 계속 대기하면 `waiting_dependency` 댓글과 **AI 후속 작업 대조** 실행 요약에서 선행 번호와 사유를 확인합니다.
+4. GitHub에서 완료 종료와 종료 PR 연결, `dev` 이력, 중단 라벨 해제 여부를 확인합니다. 후속 Issue 본문과 승인 라벨을 유지하면 후속 작업 대조가 조건을 다시 확인해 개발을 요청합니다. 계속 대기하면 `waiting_dependency` 댓글과 **AI 후속 작업 대조** 실행 요약에서 선행 번호와 사유를 확인합니다.
 
 순차 진행표는 엔진 완료를 `완료`, 별도 PR 완료를 `완료(직접 머지)`, 기록이 없거나 구형인 경우를 `완료(GitHub)`로 구분합니다. GitHub 증빙은 선행 조건만 충족합니다. 원래 작업의 재개·머지나 순서 재확정(`confirm_sequence`)에 사용할 수 없습니다. Diffs는 `closeParent: false`이므로 상위 Issue는 사람이 닫습니다.
 
@@ -73,11 +83,14 @@ Diffs는 `dependencies.githubCompletion`을 사용합니다. 서명된 중단 �
 - `development_note`는 개발 모델에 이번 실행만 전달할 최대 2,000자의 메모입니다. 비밀이나 개인정보를 제외합니다.
 - `review_head`는 [중단 단계와 사유](#중단-단계와-사유)를 확인한 뒤 현재 PR의 전체 HEAD SHA로 Issue당 한 번만 요청합니다. 개발 실행 횟수(`attempts`)는 소진했지만 모델 요청 횟수(`requests`)가 남아 있고, 기준 커밋과 HEAD에 일치하는 서명된 검증 기록이 있는 미승인 후보여야 합니다. `needs_human` 상태의 `review_blocked` 또는 재검토 가능한 `budget_exhausted`에만 적용합니다.
 - `manual_ci_attempt`는 [실패한 필수 CI의 추가 수정](#필수-포맷-검사-실패-시)에 사용합니다.
-- `confirm_sequence`는 작업 시작 전 순서가 바뀐 다음 하위 Issue 하나의 순서를 재확정합니다. 상위가 #11이고 하위가 #17, #19, #20이면 `11/17,19,20`처럼 전체 순서를 입력합니다. 기존 선행 완료 증빙과 후속 작업 상태를 다시 확인합니다.
+- v3에서 `operation_uncertain`이 발생하면 실제 요청 결과를 먼저 확인합니다. 쓰기 권한자가 미반영을 확인한 경우에만 `resume=true`와 `abandon_reservation`에 해당 64자리 예약 ID를 지정합니다. 다른 보완 입력과 섞지 않습니다. 머지 예약을 포기한 실행은 머지하지 않으며 별도 재개 시 ID를 비웁니다.
+- v3 하위 이슈가 있는 순차 작업은 순서를 변경하지 않습니다. v2 전용 `confirm_sequence`는 작업 시작 전 순서가 바뀐 다음 하위 Issue 하나의 순서를 재확정합니다. 상위가 #11이고 하위가 #17, #19, #20이면 `11/17,19,20`처럼 전체 순서를 입력합니다. 기존 선행 완료 증빙과 후속 작업 상태를 다시 확인합니다.
 
 ### 필수 검사 완료와 후속 작업 대조
 
-GitHub는 같은 동시성 그룹에서 대기 중인 실행을 새 요청으로 교체할 수 있습니다. 머지는 기본 브랜치별로 직렬 처리합니다. `complete`가 취소되어도 서명된 `waiting_merge` 상태가 남으면 [엔진의 대조 단계](https://github.com/han41858/ai-dev-workflows/blob/07648ccf1634474b5538646f4fcbfd77c29c69d19c13faad81448b9f06803898/src/reconcile.ts#L38-L160)가 개발 라벨과 PR의 브랜치·HEAD를 확인하고 대기 시각 순으로 재실행을 요청합니다. 실행 중이거나 최근 3분 내 시작한 작업은 건너뜁니다.
+두 실행기가 같은 이슈 대기열과 `dev` 머지 대기열을 사용합니다. [v3 실행](https://github.com/han41858/ai-dev-workflows/blob/e7df191e99e3908870f3e99c2259a6fd1908cfa0fa45e2475ffb41561d2f1906/docs/v3-execution.md)에서는 `complete`가 최신 HEAD와 승인·필수 검사를 다시 대조해 머지를 요청합니다. 차례를 반환한 뒤 `followup`에서 결과를 확인하고 필요한 기준 갱신과 재검증을 수행합니다. 새 HEAD에는 독립 리뷰와 새 CI가 필요합니다. v2는 `legacy`에서 기존 완료 절차를 따릅니다.
+
+`dev`의 자동 개발 실행이 성공하거나 실패하면 `mixed-reconcile`이 서명 기록에 맞는 실행기로 후속 작업을 연결합니다. 시간 예약은 없습니다. API 사용량은 Actions 로그의 `github_http`에서 단계별로 확인합니다. `count`에 재시도와 페이지별 요청이 포함되므로 `retries`를 더하지 않습니다.
 
 같은 저장소의 `ai/issue-*` PR에서 [필수 검사](ci-release.md#필수-검사)가 끝나면 `workflow_run`으로 기본 브랜치의 대조를 시작합니다. 실패하거나 취소된 검사도 대조를 시작할 수 있어 같은 PR에서 대조가 여러 번 실행될 수 있습니다. 완료 이벤트는 시작 신호로만 사용합니다. PR 코드를 체크아웃하거나 산출물을 실행하지 않습니다. 저장소 전체의 대기 작업마다 서명된 상태와 최신 PR·HEAD·CI를 다시 확인합니다. 사람 확인·중단·실패 상태는 검사 성공만으로 해제하지 않습니다.
 
@@ -89,13 +102,13 @@ GitHub는 같은 동시성 그룹에서 대기 중인 실행을 새 요청으로
 
 | 파일 | 워크플로 | Job과 실행 조건 |
 | --- | --- | --- |
-| `ai-development.yml` | AI 자동 개발 | 이슈 #번호별 개발 및 독립 리뷰 → 기준 확인 및 머지. 개발 라벨 추가, 보류 해제 또는 수동 재개 |
-| `ai-reconcile.yml` | AI 후속 작업 대조 | 누락된 실행 찾기. 자동 개발 PR 필수 검사 완료, 기본 브랜치의 자동 개발 성공, 이슈 변경, PR 머지와 수동 실행 |
+| `ai-development.yml` | AI 자동 개발 | 개발 및 독립 리뷰 → 기준 확인 및 머지 → 머지 결과 대조 및 기준 갱신 (v3). v2는 개발 및 독립 리뷰 → v2 기준 확인 및 머지. 개발 라벨 추가, 보류 해제 또는 수동 재개 |
+| `ai-reconcile.yml` | AI 후속 작업 대조 | 누락된 실행 찾기. 자동 개발 PR 필수 검사 완료, 기본 브랜치의 자동 개발 성공·실패, 이슈 변경, PR 머지와 수동 실행 |
 | `ai-compatibility.yml` | AI 개발 설정 검사 | 자동 개발 호환성. PR과 수동 실행 |
 
 ### 엔진 갱신과 적용 확인
 
-모든 호출부는 같은 엔진 커밋에 고정합니다. 정책을 갱신하기 전 신규 승인을 멈추고 진행 중인 작업을 완료하거나 인계합니다. 이전 정책 해시의 진행 상태를 새 정책으로 재개할 수 없습니다. 진행 중인 실행은 원래 SHA로 마칩니다. 복귀 시 세 호출부와 변경한 정책을 함께 복원하고 상태·서명 키·카운터를 보존합니다. 이전 실행의 재시도로 새 SHA를 검증하지 않습니다. 업데이트 시 검토한 엔진에서 `npm ci --ignore-scripts` 후 `node scripts/adopt.ts /path/to/diffs`와 `node scripts/adopt.ts /path/to/diffs --check`를 실행합니다. Diffs에서는 `npm ci` 후 `node tests/ci.mjs`와 `node --test tests/*.test.mjs`를 실행합니다.
+모든 호출부는 같은 엔진 커밋에 고정합니다. 정책을 갱신하기 전 신규 승인을 멈추고 진행 중인 작업을 완료하거나 인계합니다. 이전 정책 해시의 진행 상태를 새 정책으로 재개할 수 없습니다. 진행 중인 실행은 원래 SHA로 마칩니다. 복귀 시 세 호출부와 변경한 정책을 함께 복원하고 상태·서명 키·카운터를 보존합니다. 이전 실행의 재시도로 새 SHA를 검증하지 않습니다. 업데이트 시 검토한 엔진에서 `npm ci --ignore-scripts` 후 `node scripts/adopt.ts /path/to/diffs --mixed`와 `node scripts/adopt.ts /path/to/diffs --check`를 실행합니다. Diffs에서는 `npm ci` 후 `node tests/ci.mjs`와 `node --test tests/*.test.mjs`를 실행합니다.
 
 갱신 후 처음 승인된 자동 개발 PR에서 다음 두 가지를 확인합니다. 이전 실행을 재실행하면 원래 커밋의 워크플로를 사용하므로 새 버전의 검증 근거로 쓰지 않습니다.
 
@@ -112,7 +125,7 @@ GitHub는 같은 동시성 그룹에서 대기 중인 실행을 새 요청으로
 
 ### 독립 리뷰 결과
 
-[Diffs 리뷰 등급](../AGENTS.md#리뷰와-검증-결과-표시)에 따라 [공통 엔진](https://github.com/han41858/ai-dev-workflows/blob/07648ccf1634474b5538646f4fcbfd77c29c69d19c13faad81448b9f06803898/docs/operations.md#독립-리뷰-결과)이 PR 봇 댓글 한 건과 Actions 실행 요약에 최신 판정과 근거를 표시합니다. 댓글에는 이전 리뷰 요약을 최대 3건까지 접어 둡니다. 이전 엔진이 저장하지 않은 결과는 소급해 작성하지 않습니다.
+[Diffs 리뷰 등급](../AGENTS.md#리뷰와-검증-결과-표시)에 따라 [공통 엔진](https://github.com/han41858/ai-dev-workflows/blob/e7df191e99e3908870f3e99c2259a6fd1908cfa0fa45e2475ffb41561d2f1906/docs/operations.md#독립-리뷰-결과)이 PR 봇 댓글 한 건과 Actions 실행 요약에 최신 판정과 근거를 표시합니다. 댓글에는 이전 리뷰 요약을 최대 3건까지 접어 둡니다. 이전 엔진이 저장하지 않은 결과는 소급해 작성하지 않습니다.
 
 - 🔴 머지 차단만 자동 보완과 반복 판정에 사용합니다. 🟠 운영 차단이 함께 있거나 단독으로 남으면 ⚪ 판단 보류로 사람에게 넘깁니다. 근거가 부족해도 보류합니다.
 - 🟡 개선 권고와 🔵 선택적 제안만 있다면 머지를 권고할 수 있습니다. 표시용 댓글은 승인 근거가 아니며 실제 머지에는 기존 승인 정책과 필수 검사를 적용합니다.
@@ -143,7 +156,9 @@ npm run format:check
 
 격리 환경에서 Prettier를 불러오거나 포맷하는 데 실패하면 게시 전에 중단합니다. rustfmt는 격리 이미지에 없어 CI에서 검사합니다. UI는 npm 의존성 설치 직후 Prettier를 실행하고 Rust는 의존성 다운로드 전에 rustfmt를 실행합니다. 포맷 오류가 발생한 Job에서는 이후 빌드와 테스트를 생략합니다. 포맷만 실패해도 필수 검사는 실패하고 프리뷰 빌드는 생략합니다.
 
-고정된 [엔진의 CI 판정](https://github.com/han41858/ai-dev-workflows/blob/07648ccf1634474b5538646f4fcbfd77c29c69d19c13faad81448b9f06803898/src/pipeline.ts#L80-L91)은 실패를 `ci_failed`로 기록합니다. 모델에 CI 로그를 보내거나 자동 보완을 반복하지 않습니다. 일반 재개는 같은 HEAD의 포맷을 바꾸지 않습니다.
+v3는 [판정 규칙](https://github.com/han41858/ai-dev-workflows/blob/e7df191e99e3908870f3e99c2259a6fd1908cfa0fa45e2475ffb41561d2f1906/docs/v3-decision.md)에 따라 기준 변경과 보류 상태를 먼저 확인합니다. 실패한 검사와 현재 HEAD, 최신 기준이 일치할 때만 해당 실패에 대한 보완을 요청합니다.
+
+v2의 [CI 판정](https://github.com/han41858/ai-dev-workflows/blob/e7df191e99e3908870f3e99c2259a6fd1908cfa0fa45e2475ffb41561d2f1906/src/pipeline.ts#L80-L91)은 실패를 `ci_failed`로 기록합니다. 모델에 CI 로그를 보내거나 자동 보완을 반복하지 않습니다. 일반 재개는 같은 HEAD의 포맷을 바꾸지 않습니다.
 
 1. Actions의 **Prettier 수정 내용 출력** 또는 **rustfmt 검사**에서 차이를 확인합니다. Prettier는 실패한 러너의 작업 복사본에서만 수정 내용을 만듭니다.
 2. 현재 HEAD의 최신 실패 실행 ID와 시도를 `manual_ci_attempt=123456/2` 형식으로 지정하면 기준이 최신이고 요청 한도가 남아 있을 때 Issue당 한 번 추가 수정을 요청할 수 있습니다. 모델은 실패한 Job과 단계 이름을 받습니다. `development_note`에 민감 정보를 뺀 수정 요약을 적습니다. 실패 Job이 없으면 메모가 필수입니다. 새 HEAD는 격리 검사와 독립 리뷰, CI를 다시 거칩니다.
@@ -164,6 +179,8 @@ Issue 상태 댓글과 Actions 실행 요약에서 PR 번호와 HEAD를 먼저 �
 
 모델 요청 한 건의 입력 상한은 900,000바이트이며 응답 한 건의 출력 상한은 32,000토큰입니다. 요청당 제한 시간은 900초입니다. `output_limit`으로 중단되면 마지막 응답의 출력 토큰 수와 작업 범위를 확인합니다.
 
-요청·보완·재시도·처리 시간 상한은 설정의 `limits`에서 관리합니다. 사람 확인이나 중단으로 끝난 실행도 성공으로 표시될 수 있습니다. 로그의 `automation_halt`에서 단계와 사유 코드, 입력 한도(바이트) 또는 출력 한도(토큰)를 확인합니다. Issue 댓글과 실행 요약에서 현재 단계, 승인, 모델 사용량과 중단 사유를 확인합니다. 상태 서명을 수정하거나 예산을 초기화하지 않습니다. [복구 절차](https://github.com/han41858/ai-dev-workflows/blob/07648ccf1634474b5538646f4fcbfd77c29c69d19c13faad81448b9f06803898/docs/troubleshooting.md)를 따릅니다.
+v3는 남은 요청에서 독립 리뷰 1회를 확보합니다. 이슈당 요청은 최대 55회이며 개발 12턴과 리뷰 10턴 한도를 함께 적용합니다. 사용량 응답이 누락돼도 요청 횟수와 입출력 상한은 유지합니다.
+
+요청·보완·재시도·처리 시간 상한은 설정의 `limits`에서 관리합니다. 사람 확인이나 중단으로 끝난 실행도 성공으로 표시될 수 있습니다. 로그의 `automation_halt`에서 단계와 사유 코드, 입력 한도(바이트) 또는 출력 한도(토큰)를 확인합니다. Issue 댓글과 실행 요약에서 현재 단계, 승인, 모델 사용량과 중단 사유를 확인합니다. 상태 서명을 수정하거나 예산을 초기화하지 않습니다. [복구 절차](https://github.com/han41858/ai-dev-workflows/blob/e7df191e99e3908870f3e99c2259a6fd1908cfa0fa45e2475ffb41561d2f1906/docs/troubleshooting.md)를 따릅니다.
 
 GitHub REST 조회에서 응답을 받기 전 연결이 끊기거나 시간 초과가 발생하면 본문 없는 GET에 한해 새 연결로 한 번 재시도합니다. 두 시도는 30초를 공유합니다. 취소된 요청, HTTP 오류 응답, GraphQL 및 쓰기 요청에는 적용하지 않습니다. 첫 요청과 재시도 모두 `User-Agent: ai-dev-workflows`를 사용합니다. 장애가 발생하면 `github_request` 로그에서 경과 시간(`elapsedMs`), 재시도 횟수와 재시도 응답 코드(`httpStatus`)를 확인합니다.

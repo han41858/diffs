@@ -357,6 +357,16 @@ assert.equal(request.steps[1].run, 'node .github/scripts/preview-request.mjs');
 assert.ok(request['timeout-minutes'] > 0);
 const guide = read('docs/ai-development.md');
 const pins = new Set();
+const stages = {
+  'ai-development.yml': {
+    develop: 'select',
+    complete: 'v3-merge',
+    followup: 'v3-followup',
+    legacy: 'complete',
+  },
+  'ai-reconcile.yml': { reconcile: 'mixed-reconcile' },
+  'ai-compatibility.yml': { compatibility: 'check' },
+};
 for (const file of [
   'ai-development.yml',
   'ai-reconcile.yml',
@@ -364,6 +374,10 @@ for (const file of [
 ]) {
   const caller = parse(read('.github/workflows/' + file));
   assert.ok(guide.includes('| `' + file + '` | ' + caller.name + ' |'));
+  assert.deepEqual(
+    Object.keys(caller.jobs).sort(),
+    Object.keys(stages[file]).sort(),
+  );
   for (const [id, job] of Object.entries(caller.jobs)) {
     assert.ok(guide.includes(job.name));
     assert.ok(job['timeout-minutes'] > 0);
@@ -374,6 +388,12 @@ for (const file of [
     assert.match(pin, /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
     pins.add(pin);
     if (id === 'develop') {
+      assert.deepEqual(caller.permissions, {});
+      assert.deepEqual(caller.concurrency, {
+        group: 'ai-issue-${{ github.event.issue.number || inputs.issue }}',
+        queue: 'max',
+      });
+      assert.equal(job.outputs.ready, '${{ steps.develop.outputs.ready }}');
       const inputs = caller.on.workflow_dispatch.inputs;
       assert.equal(inputs.resume.default, false);
       for (const key of [
@@ -381,12 +401,28 @@ for (const file of [
         'review_head',
         'manual_ci_attempt',
         'confirm_sequence',
+        'abandon_reservation',
       ]) {
         assert.equal(inputs[key].type, 'string', key);
         assert.ok(!inputs[key].required, key);
       }
     }
-    if (id === 'complete') {
+    if (id === 'followup') {
+      assert.equal(job.needs, 'complete');
+      assert.equal(job.concurrency, undefined);
+      assert.equal(
+        job.if,
+        "!cancelled() && (needs.complete.result == 'success' || needs.complete.result == 'failure')",
+      );
+    }
+    if (id === 'complete' || id === 'legacy') {
+      const engine = id === 'complete' ? 'v3' : 'v2';
+      assert.equal(job.needs, 'develop');
+      assert.equal(
+        job.if,
+        `needs.develop.outputs.engine == '${engine}' && needs.develop.outputs.ready == 'true'`,
+      );
+
       assert.equal(
         job.concurrency.group,
         'ai-merge-${{ github.event.repository.default_branch }}',
@@ -421,7 +457,8 @@ for (const file of [
           "((github.event.workflow_run.event == 'pull_request' && " +
           "startsWith(github.event.workflow_run.head_branch, 'ai/issue-')) || " +
           '(github.event.workflow_run.head_branch == github.event.repository.default_branch && ' +
-          "github.event.workflow_run.conclusion == 'success'))))",
+          "(github.event.workflow_run.conclusion == 'success' || " +
+          "github.event.workflow_run.conclusion == 'failure')))))",
       );
       assert.deepEqual(caller.permissions, {});
       assert.deepEqual(job.permissions, {
@@ -432,7 +469,6 @@ for (const file of [
         deployments: 'read',
       });
       assert.deepEqual(job.steps, [action]);
-      assert.deepEqual(action.with, { stage: 'reconcile' });
     }
     if (id === 'compatibility') {
       assert.equal(job.environment, undefined);
@@ -444,16 +480,28 @@ for (const file of [
       assert.equal(job.environment, 'ai-development');
       assert.equal(job.permissions.contents, 'read');
     }
-    assert.equal(action.with.stage, id === 'compatibility' ? 'check' : id);
+    assert.deepEqual(action.with, { stage: stages[file][id] });
     const expectedEnv = { GH_TOKEN: '${{ github.token }}' };
     if (id !== 'compatibility') {
       expectedEnv.AI_STATE_KEY = '${{ secrets.AI_STATE_KEY }}';
     }
-    if (id === 'develop' || id === 'complete') {
-      assert.equal(job.permissions.issues, 'write', id);
-      assert.equal(job.permissions['pull-requests'], 'read', id);
+    if (file === 'ai-development.yml') {
+      assert.deepEqual(job.permissions, {
+        contents: 'read',
+        issues: 'write',
+        'pull-requests': 'read',
+        actions: 'read',
+        deployments: 'read',
+      });
+      expectedEnv.AI_GITHUB_TOKEN = '${{ secrets.AI_GITHUB_TOKEN }}';
+    }
+    if (id === 'develop') {
+      assert.equal(job.outputs.engine, '${{ steps.develop.outputs.engine }}');
+      expectedEnv.AI_V3_ENABLED = '${{ vars.AI_V3_ENABLED }}';
+      expectedEnv.AI_V3_NEW_ISSUES = '${{ vars.AI_V3_NEW_ISSUES }}';
+    }
+    if (['develop', 'legacy', 'followup'].includes(id)) {
       Object.assign(expectedEnv, {
-        AI_GITHUB_TOKEN: '${{ secrets.AI_GITHUB_TOKEN }}',
         AI_CODEX_MODEL: '${{ vars.AI_CODEX_MODEL }}',
         AI_CLAUDE_MODEL: '${{ vars.AI_CLAUDE_MODEL }}',
         OPENAI_API_KEY: '${{ secrets.OPENAI_API_KEY }}',
