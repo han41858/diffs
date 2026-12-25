@@ -88,13 +88,15 @@ export function buildTree(rows: Row[], sort?: TreeSort) {
 export function filterTree(
   nodes: Entry[],
   matches: (row: Row) => boolean,
+  keepLeafOnEitherSide: (node: Entry) => boolean = () => false,
 ): Entry[] {
   const result: Entry[] = [];
   for (const node of nodes) {
-    const children = filterTree(node.children, matches);
+    const children = filterTree(node.children, matches, keepLeafOnEitherSide);
     if (
       children.length ||
-      ((!node.children.length || node.error) && matches(node))
+      ((!node.children.length || node.error || keepLeafOnEitherSide(node)) &&
+        matches(node))
     )
       result.push({ ...node, children });
   }

@@ -601,7 +601,76 @@ export async function testCopy(browser, url) {
     assert.equal(await row('src/a').count(), 1);
     assert.equal(await page.getByText('이전 폴더 오류').count(), 0);
     assert.equal(await page.evaluate(() => window.copyMock.scans), 2);
-    console.log('Synthetic Tauri file copy and transfer controls passed');
+    await page.evaluate(() => {
+      const mock = window.copyMock;
+      mock.defer = false;
+      mock.deleted = false;
+      const ipc = window.__TAURI_INTERNALS__;
+      const invoke = ipc.invoke.bind(ipc);
+      ipc.invoke = async (command, args) => {
+        const answer = await invoke(command, args);
+        if (command === 'prepare_copy') {
+          for (const item of answer.files) {
+            if (item.path === 'src' || item.path === 'other') {
+              item.directory = true;
+              item.size = 0;
+            }
+          }
+        }
+        return answer;
+      };
+    });
+    const folder = cell('왼쪽', 'src');
+    const glyph = folder.locator('[data-folder-toggle]');
+    await glyph.click();
+    assert.equal(await row('src').getAttribute('aria-expanded'), 'false');
+    assert.equal(await picked(folder), false);
+    await folder.getByText('src', { exact: true }).click();
+    assert.equal(await picked(folder), true);
+    assert.equal(await row('src').getAttribute('aria-expanded'), 'false');
+    await folder.getByText('src', { exact: true }).dblclick();
+    assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
+    assert.equal(await picked(folder), true);
+    await button('Exclude').click();
+    await page
+      .getByRole('textbox', { name: 'Exclude 패턴' })
+      .fill('src/hidden\nsrc/0-*\nsrc/c');
+    await page.keyboard.press('Escape');
+    await cell('왼쪽', 'src/b').click({ modifiers: ['Shift'] });
+    assert.equal(await picked(folder), true);
+    assert.equal(await picked(cell('왼쪽', 'src/a')), true);
+    await cell('왼쪽', 'src/b').click({ modifiers: ['Control'] });
+    assert.equal(await picked(cell('왼쪽', 'src/b')), false);
+    await folder.press('ArrowLeft');
+    assert.equal(await row('src').getAttribute('aria-expanded'), 'false');
+    await right.click();
+    await dialog.getByText('복사할 파일 1개 · 폴더 1개 · 1 KiB').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.copyMock.calls.at(-1)), {
+      from: '/other-left',
+      to: '/other-right',
+      paths: ['src', 'src/a', 'src/b'],
+    });
+    assert.equal(await dialog.getByRole('checkbox').count(), 1);
+    await overwrite.check();
+    await dialog.getByText('복사할 파일 2개 · 폴더 1개 · 2 KiB').waitFor();
+    await button('취소').click();
+
+    // The right side of 'other' is physically empty despite its left child.
+    await button('Include').click();
+    await page.getByRole('textbox', { name: 'Include 패턴' }).fill('other');
+    await page.keyboard.press('Escape');
+    await cell('오른쪽', 'other').click();
+    await left.click();
+    await dialog.getByText('복사할 파일 0개 · 폴더 1개 · 0 B').waitFor();
+    assert.equal(await dialog.getByRole('checkbox').count(), 0);
+    assert.deepEqual(await page.evaluate(() => window.copyMock.calls.at(-1)), {
+      from: '/other-right',
+      to: '/other-left',
+      paths: ['other'],
+    });
+    assert.equal(await button('복사').isEnabled(), true);
+    await button('취소').click();
+    console.log('Synthetic Tauri file and folder transfer controls passed');
   } finally {
     await page.close();
   }

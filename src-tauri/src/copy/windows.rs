@@ -60,6 +60,10 @@ pub(super) fn compared_revision(path: &Path) -> io::Result<String> {
     revision(&file)
 }
 
+pub(super) fn compared_directory_revision(path: &Path) -> io::Result<String> {
+    revision(&checked(path, true, false)?)
+}
+
 fn checked(path: &Path, dir: bool, writable: bool) -> io::Result<File> {
     let mut options = OpenOptions::new();
     // Pin ancestors without delete sharing. Open the final component itself, never a reparse target.
@@ -126,16 +130,22 @@ impl Dir {
         checked(&self.1.join(name), false, false)
     }
     pub fn remove_file(&self, name: &str, expected: &str) -> io::Result<()> {
+        self.remove(name, expected, false)
+    }
+    pub fn remove_dir(&self, name: &str, expected: &str) -> io::Result<()> {
+        self.remove(name, expected, true)
+    }
+    fn remove(&self, name: &str, expected: &str, directory: bool) -> io::Result<()> {
         const DELETE_ACCESS: u32 = 0x0001_0000;
         let file = OpenOptions::new()
             .access_mode(DELETE_ACCESS | FILE_READ_ATTRIBUTES)
             .share_mode(FILE_SHARE_READ)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
             .open(self.1.join(name))?;
         let metadata = file.metadata()?;
         if metadata.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE) != 0
-            || !metadata.is_file()
-            || revision(&file)? != expected
+            || (if directory { !metadata.is_dir() } else { !metadata.is_file() })
+            || (if directory { id(&file)? } else { revision(&file)? }) != expected
         {
             return Err(super::changed_error());
         }

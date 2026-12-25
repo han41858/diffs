@@ -2,6 +2,7 @@
 //! execution; only a completed sibling temporary file can replace the destination.
 use crate::transfer::{Progress, Transfer};
 use serde::Serialize;
+mod folders;
 mod metadata;
 mod session;
 pub use session::{Confirmation, Copies, Patch};
@@ -96,6 +97,26 @@ pub(crate) fn compared_revision(path: &Path, m: &std::fs::Metadata) -> Option<St
     {
         platform::compared_revision(path).ok()
     }
+}
+
+pub(crate) fn compared_directory_revision(path: &Path, m: &std::fs::Metadata) -> Option<String> {
+    #[cfg(unix)]
+    {
+        let _ = path;
+        Some(platform::revision(m))
+    }
+    #[cfg(windows)]
+    {
+        let _ = m;
+        platform::compared_directory_revision(path).ok()
+    }
+}
+
+fn directory_revision(dir: &Dir) -> io::Result<String> {
+    #[cfg(unix)]
+    return Ok(platform::revision(&dir.0.metadata()?));
+    #[cfg(windows)]
+    platform::revision(&dir.0)
 }
 
 struct Inspection {
@@ -219,23 +240,22 @@ fn copy_one(
     let key = &expected.path;
 
     let mut current = inspect(from, to, key, None)?;
-    // Earlier items in this batch may have created previously missing directories.
-    let matches = |p: &Preview| {
-        p.parents.starts_with(&expected.parents)
-            && p.source_parent == expected.source_parent
-            && p.source_revision == expected.source_revision
-            && p.target_revision == expected.target_revision
-            && p.target == expected.target
+    let matches = |p: &Preview, created: &metadata::Created| {
+        verify_parents(p, expected, created)?;
+        if p.source_parent != expected.source_parent
+            || p.source_revision != expected.source_revision
+            || p.target_revision != expected.target_revision
+            || p.target != expected.target
+        {
+            return Err(changed_error());
+        }
+        Ok(())
     };
-    if !matches(&current.preview) {
-        return Err(changed_error());
-    }
+    matches(&current.preview, created)?;
     if current.destination.is_none() {
         outcome.creating = true;
         current = inspect(from, to, key, Some(created))?;
-        if !matches(&current.preview) {
-            return Err(changed_error());
-        }
+        matches(&current.preview, created)?;
     }
     let Inspection {
         preview,
@@ -282,20 +302,28 @@ fn remove_source(from: &Path, expected: &Preview, copied: &File) -> io::Result<(
     Err(changed_error())
 }
 
-fn execute(
-    from: &Path,
-    to: &Path,
-    moving: bool,
-    items: Vec<Request>,
-    transfer: &mut Transfer<impl FnMut(Progress)>,
-) -> Vec<Outcome> {
-    let mut results = Vec::with_capacity(items.len());
-    let mut created = metadata::Created::default();
-    let mut moves = vec![];
-    for Request { preview, overwrite } in items {
-        let mut item = Outcome {
-            path: preview.path.clone(),
-            target: preview.target.clone(),
+fn ancestors(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/').map(|(i, _)| &path[..i])
+}
+
+fn verify_parents(current: &Preview, expected: &Preview, created: &metadata::Created) -> io::Result<()> {
+    if !current.parents.starts_with(&expected.parents) {
+        return Err(changed_error());
+    }
+    // Missing ancestors may have appeared only through this batch's mkdirs.
+    for (path, identity) in ancestors(&current.target).zip(current.parents.iter().skip(2)).skip(expected.parents.len() - 2) {
+        if !created.contains(path, identity)? {
+            return Err(changed_error());
+        }
+    }
+    Ok(())
+}
+
+impl Outcome {
+    fn new(path: &str, target: &str) -> Self {
+        Self {
+            path: path.into(),
+            target: target.into(),
             creating: false,
             changed: false,
             published: false,
@@ -304,11 +332,70 @@ fn execute(
             revisions: None,
             status: "skipped",
             error: None,
-        };
+        }
+    }
+
+    fn fail(&mut self, error: io::Error) {
+        if error.kind() == ErrorKind::Interrupted {
+            self.status = "cancelled";
+        } else {
+            self.status = "failed";
+            self.changed = external_change(&error);
+            self.error = Some(describe_error(error));
+        }
+    }
+}
+
+fn execute(
+    from: &Path,
+    to: &Path,
+    moving: bool,
+    items: Vec<Request>,
+    folders: &[folders::Folder],
+    rejected: &std::collections::HashSet<String>,
+    transfer: &mut Transfer<impl FnMut(Progress)>,
+) -> (Vec<Outcome>, Vec<String>) {
+    use std::collections::HashSet;
+    let mut results = Vec::with_capacity(items.len() + folders.len());
+    let mut created = metadata::Created::default();
+    let mut moves = vec![];
+    let mut failed_folders = HashSet::new();
+    let blocked = |path: &str, failed: &HashSet<String>| {
+        if ancestors(path).any(|p| failed.contains(p)) {
+            return Err(invalid("상위 폴더의 전송에 실패했습니다."));
+        }
+        Ok(())
+    };
+    // Parents precede children. No source removals take place during this pass.
+    for folder in folders {
+        let mut item = Outcome::new(&folder.path, &folder.target);
+        let result = transfer.checkpoint().and_then(|_| {
+            transfer.begin(&folder.path);
+            transfer.checkpoint()?;
+            blocked(&folder.path, &failed_folders)?;
+            item.creating = folder.target_revision.is_none();
+            folder.apply(from, to, &mut created)
+        });
+        match result {
+            Ok(published) => {
+                item.published = published;
+                item.status = "copied";
+                transfer.commit(&folder.path, 0);
+            }
+            Err(error) => {
+                item.fail(error);
+                failed_folders.insert(folder.path.clone());
+            }
+        }
+        results.push(item);
+    }
+    for Request { preview, overwrite } in items {
+        let mut item = Outcome::new(&preview.path, &preview.target);
         if preview.target_revision.is_none() || overwrite {
             let result = transfer.checkpoint().and_then(|_| {
                 transfer.begin(&preview.path);
                 transfer.checkpoint()?;
+                blocked(&preview.path, &failed_folders)?;
                 copy_one(from, to, &preview, &mut created, &mut item, transfer)
             });
             match result {
@@ -324,16 +411,11 @@ fn execute(
                         if created.contains_parent(&item.target) {
                             moves.push((results.len(), preview));
                         } else {
-                            finish_move(from, to, &preview, &mut item, transfer);
+                            finish_move(from, to, &preview, &created, &mut item, transfer);
                         }
                     }
                 }
-                Err(e) if e.kind() == ErrorKind::Interrupted => item.status = "cancelled",
-                Err(e) => {
-                    item.status = "failed";
-                    item.changed = external_change(&e);
-                    item.error = Some(describe_error(e));
-                }
+                Err(error) => item.fail(error),
             }
         }
         results.push(item);
@@ -346,29 +428,66 @@ fn execute(
     // Publishing is not move success. Check both files again after folder finalization.
     for (index, expected) in moves {
         let item = &mut results[index];
-        if item.status == "failed" {
-            continue;
+        if item.status != "failed" {
+            finish_move(from, to, &expected, &created, item, transfer);
         }
-        finish_move(from, to, &expected, item, transfer);
     }
-    results
+    if moving {
+        let mut retain: HashSet<String> = rejected
+            .iter()
+            .map(String::as_str)
+            .chain(
+                results[folders.len()..]
+                    .iter()
+                    .filter(|item| item.status != "moved")
+                    .map(|item| item.path.as_str()),
+            )
+            .flat_map(ancestors)
+            .map(str::to_owned)
+            .collect();
+        for (folder, item) in folders.iter().zip(&mut results).rev() {
+            if item.status == "copied" {
+                let checked = transfer.checkpoint();
+                if checked.is_ok() && retain.contains(&folder.path) {
+                    item.status = "skipped";
+                } else {
+                    match checked.and_then(|_| folder.remove_source(from, to, &created)) {
+                        Ok(()) => {
+                            item.status = "moved";
+                            item.published = true;
+                        }
+                        Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => item.status = "skipped",
+                        Err(e) => item.fail(e),
+                    }
+                }
+                if item.status == "skipped" {
+                    item.notes.push("원본 폴더에 전송하지 않은 항목이 있어 폴더를 유지했습니다.".into());
+                }
+            }
+            if item.status != "moved" {
+                retain.extend(ancestors(&folder.path).map(str::to_owned));
+            }
+        }
+    }
+    (results, created.paths().cloned().collect())
 }
 
 fn finish_move(
     from: &Path,
     to: &Path,
     expected: &Preview,
+    created: &metadata::Created,
     item: &mut Outcome,
     transfer: &mut Transfer<impl FnMut(Progress)>,
 ) {
     let result = (|| {
         transfer.checkpoint()?;
         let current = inspect(from, to, &expected.path, None)?;
+        verify_parents(&current.preview, expected, created)?;
         let revisions = item.revisions.as_ref().ok_or_else(changed_error)?;
         if current.preview.target != expected.target
             || current.preview.target_revision.as_ref() != Some(&revisions[1])
             || current.preview.source_revision != expected.source_revision
-            || !current.preview.parents.starts_with(&expected.parents)
         {
             return Err(changed_error());
         }

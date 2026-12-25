@@ -1,4 +1,4 @@
-use super::{execute, inspect, Outcome, Preview, Request};
+use super::{ancestors, execute, folders::Folder, inspect, Outcome, Preview, Request};
 use crate::comparison::{CompareRequest, CompareSessions, Comparison, ComparisonResult};
 mod refresh;
 pub use refresh::Patch;
@@ -22,17 +22,22 @@ pub struct Choice {
     pub exists: bool,
     pub size: u64,
     pub error: Option<String>,
+    pub directory: bool,
+    pub parents: Vec<String>,
 }
 
 struct Side {
     root: PathBuf,
     identity: Option<String>,
     entries: HashMap<String, Option<String>>,
+    directories: HashMap<String, Option<String>>,
 }
 struct Pending {
     source: usize,
     moving: bool,
     items: Vec<Preview>,
+    folders: Vec<Folder>,
+    rejected: HashSet<String>,
 }
 
 // Keep the compared paths and revisions in Rust. The webview can approve overwrites
@@ -55,16 +60,32 @@ fn comparison_pair(left: &Path, right: &Path) -> [Side; 2] {
             .and_then(|dir| super::id(&dir.0))
             .ok(),
         entries: HashMap::new(),
+        directories: HashMap::new(),
     })
+}
+
+fn record_row(pair: &mut [Side; 2], first: usize, key: &str, row: Option<&crate::Row>) {
+    for (side, index) in [(0, first), (1, 1 - first)] {
+        let baseline = &mut pair[index];
+        let info = row.and_then(|r| [&r.left, &r.right][side].as_ref());
+        if let Some(info) = info {
+            baseline.entries.insert(key.into(), info.revision.clone());
+        } else {
+            baseline.entries.remove(key);
+        }
+        if let Some(dir) = row.filter(|r| [r.left_dir, r.right_dir][side]) {
+            baseline
+                .directories
+                .insert(key.into(), dir.directory_revisions[side].clone());
+        } else {
+            baseline.directories.remove(key);
+        }
+    }
 }
 
 fn record_rows(pair: &mut [Side; 2], rows: &[crate::Row]) {
     for row in rows {
-        for (side, info) in pair.iter_mut().zip([&row.left, &row.right]) {
-            if let Some(info) = info {
-                side.entries.insert(row.path.clone(), info.revision.clone());
-            }
-        }
+        record_row(pair, 0, &row.path, Some(row));
     }
 }
 
@@ -159,25 +180,42 @@ impl Copies {
         } else {
             return Err(stale.into());
         };
+        let src = &pair[source];
+        let dest = &pair[1 - source];
         let mut items = vec![];
+        let mut folders = vec![];
         let mut seen = HashSet::new();
         let mut files = Vec::new();
         for path in paths.into_iter().filter(|k| seen.insert(k.clone())) {
             let mut choice = Choice {
+                directory: src.directories.contains_key(&path),
                 target: path.clone(),
                 path,
                 changed: false,
                 exists: false,
                 size: 0,
                 error: None,
+                parents: vec![],
             };
-            match check_file(&pair[source], &pair[1 - source], &mut choice) {
-                Ok(preview) => {
-                    choice.exists = preview.target_revision.is_some();
-                    choice.size = preview.size;
-                    items.push(preview);
+            if choice.directory {
+                match check_folder(src, dest, &mut choice) {
+                    Ok(folder) => {
+                        choice.exists = folder.target_revision.is_some();
+                        choice.parents = missing_parents(&choice.target, folder.target_ids.len() - 1);
+                        folders.push(folder);
+                    }
+                    Err(error) => choice.error = Some(error),
                 }
-                Err(error) => choice.error = Some(error),
+            } else {
+                match check_file(src, dest, &mut choice) {
+                    Ok(preview) => {
+                        choice.exists = preview.target_revision.is_some();
+                        choice.size = preview.size;
+                        choice.parents = missing_parents(&choice.target, preview.parents.len() - 2);
+                        items.push(preview);
+                    }
+                    Err(error) => choice.error = Some(error),
+                }
             }
             if choice.changed {
                 self.affected
@@ -185,10 +223,29 @@ impl Copies {
             }
             files.push(choice);
         }
+        let failed_folders: HashSet<_> = files
+            .iter()
+            .filter(|entry| entry.directory && entry.error.is_some())
+            .map(|entry| entry.path.clone())
+            .collect();
+        let mut rejected = HashSet::new();
+        for choice in &mut files {
+            if choice.error.is_none() && ancestors(&choice.path).any(|p| failed_folders.contains(p)) {
+                choice.error = Some("상위 폴더의 전송 경로를 확인할 수 없습니다.".into());
+            }
+            if choice.error.is_some() {
+                rejected.insert(choice.path.clone());
+            }
+        }
+        items.retain(|item| !rejected.contains(&item.path));
+        folders.retain(|item| !rejected.contains(&item.path));
+        folders.sort_unstable_by(|a, b| a.path.cmp(&b.path));
         self.pending = Some(Pending {
             source,
             moving,
             items,
+            folders,
+            rejected,
         });
         Ok(Confirmation {
             id: self.serial,
@@ -212,6 +269,8 @@ impl Copies {
             source,
             moving,
             items,
+            folders,
+            rejected,
         } = self.pending.take().ok_or(stale)?;
         let pair = self.pair.as_ref().ok_or(stale)?;
         // Retire in-flight verdicts. Only the patch can reopen the untouched
@@ -224,13 +283,16 @@ impl Copies {
                 preview,
             })
             .collect();
-        let results = execute(
+        let (results, created) = execute(
             &pair[source].root,
             &pair[1 - source].root,
             moving,
             requests,
+            &folders,
+            &rejected,
             &mut transfer,
         );
+        self.affected.extend(created);
         for item in &results {
             if let Some(mut revisions) = item.revisions.clone() {
                 if item.path == item.target {
@@ -244,13 +306,38 @@ impl Copies {
                 self.affected
                     .extend([item.path.clone(), item.target.clone()]);
             } else if item.creating {
-                if let Some((parent, _)) = item.target.rsplit_once('/') {
-                    self.affected.insert(parent.to_owned());
-                }
+                self.affected.insert(item.target.clone());
             }
         }
         Ok(results)
     }
+}
+
+fn missing_parents(path: &str, present: usize) -> Vec<String> {
+    ancestors(path).skip(present).map(str::to_owned).collect()
+}
+
+fn check_folder(src: &Side, dest: &Side, choice: &mut Choice) -> Result<Folder, String> {
+    let folder = Folder::inspect(&src.root, &dest.root, &choice.path).map_err(|e| {
+        choice.changed = super::external_change(&e);
+        super::describe_error(e)
+    })?;
+    choice.target = folder.target.clone();
+    let destination_matches = match dest.directories.get(&folder.target) {
+        Some(Some(revision)) => folder.target_revision.as_ref() == Some(revision),
+        Some(None) => false,
+        None => folder.target_revision.is_none() && !dest.entries.contains_key(&folder.target),
+    };
+    if src.identity.as_ref() != folder.source_ids.first()
+        || dest.identity.as_ref() != folder.target_ids.first()
+        || src.directories.get(&folder.path).and_then(Option::as_ref)
+            != Some(&folder.source_revision)
+        || !destination_matches
+    {
+        choice.changed = true;
+        return Err("비교 이후 폴더가 변경되었습니다.".into());
+    }
+    Ok(folder)
 }
 
 fn check_file(src: &Side, dest: &Side, choice: &mut Choice) -> Result<Preview, String> {

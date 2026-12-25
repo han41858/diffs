@@ -24,14 +24,21 @@ type Choice = {
   path: string;
   target: string;
   exists: boolean;
+  directory?: boolean;
+  parents?: string[];
   changed?: boolean;
   error?: string;
 };
 type Plan = { id: number; files: Choice[] };
 export type Selection = { side: 'left' | 'right'; paths: Set<string> };
 
+const conflict = (item: Choice) => item.exists && !item.directory;
+
 export default function CopyTools({
   selection,
+  targets,
+  recursive,
+  filtering,
   roots,
   swapped,
   busy,
@@ -43,6 +50,9 @@ export default function CopyTools({
   onPrepareChange,
 }: {
   selection: Selection;
+  targets: string[];
+  recursive: boolean;
+  filtering: boolean;
   roots: [string, string];
   swapped: boolean;
   busy: boolean;
@@ -57,6 +67,9 @@ export default function CopyTools({
   const [request, setRequest] = useState<{
     action: '복사' | '이동';
     paths: string[];
+    selected: string[];
+    recursive: boolean;
+    filtering: boolean;
   }>();
   const operation = request?.action;
   const [transfer, setTransfer] = useState<{
@@ -64,6 +77,7 @@ export default function CopyTools({
     total: number;
     count: number;
     moving: boolean;
+    includesFolders: boolean;
     progress?: Progress;
   }>();
   const [error, setError] = useState('');
@@ -74,16 +88,23 @@ export default function CopyTools({
   const [overwrite, setOverwrite] = useState(new Set<string>());
   const overwritePrefix = useId();
   const conflicts =
-    plan?.files.filter((file) => file.exists && !file.error) ?? [];
+    plan?.files.filter((item) => conflict(item) && !item.error) ?? [];
   const hasConflicts = conflicts.length > 0;
-  let count = 0;
-  let total = 0;
-  for (const file of plan?.files ?? []) {
-    if (file.error || (file.exists && !overwrite.has(file.path))) continue;
-    count++;
-    // Charge each full write without assuming any earlier space was freed.
-    total += file.size;
-  }
+  const ready =
+    plan?.files.filter(
+      (item) => !item.error && (!conflict(item) || overwrite.has(item.path)),
+    ) ?? [];
+  const directories = new Set(
+    ready.filter((item) => item.directory).map((item) => item.target),
+  );
+  const implicit = [
+    ...new Set(ready.flatMap((item) => item.parents ?? [])),
+  ].filter((path) => !directories.has(path));
+  const folderCount = ready.filter((item) => item.directory).length;
+  const count = ready.length;
+  const fileCount = count - folderCount;
+  // Charge each full write without assuming any earlier space was freed.
+  const total = ready.reduce((sum, item) => sum + item.size, 0);
   const overLimit = available != null && total > available;
   const [amount, unit] = capacityParts(total);
   const left = selection.side === 'left';
@@ -163,7 +184,7 @@ export default function CopyTools({
     const approved = [...overwrite];
     onTransferChange(true);
     setReport(undefined);
-    setTransfer({ id, total, count, moving });
+    setTransfer({ id, total, count, moving, includesFolders: folderCount > 0 });
     close();
     restoreFocus();
     const progress = new Channel<Progress>((update) => {
@@ -227,7 +248,13 @@ export default function CopyTools({
                 aria-label={name}
                 onClick={() => {
                   onPrepareChange(true);
-                  setRequest({ action, paths: [...selection.paths] });
+                  setRequest({
+                    action,
+                    paths: targets,
+                    selected: [...selection.paths],
+                    recursive,
+                    filtering,
+                  });
                 }}
               >
                 {destinationRight ? `${action} →` : `← ${action}`}
@@ -257,7 +284,9 @@ export default function CopyTools({
           cancel();
         }}
       >
-        <h2 id="copy-title">파일 {operation} 확인</h2>
+        <h2 id="copy-title">
+          {request?.recursive ? '파일·폴더' : '파일'} {operation} 확인
+        </h2>
         <div className="copy-paths">
           <p>
             <FolderOutput size={16} aria-hidden="true" />
@@ -268,13 +297,30 @@ export default function CopyTools({
             대상 폴더 <bdi>{to}</bdi>
           </p>
           {moving && <p>이동에 성공한 파일은 출발 폴더에서 제거됩니다.</p>}
+          {moving && request?.recursive && (
+            <p>전송을 마친 뒤 비어 있는 원본 폴더만 제거합니다.</p>
+          )}
         </div>
         {request && (
           <>
+            {(request.recursive || request.filtering) && (
+              <p>
+                선택 {request.selected.length}개:{' '}
+                <bdi>{request.selected.join(', ')}</bdi>
+                <br />
+                {request.filtering
+                  ? '현재 필터에 해당하는 항목만'
+                  : '필터 제한 없음'}
+                {request.recursive &&
+                  ' · 접힌 하위 항목과 해당 범위의 빈 폴더 포함'}
+              </p>
+            )}
             {error ? (
               <p role="alert">{error}</p>
             ) : !plan ? (
-              <p role="status">파일 확인 중…</p>
+              <p role="status">
+                {request.recursive ? '항목' : '파일'} 확인 중…
+              </p>
             ) : (
               <>
                 {hasConflicts && (
@@ -300,14 +346,16 @@ export default function CopyTools({
                     <thead>
                       <tr>
                         {hasConflicts && <th scope="col">덮어쓰기</th>}
-                        <th scope="col">파일</th>
+                        <th scope="col">
+                          {request.recursive ? '항목' : '파일'}
+                        </th>
                       </tr>
                     </thead>
                     <tbody>
                       {plan.files.map((file, index) => {
-                        const { path, target, exists, error } = file;
+                        const { path, target, exists, error, directory } = file;
                         const checkboxId =
-                          exists && !error
+                          conflict(file) && !error
                             ? `${overwritePrefix}-${index}`
                             : undefined;
                         const names = (
@@ -352,6 +400,10 @@ export default function CopyTools({
                                   {file.changed && '파일 변경 감지 · '}
                                   {error}
                                 </small>
+                              ) : directory ? (
+                                <small>
+                                  {exists ? '기존 폴더 사용' : '새 폴더'}
+                                </small>
                               ) : (
                                 !exists && <small>새 파일</small>
                               )}
@@ -362,6 +414,18 @@ export default function CopyTools({
                     </tbody>
                   </table>
                 </div>
+                {implicit.length > 0 && (
+                  <details>
+                    <summary>자동 생성할 상위 폴더 {implicit.length}개</summary>
+                    <ul>
+                      {implicit.map((path) => (
+                        <li key={path}>
+                          <bdi>{path}</bdi>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
               </>
             )}
             <footer>
@@ -370,10 +434,11 @@ export default function CopyTools({
                   <>
                     <span>
                       {count === 0 ? (
-                        `${operation}할 파일 없음`
+                        `${operation}할 ${request.recursive ? '항목' : '파일'} 없음`
                       ) : (
                         <>
-                          {`${operation}할 파일 ${count}개 · `}
+                          {`${operation}할 파일 ${fileCount}개 · `}
+                          {request.recursive && `폴더 ${folderCount}개 · `}
                           <span
                             className="copy-size-number"
                             data-over-limit={overLimit || undefined}

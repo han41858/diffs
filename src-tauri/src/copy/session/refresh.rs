@@ -1,5 +1,5 @@
-use super::{Copies, Side};
-use crate::copy::{actual, id, revision, validate, Dir};
+use super::{record_row, Copies, Side};
+use crate::copy::{actual, directory_revision, id, revision, validate, Dir};
 use crate::{file_info, row_status, same_bytes, Info, Row};
 use serde::Serialize;
 use std::{
@@ -19,7 +19,7 @@ pub struct Patch {
 
 enum Entry {
     Missing,
-    Folder,
+    Folder(Dir),
     File(File),
 }
 
@@ -51,7 +51,7 @@ impl Side {
                 }
             }
         }
-        Ok(Entry::Folder)
+        Ok(Entry::Folder(dir))
     }
 }
 
@@ -78,8 +78,12 @@ fn read_row(
     }
     let mut row = Row {
         path: key.into(),
-        left_dir: matches!(left, Entry::Folder),
-        right_dir: matches!(right, Entry::Folder),
+        left_dir: matches!(left, Entry::Folder(_)),
+        right_dir: matches!(right, Entry::Folder(_)),
+        directory_revisions: [&left, &right].map(|entry| match entry {
+            Entry::Folder(dir) => directory_revision(dir).ok(),
+            _ => None,
+        }),
         left: left.info()?,
         right: right.info()?,
         status: "error",
@@ -141,17 +145,7 @@ impl Copies {
                     continue;
                 }
             };
-            for (index, info) in [
-                (first, row.as_ref().and_then(|r| r.left.as_ref())),
-                (1 - first, row.as_ref().and_then(|r| r.right.as_ref())),
-            ] {
-                let entries = &mut pair[index].entries;
-                if let Some(info) = info {
-                    entries.insert(key.clone(), info.revision.clone());
-                } else {
-                    entries.remove(&key);
-                }
-            }
+            record_row(pair, first, &key, row.as_ref());
             if let Some(row) = row {
                 patch.rows.push(row);
             } else {

@@ -811,3 +811,105 @@ fn cancel_move_before_new_folder_finalization_keeps_both_files() {
     }
     assert!(a.join("later").exists() && !b.join("later").exists());
 }
+
+#[test]
+fn scoped_folder_move_updates_every_path_and_retains_unapproved_content() {
+    let (_tmp, a, b) = pair();
+    fs::create_dir_all(a.join("tree/deep/empty")).unwrap();
+    fs::create_dir(b.join("tree")).unwrap();
+    for path in ["tree/deep/file", "tree/excluded", "tree/conflict"] {
+        fs::write(a.join(path), "source").unwrap();
+    }
+    fs::write(b.join("tree/conflict"), "target").unwrap();
+    let modified = fs::metadata(a.join("tree/deep/empty"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let mut copies = Copies::default();
+    copies.compare(&a, &b).unwrap();
+    let plan = copies
+        .prepare_transfer(
+            &a,
+            &b,
+            [
+                "tree/deep/file",
+                "tree",
+                "tree/deep/empty",
+                "tree/deep",
+                "tree/deep/file",
+                "tree/conflict",
+            ]
+            .map(String::from)
+            .to_vec(),
+            true,
+        )
+        .unwrap();
+    assert_eq!(plan.files.len(), 5);
+    assert_eq!(plan.files.iter().filter(|item| item.directory).count(), 3);
+    assert!(plan.files.iter().all(|item| item.error.is_none()));
+    let result = copies
+        .execute(plan.id, set(&[]), &Control::default(), |_| {})
+        .unwrap();
+    assert_eq!(result.iter().filter(|item| item.status == "moved").count(), 3);
+    assert_eq!(fs::read(a.join("tree/excluded")).unwrap(), b"source");
+    assert!(!b.join("tree/excluded").exists());
+    assert_eq!(fs::read(a.join("tree/conflict")).unwrap(), b"source");
+    assert_eq!(fs::read(b.join("tree/conflict")).unwrap(), b"target");
+    assert!(!a.join("tree/deep").exists());
+    assert_eq!(fs::read(b.join("tree/deep/file")).unwrap(), b"source");
+    assert_eq!(
+        fs::metadata(b.join("tree/deep/empty")).unwrap().modified().unwrap(),
+        modified
+    );
+    let patch = copies.refresh_transfer(plan.id, &a, &b).unwrap();
+    assert!(patch.errors.is_empty());
+    assert_eq!(
+        patch.rows.iter().map(|row| row.path.as_str()).collect::<Vec<_>>(),
+        ["tree", "tree/deep", "tree/deep/empty", "tree/deep/file"]
+    );
+    // Reuse the patched baseline in the opposite direction. Only the nested
+    // empty folder is selected; its missing parent is implicitly created.
+    let reverse = copies
+        .prepare(&b, &a, vec!["tree/deep/empty".into()])
+        .unwrap();
+    assert_eq!(reverse.files[0].error, None);
+    assert_eq!(reverse.files[0].parents, ["tree/deep"]);
+    assert_eq!(
+        copies.execute(reverse.id, set(&[]), &Control::default(), |_| {}).unwrap()[0].status,
+        "copied"
+    );
+    assert!(a.join("tree/deep/empty").is_dir());
+    assert!(!a.join("tree/deep/file").exists());
+}
+
+#[test]
+fn cancelled_folder_move_and_replaced_source_preserve_originals() {
+    let (_tmp, a, b) = pair();
+    fs::create_dir_all(a.join("dir/empty")).unwrap();
+    fs::write(a.join("dir/file"), "original").unwrap();
+    let mut copies = Copies::default();
+    let id = move_plan(&mut copies, &a, &b, &["dir", "dir/empty", "dir/file"]);
+    let control = Control::default();
+    let output = copies
+        .execute(id, set(&[]), &control, |p| {
+            if p.path == "dir/file" {
+                control.change(id, Action::Cancel).unwrap();
+            }
+        })
+        .unwrap();
+    assert!(output.iter().all(|item| item.status == "cancelled"));
+    assert!(a.join("dir/empty").is_dir() && b.join("dir/empty").is_dir());
+    assert_eq!(fs::read(a.join("dir/file")).unwrap(), b"original");
+    assert!(!b.join("dir/file").exists());
+
+    let id = move_plan(&mut copies, &a, &b, &["dir", "dir/empty", "dir/file"]);
+    fs::rename(a.join("dir"), a.join("saved")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(a.join("saved"), a.join("dir")).unwrap();
+    #[cfg(windows)]
+    fs::create_dir(a.join("dir")).unwrap();
+    let output = copies.execute(id, set(&[]), &Control::default(), |_| {}).unwrap();
+    assert!(output.iter().all(|item| item.status == "failed"));
+    assert_eq!(fs::read(a.join("saved/file")).unwrap(), b"original");
+    assert!(!b.join("dir/file").exists());
+}

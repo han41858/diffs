@@ -6,7 +6,7 @@ use serde::Serialize;
 mod image;
 pub use image::{read_image, read_image_file};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Read},
     path::Path,
@@ -42,6 +42,8 @@ pub struct Row {
     pub path: String,
     pub left_dir: bool,
     pub right_dir: bool,
+    #[serde(skip)]
+    directory_revisions: [Option<String>; 2],
     pub left: Option<Info>,
     pub right: Option<Info>,
     pub status: &'static str,
@@ -126,7 +128,7 @@ fn scan(
     root: &Path,
     dir: &Path,
     files: &mut BTreeSet<String>,
-    dirs: &mut BTreeSet<String>,
+    dirs: &mut BTreeMap<String, Option<String>>,
     checkpoint: &impl Fn() -> io::Result<()>,
 ) -> Result<(), String> {
     // Fail the scan as a whole if directory membership is unknown.
@@ -141,12 +143,16 @@ fn scan(
             .unwrap()
             .to_str()
             .ok_or("UTF-8 경로가 아닙니다.")?;
-        if entry.file_type().map_err(fail)?.is_dir() && !reparse(&entry.metadata().map_err(fail)?) {
-            dirs.insert(relative.replace(std::path::MAIN_SEPARATOR, "/"));
-            scan(root, &path, files, dirs, checkpoint)?;
-        } else {
-            files.insert(relative.replace(std::path::MAIN_SEPARATOR, "/"));
+        let key = relative.replace(std::path::MAIN_SEPARATOR, "/");
+        if entry.file_type().map_err(fail)?.is_dir() {
+            let metadata = entry.metadata().map_err(fail)?;
+            if metadata.is_dir() && !reparse(&metadata) {
+                dirs.insert(key, copy::compared_directory_revision(&path, &metadata));
+                scan(root, &path, files, dirs, checkpoint)?;
+                continue;
+            }
         }
+        files.insert(key);
     }
     Ok(())
 }
@@ -214,8 +220,8 @@ fn metadata_rows(
 ) -> Result<Vec<Row>, String> {
     let mut a = BTreeSet::new();
     let mut b = BTreeSet::new();
-    let mut left_dirs = BTreeSet::new();
-    let mut right_dirs = BTreeSet::new();
+    let mut left_dirs = BTreeMap::new();
+    let mut right_dirs = BTreeMap::new();
     for (root, files, dirs) in [
         (left, &mut a, &mut left_dirs),
         (right, &mut b, &mut right_dirs),
@@ -225,7 +231,11 @@ fn metadata_rows(
         }
         scan(root, root, files, dirs, checkpoint)?;
     }
-    let paths: BTreeSet<_> = a.union(&b).chain(left_dirs.union(&right_dirs)).collect();
+    let paths: BTreeSet<_> = a
+        .union(&b)
+        .chain(left_dirs.keys())
+        .chain(right_dirs.keys())
+        .collect();
     paths
         .into_iter()
         .map(|key| {
@@ -234,8 +244,12 @@ fn metadata_rows(
             let y = right.join(key);
             let mut row = Row {
                 path: key.clone(),
-                left_dir: left_dirs.contains(key),
-                right_dir: right_dirs.contains(key),
+                left_dir: left_dirs.contains_key(key),
+                right_dir: right_dirs.contains_key(key),
+                directory_revisions: [
+                    left_dirs.get(key).cloned().flatten(),
+                    right_dirs.get(key).cloned().flatten(),
+                ],
                 left: None,
                 right: None,
                 status: "error",
