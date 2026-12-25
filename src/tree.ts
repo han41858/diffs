@@ -152,19 +152,36 @@ export function buildTree(
 export function filterTree(
   nodes: Entry[],
   matches: (row: Row) => boolean,
-  keepLeafOnEitherSide: (node: Entry) => boolean = () => false,
+  keepLeafOnEitherSide?: (node: Entry) => boolean,
 ): Entry[] {
-  const result: Entry[] = [];
-  for (const node of nodes) {
-    const children = filterTree(node.children, matches, keepLeafOnEitherSide);
-    if (
-      children.length ||
-      ((!node.children.length || node.error || keepLeafOnEitherSide(node)) &&
-        matches(node))
-    )
-      result.push({ ...node, children });
+  const work = filterTreeSteps(nodes, matches, keepLeafOnEitherSide);
+  for (let step = work.next(); ; step = work.next()) {
+    if (step.done) return step.value;
   }
-  return result;
+}
+
+export function* filterTreeSteps(
+  nodes: Entry[],
+  matches: (row: Row) => boolean,
+  keepLeafOnEitherSide: (node: Entry) => boolean = () => false,
+): Generator<void, Entry[]> {
+  let operations = 0;
+  function* visit(group: Entry[]): Generator<void, Entry[]> {
+    const result: Entry[] = [];
+    for (const node of group) {
+      if (++operations % 256 === 0) yield;
+      const children = yield* visit(node.children);
+      if (++operations % 256 === 0) yield;
+      if (
+        children.length ||
+        ((!node.children.length || node.error || keepLeafOnEitherSide(node)) &&
+          matches(node))
+      )
+        result.push({ ...node, children });
+    }
+    return result;
+  }
+  return yield* visit(nodes);
 }
 
 export function visibleRows(

@@ -1,5 +1,6 @@
 import {
   lazy,
+  startTransition,
   Suspense,
   useState,
   useEffect,
@@ -27,7 +28,6 @@ import {
   ArrowLeft,
   X,
 } from 'lucide-react';
-import match from 'picomatch';
 import {
   cancelComparison,
   fileName,
@@ -60,12 +60,12 @@ import { capacity, spaceLabel } from './TransferProgress';
 import ImageView from './ImageView';
 import { imageType } from './image-format';
 import {
-  buildTree,
-  filterTree,
-  visibleRows,
-  type Entry,
-  type TreeSort,
-} from './tree';
+  filterFolder,
+  hasFilter,
+  scheduleFolderFilter,
+  type FilterInput,
+} from './folder-filter';
+import { buildTree, visibleRows, type Entry, type TreeSort } from './tree';
 import {
   defaultSettings,
   loadRecent,
@@ -266,8 +266,8 @@ function StatusFilter({
               aria-checked={id === mode}
               tabIndex={-1}
               onClick={() => {
-                if (id !== mode) onChange(id);
                 close();
+                if (id !== mode) onChange(id);
               }}
               onKeyDown={(event) => {
                 if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')
@@ -520,7 +520,7 @@ function Listing({
     action: 'single' | 'toggle' | 'range',
   ) {
     cancelCollapse();
-    if (busy) return;
+    if (busy || filterPending) return;
     select(row.path);
     const sameSide = selection.side === side;
     if (action === 'range' && sameSide && anchor.current) {
@@ -662,12 +662,6 @@ function Listing({
     [busy, capturePosition, refresh, transferring],
   );
 
-  useLayoutEffect(() => {
-    const restore = restoreRefreshPosition.current;
-    restoreRefreshPosition.current = null;
-    restore?.();
-  }, [rows]);
-
   useEffect(() => {
     if (!active || !native) return;
     const mac = navigator.platform.startsWith('Mac');
@@ -703,7 +697,7 @@ function Listing({
   }, [active]);
   function openRow(row: Row, trigger: HTMLElement) {
     cancelCollapse();
-    if (busy || transferring) return;
+    if (filterPending || busy || transferring) return;
     detailTrigger.current = trigger;
     if (list.current) {
       scroll.current = {
@@ -749,20 +743,17 @@ function Listing({
   useEffect(() => {
     selectedRow.current?.scrollIntoView({ block: 'nearest' });
   }, []);
-  const [collapsed, setCollapsed] = useState(new Set<string>());
-  const includes = useMemo(() => nonBlankPatterns(include), [include]);
-  const excludes = useMemo(() => nonBlankPatterns(exclude), [exclude]);
-  const filtering =
-    filterMode !== 'all' || includes.length > 0 || excludes.length > 0;
-  useEffect(() => {
-    setCollapsed(new Set());
-  }, [filterMode, include, exclude]);
-  function expanded(node: Entry) {
-    return filtering ? !collapsed.has(node.path) : open.has(node.path);
-  }
+  const criteria = useMemo(
+    () => ({
+      mode: filterMode,
+      include: nonBlankPatterns(include),
+      exclude: nonBlankPatterns(exclude),
+    }),
+    [filterMode, include, exclude],
+  );
+  const filtering = hasFilter(criteria);
   function toggle(path: string) {
-    const update = filtering ? setCollapsed : setOpen;
-    update((prev) => {
+    setOpen((prev) => {
       const next = new Set(prev);
       if (next.has(path)) next.delete(path);
       else next.add(path);
@@ -787,28 +778,40 @@ function Listing({
     }
     return paths;
   }, [tree, partial]);
+  const filterInput = useMemo(
+    () => ({ criteria, tree, empty, partial }),
+    [criteria, tree, empty, partial],
+  );
+  const [initialCriteria] = useState(criteria);
+  const [completion, setCompletion] = useState<{
+    input: FilterInput;
+    result: Entry[] | null;
+  }>();
+  const filterPending =
+    (completion?.input.criteria ?? initialCriteria) !== criteria;
+  const displayed = useRef<Entry[] | null>(null);
   const filtered = useMemo(() => {
-    if (!filtering) return tree;
-    try {
-      const options = { dot: true, strictBrackets: true, nonegate: true };
-      const included = includes.map((pattern) => match(pattern, options));
-      const excluded = excludes.map((pattern) => match(pattern, options));
-      return filterTree(
-        tree,
-        (r) =>
-          !(partial && (r.left_dir || r.right_dir)) &&
-          (filterMode === 'all' ||
-            (filterMode === 'diff'
-              ? ['left', 'right', 'changed', 'pending'].includes(r.status)
-              : r.status === filterMode)) &&
-          (!included.length || included.some((test) => test(r.path))) &&
-          !excluded.some((test) => test(r.path)),
-        (r) => empty.left.has(r.path) || empty.right.has(r.path),
-      );
-    } catch {
-      return null;
-    }
-  }, [filterMode, tree, includes, excludes, filtering, empty, partial]);
+    if (filterPending) return displayed.current;
+    // A later scan, sort or verdict must never display an older result.
+    if (completion?.input === filterInput) return completion.result;
+    return filterFolder(filterInput);
+  }, [filterPending, completion, filterInput]);
+
+  useLayoutEffect(() => {
+    if (!filterPending) return;
+    return scheduleFolderFilter(filterInput, (result) => {
+      if (!restoreRefreshPosition.current) capturePosition(true);
+      startTransition(() => setCompletion({ input: filterInput, result }));
+    });
+  }, [filterPending, filterInput, capturePosition]);
+
+  useLayoutEffect(() => {
+    if (filterPending) return;
+    displayed.current = filtered;
+    const restore = restoreRefreshPosition.current;
+    restoreRefreshPosition.current = null;
+    restore?.();
+  }, [rows, filtered, filterPending]);
   const { targets, recursive, selectedBytes } = useMemo(() => {
     const { side, paths } = selection;
     const eligible = new Set<string>();
@@ -842,7 +845,10 @@ function Listing({
     }
     return { targets, recursive, selectedBytes };
   }, [empty, filtered, rows, selection]);
-  const visible = visibleRows(filtered ?? [], expanded);
+  const visible = useMemo(
+    () => visibleRows(filtered ?? [], (node) => open.has(node.path)),
+    [filtered, open],
+  );
   function visibleFiles(side: Selection['side'], includeFolders = true) {
     return visible.filter(
       (item) => canSelect(item, side) && (includeFolders || !item.folder),
@@ -853,6 +859,7 @@ function Listing({
       !native ||
       !active ||
       busy ||
+      filterPending ||
       event.defaultPrevented ||
       event.nativeEvent.isComposing ||
       event.altKey ||
@@ -904,7 +911,8 @@ function Listing({
     error?: true;
   }>();
   const entryRequest = useRef(0);
-  const commandsBlocked = !active || busy || preparing || transferring;
+  const commandsBlocked =
+    !active || busy || preparing || transferring || filterPending;
   function menuEligible(row: Row, side: Selection['side']) {
     return native && !partial && !row.error && canSelect(row, side);
   }
@@ -1057,7 +1065,6 @@ function Listing({
       return next;
     };
     setOpen(copyExpansion);
-    setCollapsed(copyExpansion);
     anchor.current = path;
     select(path);
     setSelection({ side: target.side, paths: new Set([path]) });
@@ -1101,7 +1108,7 @@ function Listing({
       : precisionProgress.running
         ? '정밀 비교 중'
         : '정밀 비교 중단';
-  return (
+  const toolbar = (
     <>
       <div
         className="tools folder-tools"
@@ -1173,12 +1180,16 @@ function Listing({
           {visible.length} / {rows.length}개{partial && ' (준비된 목록)'}
         </span>
       </div>
-      <section
-        className="list"
-        ref={list}
-        tabIndex={-1}
-        onKeyDown={selectVisibleFiles}
-      >
+    </>
+  );
+  // Keep the committed row elements while the toolbar accepts a new filter.
+  const rowActions = useRef({ choose, openRow, openMenu });
+  useLayoutEffect(() => {
+    rowActions.current = { choose, openRow, openMenu };
+  });
+  const listContent = useMemo(
+    () => (
+      <>
         <div className="row heading">
           {(['left', 'right'] as const).map((side) => (
             <div key={side} className={side}>
@@ -1231,7 +1242,7 @@ function Listing({
               native && (canSelect(r, 'left') || canSelect(r, 'right'));
             const RowTag = selectable ? 'div' : 'button';
             const expandable = r.children.length > 0;
-            const opened = expandable && expanded(r);
+            const opened = expandable && open.has(r.path);
             const Arrow = opened ? ChevronDown : ChevronRight;
             const Icon = opened ? FolderOpen : Folder;
             const status = swapped ? opposite(r.status) : r.status;
@@ -1265,13 +1276,15 @@ function Listing({
                     e.currentTarget.focus({ preventScroll: true });
                     select(r.path);
                     if (expandable && e.detail < 2) toggle(r.path);
-                    if (!expandable && r.folder && r.error) show(r);
+                    if (!expandable && r.folder && r.error)
+                      rowActions.current.openRow(r, e.currentTarget);
                   }}
                   onDoubleClick={(e) => {
                     const cell = (e.target as Element).closest<HTMLElement>(
                       '[data-source]',
                     );
-                    if (!r.folder) openRow(r, cell ?? e.currentTarget);
+                    if (!r.folder)
+                      rowActions.current.openRow(r, cell ?? e.currentTarget);
                     else if (expandable && cell) {
                       cancelCollapse();
                       toggle(r.path);
@@ -1281,7 +1294,7 @@ function Listing({
                     if (e.key === 'Enter' && !r.folder) {
                       e.preventDefault();
                       select(r.path);
-                      openRow(r, e.target as HTMLElement);
+                      rowActions.current.openRow(r, e.target as HTMLElement);
                     }
                     if (
                       expandable &&
@@ -1349,7 +1362,12 @@ function Listing({
                                   event.clientX === 0 && event.clientY === 0
                                     ? { x: rect.left, y: rect.bottom }
                                     : { x: event.clientX, y: event.clientY };
-                                openMenu(r, inputSide, trigger, position);
+                                rowActions.current.openMenu(
+                                  r,
+                                  inputSide,
+                                  trigger,
+                                  position,
+                                );
                               }
                             : undefined
                         }
@@ -1370,10 +1388,12 @@ function Listing({
                                   return;
                                 const trigger = event.currentTarget;
                                 const rect = trigger.getBoundingClientRect();
-                                openMenu(r, inputSide, trigger, {
-                                  x: rect.left,
-                                  y: rect.bottom,
-                                });
+                                rowActions.current.openMenu(
+                                  r,
+                                  inputSide,
+                                  trigger,
+                                  { x: rect.left, y: rect.bottom },
+                                );
                               }
                             : undefined
                         }
@@ -1406,7 +1426,7 @@ function Listing({
                                 )
                                   ? e.metaKey
                                   : e.ctrlKey;
-                                choose(
+                                rowActions.current.choose(
                                   r,
                                   inputSide,
                                   e.shiftKey
@@ -1523,6 +1543,34 @@ function Listing({
             );
           })
         )}
+      </>
+    ),
+    [
+      busy,
+      filtered,
+      metadataPrefix,
+      open,
+      partial,
+      selected,
+      selection,
+      setSort,
+      sort,
+      sortDirection,
+      swapped,
+      visible,
+    ],
+  );
+  return (
+    <>
+      {toolbar}
+      <section
+        className="list"
+        ref={list}
+        tabIndex={-1}
+        aria-busy={filterPending}
+        onKeyDown={selectVisibleFiles}
+      >
+        {listContent}
       </section>
       <footer className="folder-capacity" aria-label="폴더 용량">
         {(['왼쪽', '오른쪽'] as const).map((label, index) => {
