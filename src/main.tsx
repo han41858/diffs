@@ -139,6 +139,39 @@ function pad(n: number) {
 
 const modeEntries = Object.entries(modes);
 
+function useFilterPopup(
+  open: boolean,
+  trigger: RefObject<HTMLButtonElement | null>,
+  popup: RefObject<HTMLDivElement | null>,
+) {
+  useLayoutEffect(() => {
+    const button = trigger.current;
+    const panel = popup.current;
+    if (!open || !button || !panel) return;
+    const toolbar = button.closest('.folder-tools');
+
+    function place(button: HTMLButtonElement, panel: HTMLDivElement) {
+      const edge = 4;
+      const anchor = button.getBoundingClientRect();
+      const below = Math.max(0, window.innerHeight - anchor.bottom - 2 * edge);
+      const above = Math.max(0, anchor.top - 2 * edge);
+      const openAbove = panel.scrollHeight + 2 > below && above > below;
+      panel.style.maxHeight = `${openAbove ? above : below}px`;
+      panel.style.top = `${openAbove ? anchor.top - edge - panel.offsetHeight : anchor.bottom + edge}px`;
+      panel.style.left = `${Math.max(edge, Math.min(anchor.left, window.innerWidth - panel.offsetWidth - edge))}px`;
+    }
+
+    const update = () => place(button, panel);
+    update();
+    toolbar?.addEventListener('scroll', update);
+    window.addEventListener('resize', update);
+    return () => {
+      toolbar?.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+    };
+  }, [open, trigger, popup]);
+}
+
 function StatusFilter({
   mode,
   onChange,
@@ -151,6 +184,7 @@ function StatusFilter({
   const menu = useRef<HTMLDivElement>(null);
   const menuId = useId();
   const label = modeEntries.find(([id]) => id === mode)?.[1] ?? modes.all;
+  useFilterPopup(open, trigger, menu);
 
   useLayoutEffect(() => {
     const items = menu.current?.querySelectorAll('button');
@@ -258,14 +292,16 @@ function GlobFilter({
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
+  const popup = useRef<HTMLDivElement>(null);
   const editorId = useId();
+  useFilterPopup(open, trigger, popup);
 
   useLayoutEffect(() => {
     if (open) editor.current?.focus({ preventScroll: true });
   }, [open]);
 
   function close() {
-    trigger.current?.focus({ preventScroll: true });
+    trigger.current?.focus();
     setOpen(false);
   }
 
@@ -305,7 +341,7 @@ function GlobFilter({
         <ChevronDown size={14} aria-hidden="true" />
       </button>
       {open && (
-        <div className="glob-editor" id={editorId}>
+        <div className="glob-editor" id={editorId} ref={popup}>
           <small id={`${editorId}-hint`}>
             한 줄에 glob 패턴 하나씩 입력하세요.
           </small>
@@ -1025,7 +1061,12 @@ function Listing({
         : '정밀 비교 중단';
   return (
     <>
-      <div className="tools">
+      <div
+        className="tools folder-tools"
+        role="region"
+        aria-label="폴더 비교 도구"
+        tabIndex={0}
+      >
         <div className="folder-filters">
           <StatusFilter mode={mode} onChange={configureMode} />
           <GlobFilter
@@ -1039,6 +1080,42 @@ function Listing({
             onChange={(exclude) => saveSettings({ ...settings, exclude })}
           />
         </div>
+        {native && (
+          <RenameTools
+            target={renameTarget}
+            disabled={commandsBlocked}
+            rename={rename}
+            onPrepareChange={onPrepareChange}
+            restoreFocus={restoreListFocus}
+            selectRenamed={selectRenamed}
+            renderTrigger={(renameCommand) => (
+              <CopyTools
+                selection={selection}
+                rowCount={rows.length}
+                renameCommand={renameCommand}
+                targets={targets}
+                recursive={recursive}
+                filtering={filtering}
+                roots={roots}
+                swapped={swapped}
+                busy={busy}
+                disabled={commandsBlocked}
+                clear={() => {
+                  anchor.current = null;
+                  setSelection({ ...selection, paths: new Set() });
+                }}
+                restoreFocus={restoreListFocus}
+                transferSlot={transferSlot}
+                onTransferChange={onTransferChange}
+                onPrepareChange={onPrepareChange}
+                refresh={requestRefresh}
+                renderMenu={(commands) =>
+                  renderEntryMenu(renameCommand, commands)
+                }
+              />
+            )}
+          />
+        )}
         <span className="spacer" />
         {native && (
           <button
@@ -1050,50 +1127,9 @@ function Listing({
             새로 고침
           </button>
         )}
-        {visible.length} / {rows.length}개
-        {native && (
-          <RenameTools
-            target={renameTarget}
-            disabled={commandsBlocked}
-            rename={rename}
-            onPrepareChange={onPrepareChange}
-            restoreFocus={restoreListFocus}
-            selectRenamed={selectRenamed}
-            renderTrigger={(renameCommand) => (
-              <>
-                <button
-                  type="button"
-                  disabled={renameCommand.disabled}
-                  onClick={renameCommand.run}
-                >
-                  이름 변경
-                </button>
-                <CopyTools
-                  selection={selection}
-                  targets={targets}
-                  recursive={recursive}
-                  filtering={filtering}
-                  roots={roots}
-                  swapped={swapped}
-                  busy={busy}
-                  disabled={commandsBlocked}
-                  clear={() => {
-                    anchor.current = null;
-                    setSelection({ ...selection, paths: new Set() });
-                  }}
-                  restoreFocus={restoreListFocus}
-                  transferSlot={transferSlot}
-                  onTransferChange={onTransferChange}
-                  onPrepareChange={onPrepareChange}
-                  refresh={requestRefresh}
-                  renderMenu={(commands) =>
-                    renderEntryMenu(renameCommand, commands)
-                  }
-                />
-              </>
-            )}
-          />
-        )}
+        <span className="folder-count">
+          {visible.length} / {rows.length}개
+        </span>
       </div>
       {entryNotice && (
         <p

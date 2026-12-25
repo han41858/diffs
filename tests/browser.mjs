@@ -1053,11 +1053,19 @@ async function testFolderRefresh(browser) {
       await setGlob(page, 'Exclude', '');
       if (platform === 'MacIntel') {
         await setGlob(page, 'Include', '**/*.ts');
-        const transfer = toolbar.locator('.copy-bar');
+        const transfer = toolbar.locator('.copy-bar:visible');
         const transferButton = (name) =>
           transfer.getByRole('button', { name, exact: true });
         const clearSelection = transferButton('복사 선택 해제');
-        assert.equal(await page.locator('.copy-bar, .copy-hint').count(), 0);
+        assert.equal(
+          await page.locator('.copy-bar:visible, .copy-hint').count(),
+          0,
+        );
+        const wideBounds = await bounds();
+        assert.equal(
+          await toolbar.locator('.folder-filters + .folder-actions').count(),
+          1,
+        );
         async function assertTransferTools(destination, count) {
           const selectionCount = transfer.getByText(`${count}개 선택`, {
             exact: true,
@@ -1131,7 +1139,9 @@ async function testFolderRefresh(browser) {
         }
 
         await selectLeft('src/m.ts');
+        assert.deepEqual(await bounds(), wideBounds);
         await selectLeft('src/a.ts');
+        assert.deepEqual(await bounds(), wideBounds);
         assert.equal(await selectedCapacity.textContent(), '선택 2개 · 6 B');
         await setGlob(page, 'Exclude', '**/a.ts');
         assert.equal(await row('src/a.ts').count(), 0);
@@ -1259,6 +1269,7 @@ async function testFolderRefresh(browser) {
         await moveRight.click();
         await dialog.getByText(moveNotice).waitFor();
         await dialog.getByText('이동할 파일 2개 · 6 B').waitFor();
+        assert.deepEqual(await bounds(), wideBounds);
         assert.equal(await approve.isEnabled(), true);
         await assertTransferPaths(dialog);
         await overwriteAll(dialog).click();
@@ -1455,30 +1466,74 @@ async function testFolderRefresh(browser) {
         await assertGlob(page, 'Include', '**/*.ts');
 
         await page.setViewportSize({ width: 360, height: 640 });
-        await swap.click();
-        await list
-          .getByRole('button', { name: '오른쪽 전송 선택: src/m.ts' })
-          .click();
-        await assertTransferTools('왼쪽', 1);
-        await swap.click();
-        await assertTransferTools('오른쪽', 1);
+        if (await clearSelection.count()) await clearSelection.click();
+        // The compact footer can wrap at 360px. Only the list bottom may move.
+        const narrowLayout = async () => {
+          const [tools, rows] = await bounds();
+          assert.ok(rows && rows.height > 0);
+          return [tools, rows.x, rows.y, rows.width];
+        };
+        const narrowBounds = await narrowLayout();
+        const excludeButton = globButton(page, 'Exclude');
+        await excludeButton.press('Tab');
         assert.equal(
-          await transfer.evaluate((element) => {
-            const bar = element.closest('.tools').getBoundingClientRect();
-            return [...element.children].every((control) => {
-              const box = control.getBoundingClientRect();
-              return (
-                box.left >= bar.left &&
-                box.right <= bar.right &&
-                box.top >= bar.top &&
-                box.bottom <= bar.bottom
-              );
-            });
+          await toolbar.evaluate((element) => {
+            const focused = document.activeElement;
+            return (
+              element.contains(focused) && !focused.closest('.folder-actions')
+            );
           }),
           true,
         );
+        const hitTest = (locator) =>
+          locator.evaluate((element) => {
+            const { x, y, width, height } = element.getBoundingClientRect();
+            return element.contains(
+              document.elementFromPoint(x + width / 2, y + height / 2),
+            );
+          });
+        await excludeButton.click();
+        const editor = globEditor(page, 'Exclude');
+        assert.equal(await hitTest(editor), true);
+        await editor.press('Escape');
+        assert.equal(await isFocused(excludeButton), true);
+        const statusButton = toolbar.getByRole('button', { name: /^상태:/ });
+        await statusButton.press('ArrowDown');
+        const currentStatus = page.getByRole('menuitemradio', {
+          checked: true,
+        });
+        assert.equal(await hitTest(currentStatus), true);
+        await currentStatus.press('Escape');
+        assert.equal(await isFocused(statusButton), true);
+
+        await swap.click();
+        await row('src').locator('button.right').click();
+        await assertTransferTools('왼쪽', 1);
+        assert.deepEqual(await narrowLayout(), narrowBounds);
+        await list
+          .getByRole('button', { name: '오른쪽 전송 선택: src/m.ts' })
+          .click({ modifiers: ['Meta'] });
+        await assertTransferTools('왼쪽', 2);
+        assert.deepEqual(await narrowLayout(), narrowBounds);
+        await clearSelection.click();
+        assert.deepEqual(await narrowLayout(), narrowBounds);
+        await list
+          .getByRole('button', { name: '오른쪽 전송 선택: src/m.ts' })
+          .click();
+        await swap.click();
+        await assertTransferTools('오른쪽', 1);
+        assert.deepEqual(await narrowLayout(), narrowBounds);
+        await copyRight.click();
+        await copy.waitFor();
+        assert.deepEqual(await narrowLayout(), narrowBounds);
+        await cancelCopy.click();
+        await copy.waitFor({ state: 'hidden' });
         await clearSelection.click();
         assert.equal(await transfer.count(), 0);
+        assert.deepEqual(await narrowLayout(), narrowBounds);
+        await refresh.focus();
+        assert.equal(await hitTest(refresh), true);
+        assert.ok(await toolbar.evaluate((element) => element.scrollLeft > 0));
         continue;
       }
 
