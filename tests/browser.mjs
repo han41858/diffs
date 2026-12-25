@@ -1281,12 +1281,30 @@ async function testFolderRefresh(browser) {
         const listState = () =>
           list.evaluate((element) => ({
             width: element.clientWidth,
-            height: element.clientHeight,
-            top: element.scrollTop,
+            fromEnd:
+              element.scrollHeight - element.clientHeight - element.scrollTop,
             left: element.scrollLeft,
           }));
         const before = await listState();
-        assert.ok(before.top > 0);
+        assert.ok(Math.abs(before.fromEnd) <= 1);
+        const idleHeight = await list.evaluate(
+          (element) => element.clientHeight,
+        );
+        async function assertListEnd() {
+          await page.waitForFunction(() => {
+            const list = document.querySelector('.folder .list');
+            return (
+              Math.abs(
+                list.scrollHeight - list.clientHeight - list.scrollTop,
+              ) <= 1
+            );
+          });
+          const { width, left } = await listState();
+          assert.deepEqual(
+            { width, left },
+            { width: before.width, left: before.left },
+          );
+        }
         await moveLeft.click();
         await dialog
           .getByRole('checkbox', { name: 'src/m.ts 덮어쓰기' })
@@ -1324,7 +1342,7 @@ async function testFolderRefresh(browser) {
         });
         await mixed.waitFor();
         await assertSpace('여유 공간: 3 GiB', '여유 공간: 0 B');
-        assert.deepEqual(await listState(), before);
+        await assertListEnd();
         assert.equal(await focusPath(), 'src/m.ts');
         const viewport = page.viewportSize();
         await page.setViewportSize({ width: 360, height: viewport.height });
@@ -1338,20 +1356,31 @@ async function testFolderRefresh(browser) {
         assert.ok(footerBox.y >= listBox.y + listBox.height - 1);
         assert.ok(noticeBox.y >= footerBox.y + footerBox.height - 1);
         assert.ok(noticeBox.y + noticeBox.height <= viewport.height);
+        assert.equal(
+          await list.evaluate((element) => {
+            element.scrollTop = element.scrollHeight;
+            const last = element.lastElementChild.getBoundingClientRect();
+            return last.bottom <= element.getBoundingClientRect().bottom + 1;
+          }),
+          true,
+        );
         await page.setViewportSize(viewport);
 
         await respond([file('src/m.ts'), file('src/z.ts', 'right')]);
         assert.equal(await row('src/z.ts').locator('b').textContent(), '■□');
         assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
         assert.equal(await focusPath(), 'src/m.ts');
-        assert.deepEqual(await listState(), before);
+        await assertListEnd();
         await page.mouse.move(0, 0);
         await new Promise((resolve) => setTimeout(resolve, 5200));
         assert.equal(await mixed.isVisible(), true);
 
         const detailButton = notice.getByRole('button', { name: '상세 보기' });
-        await page.getByRole('button', { name: '복사 선택 해제' }).focus();
-        await page.keyboard.press('Tab');
+        const closeResult = notice.getByRole('button', {
+          name: '이동 결과 닫기',
+        });
+        await closeResult.focus();
+        await page.keyboard.press('Shift+Tab');
         const isFocused = (locator) =>
           locator.evaluate((element) => element === document.activeElement);
         assert.equal(await isFocused(detailButton), true);
@@ -1377,14 +1406,11 @@ async function testFolderRefresh(browser) {
         await result.waitFor({ state: 'hidden' });
         assert.equal(await isFocused(detailButton), true);
         await page.keyboard.press('Tab');
-        const closeResult = notice.getByRole('button', {
-          name: '이동 결과 닫기',
-        });
         assert.equal(await isFocused(closeResult), true);
         await page.keyboard.press('Enter');
         await mixed.waitFor({ state: 'hidden' });
         assert.equal(await focusPath(), 'src/m.ts');
-        assert.deepEqual(await listState(), before);
+        await assertListEnd();
 
         await page.getByRole('button', { name: '왼쪽으로 복사' }).click();
         await overwriteAll(copy).click();
@@ -1395,7 +1421,7 @@ async function testFolderRefresh(browser) {
         const progress = page.getByRole('region', { name: '파일 전송 진행' });
         await progress.getByText(/1 \/ 3번째 파일/).waitFor();
         await progress.getByText(/3 B \/ 9 B.*33%/).waitFor();
-        assert.deepEqual(await listState(), before);
+        await assertListEnd();
         assert.equal(await focusPath(), 'src/m.ts');
         await page.evaluate(() => window.folderRefreshMock.finishCopy());
         await progress.waitFor({ state: 'hidden' });
@@ -1415,13 +1441,17 @@ async function testFolderRefresh(browser) {
         });
         await success.waitFor();
         assert.equal(await focusPath(), 'src/m.ts');
-        assert.deepEqual(await listState(), before);
+        await assertListEnd();
         await respond([file('src/m.ts', 'same')]);
         assert.deepEqual(await calls(), [roots, roots]);
         await page.mouse.move(0, 0);
         await success.waitFor({ state: 'hidden' });
         assert.equal(await focusPath(), 'src/m.ts');
-        assert.deepEqual(await listState(), before);
+        await assertListEnd();
+        assert.equal(
+          await list.evaluate((element) => element.clientHeight),
+          idleHeight,
+        );
         await assertGlob(page, 'Include', '**/*.ts');
 
         await page.setViewportSize({ width: 360, height: 640 });
