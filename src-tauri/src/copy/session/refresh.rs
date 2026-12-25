@@ -92,6 +92,7 @@ fn read_row(
         }),
         left: left.info()?,
         right: right.info()?,
+        metadata_incomplete: [false; 2],
         status: "error",
         error: None,
     };

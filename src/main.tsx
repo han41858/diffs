@@ -9,6 +9,7 @@ import {
   useCallback,
   useId,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
   type RefObject,
 } from 'react';
 import { invoke } from '@tauri-apps/api/core';
@@ -116,6 +117,10 @@ function flipRow(row: Row): Row {
     right: row.left,
     left_dir: row.right_dir,
     right_dir: row.left_dir,
+    metadata_incomplete: row.metadata_incomplete && [
+      row.metadata_incomplete[1],
+      row.metadata_incomplete[0],
+    ],
     status: opposite(row.status),
   };
 }
@@ -135,6 +140,39 @@ function pad(n: number) {
 
 const modeEntries = Object.entries(modes);
 
+function useFilterPopup(
+  open: boolean,
+  trigger: RefObject<HTMLButtonElement | null>,
+  popup: RefObject<HTMLDivElement | null>,
+) {
+  useLayoutEffect(() => {
+    const button = trigger.current;
+    const panel = popup.current;
+    if (!open || !button || !panel) return;
+    const toolbar = button.closest('.folder-tools');
+
+    function place(button: HTMLButtonElement, panel: HTMLDivElement) {
+      const edge = 4;
+      const anchor = button.getBoundingClientRect();
+      const below = Math.max(0, window.innerHeight - anchor.bottom - 2 * edge);
+      const above = Math.max(0, anchor.top - 2 * edge);
+      const openAbove = panel.scrollHeight + 2 > below && above > below;
+      panel.style.maxHeight = `${openAbove ? above : below}px`;
+      panel.style.top = `${openAbove ? anchor.top - edge - panel.offsetHeight : anchor.bottom + edge}px`;
+      panel.style.left = `${Math.max(edge, Math.min(anchor.left, window.innerWidth - panel.offsetWidth - edge))}px`;
+    }
+
+    const update = () => place(button, panel);
+    update();
+    toolbar?.addEventListener('scroll', update);
+    window.addEventListener('resize', update);
+    return () => {
+      toolbar?.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+    };
+  }, [open, trigger, popup]);
+}
+
 function StatusFilter({
   mode,
   onChange,
@@ -147,6 +185,7 @@ function StatusFilter({
   const menu = useRef<HTMLDivElement>(null);
   const menuId = useId();
   const label = modeEntries.find(([id]) => id === mode)?.[1] ?? modes.all;
+  useFilterPopup(open, trigger, menu);
 
   useLayoutEffect(() => {
     const items = menu.current?.querySelectorAll('button');
@@ -254,14 +293,16 @@ function GlobFilter({
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
+  const popup = useRef<HTMLDivElement>(null);
   const editorId = useId();
+  useFilterPopup(open, trigger, popup);
 
   useLayoutEffect(() => {
     if (open) editor.current?.focus({ preventScroll: true });
   }, [open]);
 
   function close() {
-    trigger.current?.focus({ preventScroll: true });
+    trigger.current?.focus();
     setOpen(false);
   }
 
@@ -301,7 +342,7 @@ function GlobFilter({
         <ChevronDown size={14} aria-hidden="true" />
       </button>
       {open && (
-        <div className="glob-editor" id={editorId}>
+        <div className="glob-editor" id={editorId} ref={popup}>
           <small id={`${editorId}-hint`}>
             한 줄에 glob 패턴 하나씩 입력하세요.
           </small>
@@ -332,6 +373,7 @@ function sortLabel(side: TreeSort['side'], column: TreeSort['column']) {
 function Listing({
   roots,
   rows,
+  failedPaths,
   active,
   settings,
   swapped,
@@ -350,9 +392,11 @@ function Listing({
   rename,
   preparing,
   inspectEntry,
+  feedback,
 }: {
   roots: [string, string];
   rows: Row[];
+  failedPaths: ReadonlySet<string>;
   active: boolean;
   settings: FolderSettings;
   swapped: boolean;
@@ -371,9 +415,34 @@ function Listing({
   rename: RenameEntry;
   preparing: boolean;
   inspectEntry: (target: RenameTarget, action: EntryAction) => Promise<string>;
+  feedback: ReactNode;
 }) {
   const list = useRef<HTMLElement>(null);
-  const progressSlot = useRef<HTMLDivElement>(null);
+  const [transferSlot, setTransferSlot] = useState<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const element = list.current;
+    if (!active || !element || !transferSlot) return;
+    let height = element.clientHeight;
+    let slotHeight = transferSlot.offsetHeight;
+    const observer = new ResizeObserver(() => {
+      const nextHeight = element.clientHeight;
+      const nextSlotHeight = transferSlot.offsetHeight;
+      // Keep the last row visible if the user was already at the end.
+      if (
+        nextSlotHeight > slotHeight &&
+        nextHeight < height &&
+        element.scrollTop > 0 &&
+        element.scrollHeight - element.scrollTop <= height + 1
+      ) {
+        element.scrollTop = element.scrollHeight;
+      }
+      height = nextHeight;
+      slotHeight = nextSlotHeight;
+    });
+    observer.observe(element);
+    observer.observe(transferSlot);
+    return () => observer.disconnect();
+  }, [active, transferSlot]);
   const anchor = useRef<string | null>(null);
   const [selection, setSelection] = useState<Selection>({
     side: 'left',
@@ -646,8 +715,8 @@ function Listing({
   const tree = useMemo(() => {
     const inputSort =
       sort && swapped ? { ...sort, side: opposite(sort.side) } : sort;
-    return buildTree(rows, inputSort);
-  }, [rows, sort, swapped]);
+    return buildTree(rows, inputSort, failedPaths);
+  }, [rows, sort, swapped, failedPaths]);
   const [open, setOpen] = useState(() => {
     const parents = new Set<string>();
     if (
@@ -995,7 +1064,12 @@ function Listing({
         : '정밀 비교 중단';
   return (
     <>
-      <div className="tools">
+      <div
+        className="tools folder-tools"
+        role="region"
+        aria-label="폴더 비교 도구"
+        tabIndex={0}
+      >
         <div className="folder-filters">
           <StatusFilter mode={mode} onChange={configureMode} />
           <GlobFilter
@@ -1009,6 +1083,42 @@ function Listing({
             onChange={(exclude) => saveSettings({ ...settings, exclude })}
           />
         </div>
+        {native && (
+          <RenameTools
+            target={renameTarget}
+            disabled={commandsBlocked}
+            rename={rename}
+            onPrepareChange={onPrepareChange}
+            restoreFocus={restoreListFocus}
+            selectRenamed={selectRenamed}
+            renderTrigger={(renameCommand) => (
+              <CopyTools
+                selection={selection}
+                rowCount={rows.length}
+                renameCommand={renameCommand}
+                targets={targets}
+                recursive={recursive}
+                filtering={filtering}
+                roots={roots}
+                swapped={swapped}
+                busy={busy}
+                disabled={commandsBlocked}
+                clear={() => {
+                  anchor.current = null;
+                  setSelection({ ...selection, paths: new Set() });
+                }}
+                restoreFocus={restoreListFocus}
+                transferSlot={transferSlot}
+                onTransferChange={onTransferChange}
+                onPrepareChange={onPrepareChange}
+                refresh={requestRefresh}
+                renderMenu={(commands) =>
+                  renderEntryMenu(renameCommand, commands)
+                }
+              />
+            )}
+          />
+        )}
         <span className="spacer" />
         {native && (
           <button
@@ -1020,85 +1130,10 @@ function Listing({
             새로 고침
           </button>
         )}
-        {visible.length} / {rows.length}개
-        {native && (
-          <RenameTools
-            target={renameTarget}
-            disabled={commandsBlocked}
-            rename={rename}
-            onPrepareChange={onPrepareChange}
-            restoreFocus={restoreListFocus}
-            selectRenamed={selectRenamed}
-            renderTrigger={(renameCommand) => (
-              <>
-                <button
-                  type="button"
-                  disabled={renameCommand.disabled}
-                  onClick={renameCommand.run}
-                >
-                  이름 변경
-                </button>
-                <CopyTools
-                  selection={selection}
-                  targets={targets}
-                  recursive={recursive}
-                  filtering={filtering}
-                  roots={roots}
-                  swapped={swapped}
-                  busy={busy}
-                  disabled={commandsBlocked}
-                  clear={() => {
-                    anchor.current = null;
-                    setSelection({ ...selection, paths: new Set() });
-                  }}
-                  restoreFocus={restoreListFocus}
-                  progressSlot={progressSlot}
-                  onTransferChange={onTransferChange}
-                  onPrepareChange={onPrepareChange}
-                  refresh={requestRefresh}
-                  renderMenu={(commands) =>
-                    renderEntryMenu(renameCommand, commands)
-                  }
-                />
-              </>
-            )}
-          />
-        )}
+        <span className="folder-count">
+          {visible.length} / {rows.length}개
+        </span>
       </div>
-      {entryNotice && (
-        <p
-          className="entry-notice"
-          role={entryNotice.error ? 'alert' : 'status'}
-        >
-          {entryNotice.text}
-        </p>
-      )}
-      {precisionProgress.total > 0 && (
-        <div className="precision-progress">
-          <span>
-            {precisionLabel} · {precisionProgress.total - remaining} /{' '}
-            {precisionProgress.total} · 남은 {remaining}개
-          </span>
-          <progress
-            aria-label="정밀 비교 진행률"
-            max={precisionProgress.total}
-            value={precisionProgress.total - remaining}
-          />
-          <button
-            type="button"
-            aria-disabled={!remaining || busy || transferring}
-            onClick={() => {
-              if (!remaining || busy || transferring) return;
-              if (precisionProgress.running) cancelPrecision();
-              else requestRefresh();
-            }}
-          >
-            {remaining && !precisionProgress.running
-              ? '정밀 비교 다시 시작'
-              : '정밀 비교 취소'}
-          </button>
-        </div>
-      )}
       <section
         className="list"
         ref={list}
@@ -1227,6 +1262,18 @@ function Listing({
                     const dir = sourceFolder(r, inputSide);
                     const canPick = selectable && canSelect(r, inputSide);
                     const metadataId = `${metadataPrefix}-${index}-${side}`;
+                    const bytes = dir
+                      ? (r.folderBytes?.[inputSide] ?? null)
+                      : f?.size;
+                    const describedBy = [
+                      canPick && bytes !== undefined
+                        ? `${metadataId}-size`
+                        : '',
+                      canPick && f ? `${metadataId}-modified` : '',
+                      pendingId,
+                    ]
+                      .filter(Boolean)
+                      .join(' ');
                     const Cell = canPick ? 'button' : 'div';
                     const picked =
                       canPick &&
@@ -1244,11 +1291,7 @@ function Listing({
                             ? `${side === 'left' ? '왼쪽' : '오른쪽'} 전송 선택: ${r.path}`
                             : undefined
                         }
-                        aria-describedby={
-                          canPick && f
-                            ? `${metadataId}-size ${metadataId}-modified${pendingId ? ` ${pendingId}` : ''}`
-                            : pendingId
-                        }
+                        aria-describedby={describedBy || undefined}
                         aria-disabled={canPick ? busy : undefined}
                         aria-haspopup={
                           menuEligible(r, inputSide) ? 'menu' : undefined
@@ -1382,15 +1425,19 @@ function Listing({
                             <span>{r.name}</span>
                           </span>
                         )}
+                        {bytes !== undefined && (
+                          <span id={`${metadataId}-size`}>
+                            {bytes === null ? (
+                              <abbr title="폴더 크기 확인 불가">—</abbr>
+                            ) : (
+                              capacity(bytes)
+                            )}
+                          </span>
+                        )}
                         {f && (
-                          <>
-                            <span id={`${metadataId}-size`}>
-                              {capacity(f.size)}
-                            </span>
-                            <span id={`${metadataId}-modified`}>
-                              {date(f.modified)}
-                            </span>
-                          </>
+                          <span id={`${metadataId}-modified`}>
+                            {date(f.modified)}
+                          </span>
                         )}
                       </Cell>
                     );
@@ -1423,8 +1470,7 @@ function Listing({
           const bytes = space[swapped ? 1 - index : index];
           return (
             <div key={label}>
-              <strong>{label}</strong>
-              <span>{spaceLabel(bytes)}</span>
+              <strong>{label}</strong> <span>{spaceLabel(bytes)}</span>
             </div>
           );
         })}
@@ -1432,7 +1478,41 @@ function Listing({
           선택 {selection.paths.size}개 · {capacity(selectedBytes)}
         </span>
       </footer>
-      {native && <div className="transfer-slot" ref={progressSlot} />}
+      <div className="folder-status">
+        {feedback}
+        {entryNotice && (
+          <p role={entryNotice.error ? 'alert' : 'status'}>
+            {entryNotice.text}
+          </p>
+        )}
+        {precisionProgress.total > 0 && (
+          <div className="precision-progress">
+            <span role="status">
+              {precisionLabel} · {precisionProgress.total - remaining} /{' '}
+              {precisionProgress.total} · 남은 {remaining}개
+            </span>
+            <progress
+              aria-label="정밀 비교 진행률"
+              max={precisionProgress.total}
+              value={precisionProgress.total - remaining}
+            />
+            <button
+              type="button"
+              aria-disabled={!remaining || busy || transferring}
+              onClick={() => {
+                if (!remaining || busy || transferring) return;
+                if (precisionProgress.running) cancelPrecision();
+                else requestRefresh();
+              }}
+            >
+              {remaining && !precisionProgress.running
+                ? '정밀 비교 다시 시작'
+                : '정밀 비교 취소'}
+            </button>
+          </div>
+        )}
+      </div>
+      {native && <div className="transfer-slot" ref={setTransferSlot} />}
     </>
   );
 }
@@ -1452,6 +1532,9 @@ function App() {
   const [recent, setRecent] = useState(initialRecent.items);
   const [recentWarning, setRecentWarning] = useState(initialRecent.warning);
   const [rows, setRows] = useState<Row[] | null>(null);
+  const [failedPaths, setFailedPaths] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [text, setText] = useState<[TextFile, TextFile] | null>(null);
   const [image, setImage] = useState<Pair | null>(null);
   const [swapped, setSwapped] = useState(false);
@@ -1512,7 +1595,9 @@ function App() {
   const [hover, setHover] = useState(-1);
   const generation = useRef(0);
   const baseline = useRef<string | null>(null);
-  const home = !rows && !detail;
+  const initialFolders = !rows && !detail && pair[0]?.folder && pair[1]?.folder;
+  const scanningFolders = initialFolders && pending === 'compare';
+  const home = !rows && !detail && !scanningFolders;
   const requestLeave = useCallback((action: () => void) => {
     if (
       saveLock.current ||
@@ -1660,6 +1745,22 @@ function App() {
     }
     if (patch.rows.length || patch.removed.length || patch.errors.length) {
       beforeReplace();
+      setFailedPaths((current) => {
+        const next = new Set(current);
+        const removed = new Set(patch.removed);
+        for (const path of next) {
+          if (
+            removed.has(path) ||
+            Array.from(path.matchAll(/\//g)).some(({ index }) =>
+              removed.has(path.slice(0, index)),
+            )
+          )
+            next.delete(path);
+        }
+        for (const row of patch.rows) next.delete(row.path);
+        for (const [path] of patch.errors) next.add(path);
+        return next;
+      });
       setRows((current) => {
         if (!current) return current;
         const byPath = new Map(current.map((row) => [row.path, row]));
@@ -1821,7 +1922,11 @@ function App() {
                   current?.map((previous) => {
                     const verdict = verdicts.get(previous.path);
                     return verdict?.previous === previous
-                      ? verdict.row
+                      ? {
+                          ...previous,
+                          status: verdict.row.status,
+                          error: verdict.row.error,
+                        }
                       : previous;
                   }) ?? null,
               );
@@ -1837,6 +1942,7 @@ function App() {
           cancelComparison(result.id);
         }
         setPrecisionProgress({ total, running: total > 0 });
+        setFailedPaths(new Set());
         setRows(next);
       } else {
         const values = await Promise.all([read(a, path), read(b, path)]);
@@ -2056,7 +2162,9 @@ function App() {
             <span className="spacer" />
             <button
               type="button"
-              disabled={transferring || savingText || pathChanging}
+              disabled={
+                transferring || savingText || pathChanging || scanningFolders
+              }
               onClick={() => {
                 if (!pathLock.current && !saveLock.current)
                   setSwapped((value) => !value);
@@ -2249,16 +2357,17 @@ function App() {
           })}
         </div>
       )}
-      {!home && feedback}
+      {detail && feedback}
+      {scanningFolders && (
+        <div className="folder-status initial-folder-status">{feedback}</div>
+      )}
       {rows && (
-        <div
-          className={native ? 'folder native-folder' : 'folder'}
-          hidden={detail}
-        >
+        <div className="folder" hidden={detail}>
           <Listing
             key={listingRevision}
             roots={[pair[0]!.path, pair[1]!.path]}
             rows={rows}
+            failedPaths={failedPaths}
             active={!detail}
             settings={settings}
             swapped={swapped}
@@ -2275,6 +2384,7 @@ function App() {
             rename={renameEntry}
             preparing={preparing}
             inspectEntry={inspectEntry}
+            feedback={feedback}
             refresh={(beforeReplace, transferId) =>
               void run(pair[0]!, pair[1]!, '', {
                 swapped,
