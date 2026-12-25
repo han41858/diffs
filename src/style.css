@@ -290,15 +290,29 @@ button:not(.row, .zone-trigger, [data-source]):hover {
 .row.pending b {
   color: var(--blue-ink);
 }
-.precision-progress {
-  display: flex;
+.folder-status {
   flex: none;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 12px;
+  border-top: 1px solid var(--line);
   background: white;
   color: var(--muted);
   font-size: 12px;
+}
+.folder-status:empty {
+  display: none;
+}
+.initial-folder-status {
+  margin-top: auto;
+}
+.folder-status > p {
+  margin: 0;
+  padding: 4px 12px;
+}
+.precision-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 4px 12px;
   font-variant-numeric: tabular-nums;
 }
 .precision-progress progress {
@@ -591,11 +605,6 @@ button.row:hover {
 .entry-menu > button:hover,
 .entry-menu > button:focus {
   background: var(--wash);
-}
-.entry-notice {
-  margin: 0;
-  padding: 6px 22px;
-  overflow-wrap: anywhere;
 }
 
 .copy-bar {
