@@ -304,7 +304,7 @@ export async function testCopy(browser, url) {
     await sizeColor();
     assert.equal(await button('복사').isEnabled(), true);
     await page.keyboard.press('Escape');
-    await page.locator('dialog.copy-dialog').waitFor({ state: 'hidden' });
+    await dialog.waitFor({ state: 'hidden' });
     await button('좌우 바꾸기').click();
     for (const file of ['a', 'b', 'c'])
       await cell('왼쪽', `src/${file}`).click({ modifiers: ['Control'] });
@@ -741,7 +741,7 @@ export async function testCopy(browser, url) {
         newName: 'renamed',
       },
     );
-    await button('선택 취소').click();
+    await button('복사 선택 해제').click();
     assert.equal(await rename.isDisabled(), true);
     console.log('Synthetic Tauri file and folder transfer and rename passed');
   } finally {

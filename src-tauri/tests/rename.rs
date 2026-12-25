@@ -50,13 +50,22 @@ fn nested_rename_updates_both_spellings_ancestors_and_comparison_generation() {
     assert!(rows.contains(&("parent", "same")));
     assert!(rows.contains(&("parent/old", "right")));
     assert!(rows.contains(&("parent/new/nested/item", "left")));
-    assert!(renamed.patch.removed.contains(&"parent/old/nested/item".into()));
+    assert!(renamed
+        .patch
+        .removed
+        .contains(&"parent/old/nested/item".into()));
     assert!(!left.join("parent/old").exists());
-    assert_eq!(fs::read(left.join("parent/new/nested/item")).unwrap(), b"source");
+    assert_eq!(
+        fs::read(left.join("parent/new/nested/item")).unwrap(),
+        b"source"
+    );
     assert_eq!(fs::read(right.join("parent/old/peer")).unwrap(), b"peer");
     assert!(sessions.resolve(&baseline, "untouched").is_err());
     let next = renamed.patch.comparison_id.unwrap();
-    assert_eq!(sessions.resolve(&next, "untouched").unwrap().row.status, "same");
+    assert_eq!(
+        sessions.resolve(&next, "untouched").unwrap().row.status,
+        "same"
+    );
     assert!(copies
         .execute(approval.id, Default::default(), &Control::default(), |_| {})
         .is_err());
@@ -85,24 +94,57 @@ fn rejects_invalid_names_collisions_stale_paths_and_external_changes() {
     let copies = Mutex::new(Copies::default());
     let baseline = scan(&copies, &left, &right);
     let mut copies = copies.lock().unwrap();
-    for name in ["", " ", ".", "..", "../escape", "a/b", "a\\b", "a\0b", "source", "occupied", "folder"] {
-        assert!(copies.rename(&baseline, [&left, &right], 0, "source", name).is_err(), "{name:?}");
+    for name in [
+        "",
+        " ",
+        ".",
+        "..",
+        "../escape",
+        "a/b",
+        "a\\b",
+        "a\0b",
+        "source",
+        "occupied",
+        "folder",
+    ] {
+        assert!(
+            copies
+                .rename(&baseline, [&left, &right], 0, "source", name)
+                .is_err(),
+            "{name:?}"
+        );
     }
     #[cfg(windows)]
     for name in ["CON.txt", "stream:name", "invalid.", "invalid "] {
-        assert!(copies.rename(&baseline, [&left, &right], 0, "source", name).is_err());
+        assert!(copies
+            .rename(&baseline, [&left, &right], 0, "source", name)
+            .is_err());
     }
-    assert!(copies.rename("stale", [&left, &right], 0, "source", "new").is_err());
-    assert!(copies.rename(&baseline, [&left, &right], 1, "source", "new").is_err());
+    assert!(copies
+        .rename("stale", [&left, &right], 0, "source", "new")
+        .is_err());
+    assert!(copies
+        .rename(&baseline, [&left, &right], 1, "source", "new")
+        .is_err());
     assert_eq!(fs::read(left.join("source")).unwrap(), b"keep");
     assert_eq!(fs::read(left.join("occupied")).unwrap(), b"target");
     fs::write(left.join("folder/child"), "externally changed").unwrap();
-    assert!(copies.rename(&baseline, [&left, &right], 0, "folder", "new").is_err());
+    assert!(copies
+        .rename(&baseline, [&left, &right], 0, "folder", "new")
+        .is_err());
     fs::write(left.join("source"), "externally replaced contents").unwrap();
-    assert!(copies.rename(&baseline, [&left, &right], 0, "source", "new").is_err());
+    assert!(copies
+        .rename(&baseline, [&left, &right], 0, "source", "new")
+        .is_err());
     assert!(!left.join("new").exists());
-    assert_eq!(fs::read(left.join("folder/child")).unwrap(), b"externally changed");
-    assert_eq!(fs::read(left.join("source")).unwrap(), b"externally replaced contents");
+    assert_eq!(
+        fs::read(left.join("folder/child")).unwrap(),
+        b"externally changed"
+    );
+    assert_eq!(
+        fs::read(left.join("source")).unwrap(),
+        b"externally replaced contents"
+    );
 }
 
 #[cfg(unix)]
@@ -119,11 +161,21 @@ fn links_and_special_entries_are_not_renamed_or_replaced() {
     let copies = Mutex::new(Copies::default());
     let baseline = scan(&copies, &left, &right);
     let mut copies = copies.lock().unwrap();
-    for (old, new) in [("link", "new"), ("hard", "new"), ("socket", "new"), ("safe", "dangling")] {
-        assert!(copies.rename(&baseline, [&left, &right], 0, old, new).is_err());
+    for (old, new) in [
+        ("link", "new"),
+        ("hard", "new"),
+        ("socket", "new"),
+        ("safe", "dangling"),
+    ] {
+        assert!(copies
+            .rename(&baseline, [&left, &right], 0, old, new)
+            .is_err());
     }
     assert_eq!(fs::read(left.join("safe")).unwrap(), b"keep");
-    assert_eq!(fs::read_link(left.join("dangling")).unwrap(), Path::new("missing"));
+    assert_eq!(
+        fs::read_link(left.join("dangling")).unwrap(),
+        Path::new("missing")
+    );
     assert!(!left.join("new").exists());
 }
 
@@ -134,7 +186,10 @@ fn case_only_rename_uses_exact_names_or_keeps_the_original() {
     let insensitive = left.join("Name").exists();
     let copies = Mutex::new(Copies::default());
     let baseline = scan(&copies, &left, &right);
-    let result = copies.lock().unwrap().rename(&baseline, [&left, &right], 0, "name", "Name");
+    let result = copies
+        .lock()
+        .unwrap()
+        .rename(&baseline, [&left, &right], 0, "name", "Name");
     let names: Vec<_> = fs::read_dir(&left)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())

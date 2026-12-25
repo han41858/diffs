@@ -4,6 +4,8 @@ use crate::transfer::{Progress, Transfer};
 use serde::Serialize;
 mod folders;
 mod metadata;
+#[cfg(any(feature = "native-trash", test))]
+pub mod recycle;
 mod session;
 pub use session::{Confirmation, Copies, Patch, Renamed};
 use std::{

@@ -10,7 +10,8 @@ pub struct Renamed {
 }
 
 fn below(key: &str, root: &str) -> bool {
-    key.strip_prefix(root).is_some_and(|tail| tail.starts_with('/'))
+    key.strip_prefix(root)
+        .is_some_and(|tail| tail.starts_with('/'))
 }
 
 fn open_root(side: &Side) -> io::Result<Dir> {
@@ -26,7 +27,9 @@ fn check_distinct(pair: &[Side; 2]) -> io::Result<()> {
     for (side, other) in [(&pair[0], &pair[1]), (&pair[1], &pair[0])] {
         for path in side.root.ancestors().filter(|path| path.is_absolute()) {
             if Some(&id(&Dir::root(path)?.0)?) == other.identity.as_ref() {
-                return Err(io::Error::other("비교 폴더가 서로 겹쳐 이름을 변경할 수 없습니다."));
+                return Err(io::Error::other(
+                    "비교 폴더가 서로 겹쳐 이름을 변경할 수 없습니다.",
+                ));
             }
         }
     }
