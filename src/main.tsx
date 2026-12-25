@@ -117,6 +117,10 @@ function flipRow(row: Row): Row {
     right: row.left,
     left_dir: row.right_dir,
     right_dir: row.left_dir,
+    metadata_incomplete: row.metadata_incomplete && [
+      row.metadata_incomplete[1],
+      row.metadata_incomplete[0],
+    ],
     status: opposite(row.status),
   };
 }
@@ -333,6 +337,7 @@ function sortLabel(side: TreeSort['side'], column: TreeSort['column']) {
 function Listing({
   roots,
   rows,
+  failedPaths,
   active,
   settings,
   swapped,
@@ -355,6 +360,7 @@ function Listing({
 }: {
   roots: [string, string];
   rows: Row[];
+  failedPaths: ReadonlySet<string>;
   active: boolean;
   settings: FolderSettings;
   swapped: boolean;
@@ -673,8 +679,8 @@ function Listing({
   const tree = useMemo(() => {
     const inputSort =
       sort && swapped ? { ...sort, side: opposite(sort.side) } : sort;
-    return buildTree(rows, inputSort);
-  }, [rows, sort, swapped]);
+    return buildTree(rows, inputSort, failedPaths);
+  }, [rows, sort, swapped, failedPaths]);
   const [open, setOpen] = useState(() => {
     const parents = new Set<string>();
     if (
@@ -1220,6 +1226,18 @@ function Listing({
                     const dir = sourceFolder(r, inputSide);
                     const canPick = selectable && canSelect(r, inputSide);
                     const metadataId = `${metadataPrefix}-${index}-${side}`;
+                    const bytes = dir
+                      ? (r.folderBytes?.[inputSide] ?? null)
+                      : f?.size;
+                    const describedBy = [
+                      canPick && bytes !== undefined
+                        ? `${metadataId}-size`
+                        : '',
+                      canPick && f ? `${metadataId}-modified` : '',
+                      pendingId,
+                    ]
+                      .filter(Boolean)
+                      .join(' ');
                     const Cell = canPick ? 'button' : 'div';
                     const picked =
                       canPick &&
@@ -1237,11 +1255,7 @@ function Listing({
                             ? `${side === 'left' ? '왼쪽' : '오른쪽'} 전송 선택: ${r.path}`
                             : undefined
                         }
-                        aria-describedby={
-                          canPick && f
-                            ? `${metadataId}-size ${metadataId}-modified${pendingId ? ` ${pendingId}` : ''}`
-                            : pendingId
-                        }
+                        aria-describedby={describedBy || undefined}
                         aria-disabled={canPick ? busy : undefined}
                         aria-haspopup={
                           menuEligible(r, inputSide) ? 'menu' : undefined
@@ -1375,15 +1389,19 @@ function Listing({
                             <span>{r.name}</span>
                           </span>
                         )}
+                        {bytes !== undefined && (
+                          <span id={`${metadataId}-size`}>
+                            {bytes === null ? (
+                              <abbr title="폴더 크기 확인 불가">—</abbr>
+                            ) : (
+                              capacity(bytes)
+                            )}
+                          </span>
+                        )}
                         {f && (
-                          <>
-                            <span id={`${metadataId}-size`}>
-                              {capacity(f.size)}
-                            </span>
-                            <span id={`${metadataId}-modified`}>
-                              {date(f.modified)}
-                            </span>
-                          </>
+                          <span id={`${metadataId}-modified`}>
+                            {date(f.modified)}
+                          </span>
                         )}
                       </Cell>
                     );
@@ -1478,6 +1496,9 @@ function App() {
   const [recent, setRecent] = useState(initialRecent.items);
   const [recentWarning, setRecentWarning] = useState(initialRecent.warning);
   const [rows, setRows] = useState<Row[] | null>(null);
+  const [failedPaths, setFailedPaths] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [text, setText] = useState<[TextFile, TextFile] | null>(null);
   const [image, setImage] = useState<Pair | null>(null);
   const [swapped, setSwapped] = useState(false);
@@ -1688,6 +1709,22 @@ function App() {
     }
     if (patch.rows.length || patch.removed.length || patch.errors.length) {
       beforeReplace();
+      setFailedPaths((current) => {
+        const next = new Set(current);
+        const removed = new Set(patch.removed);
+        for (const path of next) {
+          if (
+            removed.has(path) ||
+            Array.from(path.matchAll(/\//g)).some(({ index }) =>
+              removed.has(path.slice(0, index)),
+            )
+          )
+            next.delete(path);
+        }
+        for (const row of patch.rows) next.delete(row.path);
+        for (const [path] of patch.errors) next.add(path);
+        return next;
+      });
       setRows((current) => {
         if (!current) return current;
         const byPath = new Map(current.map((row) => [row.path, row]));
@@ -1849,7 +1886,11 @@ function App() {
                   current?.map((previous) => {
                     const verdict = verdicts.get(previous.path);
                     return verdict?.previous === previous
-                      ? verdict.row
+                      ? {
+                          ...previous,
+                          status: verdict.row.status,
+                          error: verdict.row.error,
+                        }
                       : previous;
                   }) ?? null,
               );
@@ -1865,6 +1906,7 @@ function App() {
           cancelComparison(result.id);
         }
         setPrecisionProgress({ total, running: total > 0 });
+        setFailedPaths(new Set());
         setRows(next);
       } else {
         const values = await Promise.all([read(a, path), read(b, path)]);
@@ -2289,6 +2331,7 @@ function App() {
             key={listingRevision}
             roots={[pair[0]!.path, pair[1]!.path]}
             rows={rows}
+            failedPaths={failedPaths}
             active={!detail}
             settings={settings}
             swapped={swapped}

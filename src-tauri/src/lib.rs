@@ -46,6 +46,7 @@ pub struct Row {
     directory_revisions: [Option<String>; 2],
     pub left: Option<Info>,
     pub right: Option<Info>,
+    pub metadata_incomplete: [bool; 2],
     pub status: &'static str,
     pub error: Option<String>,
 }
@@ -234,6 +235,9 @@ fn info(path: &Path, present: bool) -> Result<Option<Info>, String> {
         return Ok(None);
     }
     let m = metadata(path)?;
+    if !m.is_file() {
+        return Err(format!("일반 파일이 아닙니다: {}", path.display()));
+    }
     file_info(&m, copy::compared_revision(path, &m)).map(Some)
 }
 fn file_info(m: &fs::Metadata, revision: Option<String>) -> Result<Info, String> {
@@ -320,12 +324,18 @@ fn metadata_rows(
                 ],
                 left: None,
                 right: None,
+                metadata_incomplete: [false; 2],
                 status: "error",
                 error: None,
             };
             let result = (|| -> Result<&'static str, String> {
-                row.left = info(&x, a.contains(key))?;
-                row.right = info(&y, b.contains(key))?;
+                let left_info = info(&x, a.contains(key));
+                let right_info = info(&y, b.contains(key));
+                row.metadata_incomplete = [left_info.is_err(), right_info.is_err()];
+                row.left = left_info.as_ref().ok().cloned().flatten();
+                row.right = right_info.as_ref().ok().cloned().flatten();
+                left_info?;
+                right_info?;
                 let status = metadata_status(&row)?;
                 if status == "pending"
                     && [&row.left, &row.right]
