@@ -229,16 +229,15 @@ fn metadata_rows(
     use comparison::ComparisonPhase::Metadata;
     use scan::Inventory;
 
-    let [
-        Inventory {
-            files: a,
-            dirs: left_dirs,
-        },
-        Inventory {
-            files: b,
-            dirs: right_dirs,
-        },
-    ] = scan::scan_roots([left, right], checkpoint, &mut progress)?;
+    let [left_scan, right_scan] = scan::scan_roots([left, right], checkpoint, &mut progress)?;
+    let Inventory {
+        files: a,
+        dirs: left_dirs,
+    } = left_scan;
+    let Inventory {
+        files: b,
+        dirs: right_dirs,
+    } = right_scan;
     let mut paths = BTreeSet::new();
     for key in a.union(&b).chain(left_dirs.keys()).chain(right_dirs.keys()) {
         checkpoint().map_err(|e| e.to_string())?;
