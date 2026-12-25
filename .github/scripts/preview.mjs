@@ -50,12 +50,12 @@ export function targets(labels) {
 // This read-only check avoids spending runner time on an unreviewed AI revision.
 // Only the common engine validates the signature and authorizes a merge.
 export function approvedCandidate(comments, issue, pr) {
+  const marker = '<!-- diffs-ai-state:';
   const records = comments.filter(
-    (c) =>
-      c.user?.login === 'github-actions[bot]' &&
-      c.body?.includes('<!-- diffs-ai-state:'),
+    (c) => c.user?.login === 'github-actions[bot]' && c.body?.includes(marker),
   );
-  if (records.length !== 1) return false;
+  if (records.length !== 1 || records[0].body.split(marker).length !== 2)
+    return false;
   const encoded = /<!-- diffs-ai-state:([A-Za-z0-9+/=]+) -->/.exec(
     records[0].body,
   )?.[1];

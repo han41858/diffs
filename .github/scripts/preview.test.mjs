@@ -141,6 +141,17 @@ test('두 번째 페이지의 리뷰 기록도 확인하고 중복은 거부한�
   }
 });
 
+test('봇 댓글 하나에 상태 표식이 두 개면 패키징하지 않는다', async () => {
+  const api = fixture(['preview']);
+  const duplicate = async (path) => {
+    const result = await api(path);
+    if (!path.includes('/comments?')) return result;
+    const [record] = result;
+    return [{ ...record, body: record.body + '\n' + record.body }];
+  };
+  await assert.rejects(plan(event, duplicate, { retries: 0 }), /독립 리뷰/);
+});
+
 test('보완 푸시 뒤 늦게 기록된 리뷰를 기다리고 최신 플랫폼만 고른다', async () => {
   let waits = 0;
   const api = (path) =>
