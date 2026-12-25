@@ -33,6 +33,7 @@ export function buildTree(
   rows: Row[],
   sort?: TreeSort,
   failedPaths: ReadonlySet<string> = new Set(),
+  partial = false,
 ) {
   const byPath = new Map<string, Entry>();
   const roots: Entry[] = [];
@@ -94,6 +95,10 @@ export function buildTree(
     const totals: [Bytes, Bytes] = [undefined, undefined];
     for (const node of group) {
       const children = summarize(node.children);
+      if (partial) {
+        if (node.folder) node.status = 'pending';
+        continue;
+      }
       for (const side of sides) {
         const index = side === 'left' ? 0 : 1;
         const file = node[side];

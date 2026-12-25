@@ -1041,11 +1041,64 @@ async function testFolderRefresh(browser) {
       );
       await page.evaluate((rows) => {
         const { stale } = window.folderRefreshMock;
-        stale.report({ phase: 'scanning', left: 999, right: 999 });
+        stale.report({
+          phase: 'metadata',
+          completed: 1,
+          total: 1,
+          rows: [{ ...rows[0], path: 'stale' }],
+        });
         stale.resolve(rows);
       }, initial);
-      await report({ phase: 'metadata', completed: 8, total: 8 });
-      await statusText(/^파일 정보 비교 · 8 \/ 8 · 100%$/).waitFor();
+      await report({
+        phase: 'metadata',
+        completed: initial.length,
+        total: initial.length + 1,
+        rows: initial,
+      });
+      await row('src').waitFor();
+      assert.equal(await row('stale').count(), 0);
+      assert.equal(await row('src').locator('b').textContent(), '…');
+      assert.equal(
+        await row('src').locator('abbr[title="폴더 크기 집계 대기"]').count(),
+        2,
+      );
+      await row('src').locator('.left [data-folder-toggle]').click();
+      await row('src/filler-0.ts').waitFor();
+      await setGlob(page, 'Include', '**/*.ts');
+      assert.equal(await row('src/n.md').count(), 0);
+      const sample = row('src/filler-20.ts').locator('button.left');
+      await sample.evaluate((el) => {
+        el.scrollIntoView({ block: 'center' });
+        el.focus({ preventScroll: true });
+      });
+      assert.ok(await list.evaluate((el) => el.scrollTop > 0));
+      await sample.click();
+      assert.equal(await list.locator('[data-picked]').count(), 0);
+      await sample.click({ button: 'right' });
+      await sample.press('Shift+F10');
+      assert.equal(await page.getByRole('menu').count(), 0);
+      assert.equal(await focusPath(), 'src/filler-20.ts');
+      const sampleY = (await sample.boundingBox()).y;
+      await refresh.and(page.locator('[aria-disabled="true"]')).waitFor();
+      assert.deepEqual(
+        await page.evaluate(() => window.folderRefreshMock.plans),
+        [],
+      );
+      await report({
+        phase: 'metadata',
+        completed: initial.length + 1,
+        total: initial.length + 1,
+        rows: [file('src/a.ts')],
+      });
+      await statusText(/100%$/).waitFor();
+      await row('src/a.ts').waitFor({ state: 'attached' });
+      assert.ok(Math.abs((await sample.boundingBox()).y - sampleY) < 1);
+      assert.equal(await focusPath(), 'src/filler-20.ts');
+      assert.equal(await row('src/n.md').count(), 0);
+      await setGlob(page, 'Include', '**/*.missing');
+      assert.equal(await list.getByText('표시할 파일이 없습니다.').count(), 0);
+      await cancelScan.click();
+      await statusText('폴더 비교를 취소했습니다.').waitFor();
       assert.equal(await list.count(), 0);
       await page.getByRole('button', { name: '뒤로 가기' }).click();
       await page.waitForFunction(() =>
@@ -1057,6 +1110,14 @@ async function testFolderRefresh(browser) {
 
       await chooseFolders();
       const initialError = '최초 비교용 폴더를 읽을 수 없습니다.';
+      await page.waitForFunction(() => window.folderRefreshMock.pending);
+      await report({
+        phase: 'metadata',
+        completed: 1,
+        total: initial.length,
+        rows: initial.slice(0, 1),
+      });
+      await row('src').waitFor();
       await settleScan(initialError);
       await initialStatus
         .getByRole('alert')
@@ -1079,7 +1140,23 @@ async function testFolderRefresh(browser) {
 
       await page.reload();
       await chooseFolders();
+      await page.waitForFunction(() => window.folderRefreshMock.pending);
+      await report({
+        phase: 'metadata',
+        completed: 1,
+        total: initial.length,
+        rows: initial.slice(0, 1),
+      });
+      const folderCell = row('src').locator('button.left');
+      await folderCell.focus();
       await respond(initial);
+      assert.equal(await focusPath(), 'src');
+      assert.equal(await row('src').locator('abbr').count(), 0);
+      assert.equal(await row('src').count(), 1);
+      assert.equal(
+        await toolbar.locator('.folder-count').textContent(),
+        `4 / ${initial.length}개`,
+      );
       await assertSpace('여유 공간: 1 GiB', '여유 공간: 1 GiB');
       assert.equal(await progress.count(), 0);
       await testVisibleSelectAll(page, list, platform);

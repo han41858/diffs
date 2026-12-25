@@ -224,12 +224,13 @@ fn metadata_rows(
     left: &Path,
     right: &Path,
     checkpoint: &(impl Fn() -> io::Result<()> + Sync),
-    mut progress: impl FnMut(comparison::ComparisonPhase),
+    mut progress: impl FnMut(comparison::ComparisonPhase, &[Row]),
 ) -> Result<Vec<Row>, String> {
     use comparison::ComparisonPhase::Metadata;
     use scan::Inventory;
 
-    let [left_scan, right_scan] = scan::scan_roots([left, right], checkpoint, &mut progress)?;
+    let [left_scan, right_scan] =
+        scan::scan_roots([left, right], checkpoint, |phase| progress(phase, &[]))?;
     let Inventory {
         files: a,
         dirs: left_dirs,
@@ -245,14 +246,19 @@ fn metadata_rows(
     }
     checkpoint().map_err(|e| e.to_string())?;
     let total = paths.len();
-    progress(Metadata {
-        completed: 0,
-        total,
-    });
-    let rows = paths
+    progress(
+        Metadata {
+            completed: 0,
+            total,
+        },
+        &[],
+    );
+    let mut rows = Vec::with_capacity(total);
+    let mut batch_start = 0;
+    paths
         .into_iter()
         .enumerate()
-        .map(|(index, key)| {
+        .try_for_each(|(index, key)| -> Result<(), String> {
             checkpoint().map_err(|e| e.to_string())?;
             let x = left.join(key);
             let y = right.join(key);
@@ -292,14 +298,15 @@ fn metadata_rows(
                 Ok(status) => row.status = status,
                 Err(e) => row.error = Some(e),
             }
+            rows.push(row);
             let completed = index + 1;
             if completed % PROGRESS_BATCH == 0 || completed == total {
                 checkpoint().map_err(|e| e.to_string())?;
-                progress(Metadata { completed, total });
+                progress(Metadata { completed, total }, &rows[batch_start..]);
+                batch_start = completed;
             }
-            Ok(row)
-        })
-        .collect::<Result<_, String>>()?;
+            Ok(())
+        })?;
     checkpoint().map_err(|e| e.to_string())?;
     Ok(rows)
 }
