@@ -290,7 +290,7 @@ export async function testCopy(browser, url) {
     await sizeColor();
     assert.equal(await button('복사').isEnabled(), true);
     await page.keyboard.press('Escape');
-    await page.locator('dialog.copy-dialog').waitFor({ state: 'hidden' });
+    await dialog.waitFor({ state: 'hidden' });
     await button('좌우 바꾸기').click();
     for (const file of ['a', 'b', 'c'])
       await cell('왼쪽', `src/${file}`).click({ modifiers: ['Control'] });
@@ -616,6 +616,32 @@ export async function testCopy(browser, url) {
       const ipc = window.__TAURI_INTERNALS__;
       const invoke = ipc.invoke.bind(ipc);
       ipc.invoke = async (command, args) => {
+        if (command === 'prepare_trash') {
+          mock.trash = args;
+          return {
+            id: 88,
+            items: args.paths.map((path) => ({
+              path,
+              directory: path === 'src',
+            })),
+          };
+        }
+        if (command === 'cancel_trash') {
+          mock.cancelTrash = args.id;
+          return;
+        }
+        if (command === 'execute_trash') {
+          mock.trashId = args.id;
+          return [
+            { path: 'src/a', status: 'trashed', message: '' },
+            { path: 'src/b', status: 'failed', message: '권한 없음' },
+            { path: 'src', status: 'skipped', message: '남은 항목' },
+          ];
+        }
+        if (command === 'refresh_transfer' && args.id === 88) {
+          mock.trashPatch = args;
+          return { rows: [], removed: ['src/a'], errors: [] };
+        }
         const answer = await invoke(command, args);
         if (command === 'prepare_copy') {
           for (const item of answer.files) {
@@ -662,6 +688,30 @@ export async function testCopy(browser, url) {
     await overwrite.check();
     await dialog.getByText('복사할 파일 2개 · 폴더 1개 · 2 KiB').waitFor();
     await button('취소').click();
+
+    const trash = button('휴지통으로 이동');
+    await trash.click();
+    const modal = page.getByRole('dialog', { name: '휴지통 이동 확인' });
+    await modal.getByText('파일 2개 · 폴더 1개').waitFor();
+    await modal.getByText(/현재 필터/).waitFor();
+    await modal.getByText(/왼쪽 ·/).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.copyMock.trash), {
+      from: '/other-left',
+      other: '/other-right',
+      paths: ['src', 'src/a', 'src/b'],
+    });
+    await page.keyboard.press('Escape');
+    await modal.waitFor({ state: 'hidden' });
+    assert.equal(await page.evaluate(() => window.copyMock.cancelTrash), 88);
+    assert.equal(await page.evaluate(() => window.copyMock.trashId), undefined);
+    await trash.click();
+    await modal.getByRole('button', { name: '휴지통으로 이동' }).click();
+    const outcome = page.getByRole('dialog', { name: '휴지통 이동 결과' });
+    await outcome.getByText('이동 완료 1개 · 건너뜀 1개 · 실패 1개').waitFor();
+    await outcome.getByText(/권한 없음/).waitFor();
+    await outcome.getByRole('button', { name: '닫기' }).click();
+    await page.waitForFunction(() => window.copyMock.trashPatch);
+    assert.equal(await page.evaluate(() => window.copyMock.trashId), 88);
 
     // The right side of 'other' is physically empty despite its left child.
     await button('Include').click();

@@ -22,6 +22,7 @@ mod platform;
 #[path = "copy/text.rs"]
 pub mod text;
 use platform::{actual, id, Dir};
+pub use session::{TrashPlan, TrashResult};
 
 #[derive(Debug, PartialEq)]
 struct Preview {
