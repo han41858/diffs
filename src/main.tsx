@@ -1974,11 +1974,9 @@ function App() {
       if (id === generation.current) setPending(null);
     }
   }
-  async function changeFolder(
-    index: number,
-    choose: () => Promise<Source | null>,
-  ) {
+  async function changeFolder(index: number, path: string) {
     if (
+      !native ||
       !rows ||
       detail ||
       busy ||
@@ -1989,22 +1987,12 @@ function App() {
       return;
     const side = (swapped ? index === 1 : index === 0) ? 0 : 1;
     const [a, b] = pair;
-    if (!a || !b) return;
+    if (!a || !b || (side === 0 ? a : b).path === path) return;
+    const source: Source = { path, folder: true };
     pathLock.current = true;
     setPathChanging(true);
     updatePrecisionGate();
     try {
-      const source = await choose();
-      if (!source) {
-        fail(
-          native
-            ? '폴더 선택을 취소했습니다.'
-            : '폴더를 선택하지 않았거나 브라우저가 읽을 파일이 없습니다.',
-        );
-        return;
-      }
-      if (!source.folder) throw Error('파일이 아닌 폴더를 선택하세요.');
-      if (mutationLocked()) return;
       await run(
         side === 0 ? source : a,
         side === 1 ? source : b,
@@ -2340,12 +2328,12 @@ function App() {
             if (rows && !detail) {
               return (
                 <FolderPath
-                  key={i}
+                  key={`${i}-${swapped}`}
                   side={i === 0 ? '왼쪽' : '오른쪽'}
                   path={source!.path}
                   revision={listingRevision}
                   disabled={busy || preparing || transferring || pathChanging}
-                  onChange={(choose) => void changeFolder(i, choose)}
+                  onCommit={(path) => void changeFolder(i, path)}
                 />
               );
             }
