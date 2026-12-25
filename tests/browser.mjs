@@ -204,7 +204,7 @@ async function testNativeDropPairs(browser, images) {
               return;
             case 'read_text':
               return {
-                value: args.root,
+                value: window.blockText?.[args.root] ?? args.root,
                 parent: '/sample',
                 revision: args.root,
               };
@@ -330,6 +330,111 @@ async function testNativeDropPairs(browser, images) {
     await leave.getByRole('button', { name: '변경 폐기' }).click();
     await page.waitForFunction(() => window.approvedExit);
     // The mock records exit approval but does not tear down the actual window.
+    await back.click();
+    await leave.getByRole('button', { name: '변경 폐기' }).click();
+
+    const leftFile = '/sample/blocks.ts';
+    const rightFile = '/sample/blocks.js';
+    const leftLines = [
+      '// left start',
+      '// common A',
+      '// common B',
+      'const shared = 1;',
+      '// common C',
+      '// common D',
+      '// common E',
+      '// common F',
+      '// left end',
+    ];
+    const rightLines = [
+      '// common A',
+      '// common B',
+      'const shared = 2;',
+      '// common C',
+      '// common D',
+      '// right extra',
+      '// common E',
+      '// common F',
+    ];
+    await page.evaluate(
+      (blockText) => {
+        window.blockText = blockText;
+        window.savedText = undefined;
+        window.rejectTextSave = false;
+      },
+      {
+        [leftFile]: leftLines.join('\n'),
+        [rightFile]: rightLines.join('\n'),
+      },
+    );
+    await drop(0, [leftFile, rightFile]);
+    const blockGroup = page.getByRole('group', { name: '변경 블록 반영' });
+    const blockPicker = page.getByLabel('반영할 변경 블록');
+    const applyRight = blockGroup.getByRole('button', {
+      name: /왼쪽에서 오른쪽으로 반영/,
+    });
+    const applyLeft = blockGroup.getByRole('button', {
+      name: /오른쪽에서 왼쪽으로 반영/,
+    });
+    const waitBlocks = (count) =>
+      page.waitForFunction(
+        (count) =>
+          document.querySelector('#text-block-select')?.options.length ===
+          count,
+        count,
+      );
+    await waitBlocks(4);
+    await blockPicker.selectOption('0');
+    assert.equal(await applyRight.textContent(), '반영 →');
+    assert.equal(await applyLeft.textContent(), '← 반영');
+    // A second activation in the same task must not use the old empty range.
+    await blockGroup.evaluate((group) => {
+      const [right, left] = group.querySelectorAll('button');
+      right.click();
+      left.click();
+    });
+    await waitBlocks(3);
+    await leftState.getByText('저장됨').waitFor();
+    await rightState.getByText('미저장').waitFor();
+    await page.keyboard.press('ControlOrMeta+z');
+    await waitBlocks(4);
+    await rightState.getByText('저장됨').waitFor();
+    await page.keyboard.press('ControlOrMeta+Shift+z');
+    await waitBlocks(3);
+    await rightState.getByText('미저장').waitFor();
+
+    await blockPicker.selectOption('0');
+    await applyLeft.press('Enter');
+    await waitBlocks(2);
+    await leftState.getByText('미저장').waitFor();
+    await blockPicker.selectOption('0');
+    await applyRight.click();
+    await waitBlocks(1);
+    await page.getByRole('button', { name: '좌우 바꾸기' }).click();
+    await waitBlocks(1);
+    assert.deepEqual(await paths.allTextContents(), [rightFile, leftFile]);
+    await blockGroup
+      .getByRole('button', {
+        name: '1번 블록을 오른쪽에서 왼쪽으로 반영 (blocks.js)',
+        exact: true,
+      })
+      .click();
+    await page.getByText('텍스트 동일', { exact: true }).waitFor();
+    await blockGroup.waitFor({ state: 'detached' });
+    await leftState.getByText('미저장').waitFor();
+    assert.equal(await page.evaluate(() => window.savedText), undefined);
+    await back.click();
+    await leave.getByRole('button', { name: '취소' }).click();
+    await leftState.getByText('미저장').waitFor();
+    await page.getByRole('button', { name: '왼쪽 저장' }).click();
+    await leftState.getByText('저장됨').waitFor();
+    const saved = await page.evaluate(() => window.savedText);
+    assert.equal(saved.root, rightFile);
+    assert.equal(
+      saved.value,
+      leftLines.join('\n').replace('const shared = 1;', 'const shared = 2;'),
+    );
+    await rightState.getByText('미저장').waitFor();
     await back.click();
     await leave.getByRole('button', { name: '변경 폐기' }).click();
 
@@ -1814,11 +1919,9 @@ async function testProgressiveComparison(browser) {
     await page.waitForFunction(() => window.precisionMock.jobs.size > 0);
     await row('a00.txt').locator('button.left').press('Enter');
     await page
-      .locator('.editor.original, .editor.modified')
-      .first()
-      .locator('.view-lines')
+      .getByRole('button', { name: /오른쪽에서 왼쪽으로 반영/ })
       .click();
-    await page.keyboard.insertText('saved edit');
+    await page.getByText('텍스트 동일', { exact: true }).waitFor();
     await page.getByRole('button', { name: '왼쪽 저장' }).click();
     await page.waitForFunction(() => window.precisionMock.starts.length === 4);
     await page.waitForFunction(() =>
@@ -1839,10 +1942,10 @@ async function testProgressiveComparison(browser) {
       .waitFor();
     assert.deepEqual(
       await page.evaluate(() => {
-        const { root, key } = window.precisionMock.saved;
-        return { root, key };
+        const { root, key, value } = window.precisionMock.saved;
+        return { root, key, value };
       }),
-      { root: '/left', key: 'a00.txt' },
+      { root: '/left', key: 'a00.txt', value: '/right/a00.txt' },
     );
     await back.click();
     await page.waitForFunction(() => {
@@ -2294,6 +2397,10 @@ try {
     else await leaf.dblclick();
     await nestedText.waitFor();
     await assertTextLanguages('typescript', 'typescript');
+    assert.equal(
+      await page.getByRole('group', { name: '변경 블록 반영' }).count(),
+      0,
+    );
     if (keyboard) await page.keyboard.press('Escape');
     else await back.click();
     await leaf.waitFor();
