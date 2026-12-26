@@ -1,5 +1,7 @@
 pub mod comparison;
 pub mod copy;
+#[cfg(windows)]
+pub mod source_picker;
 pub mod transfer;
 use serde::Serialize;
 

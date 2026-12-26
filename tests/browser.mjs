@@ -71,6 +71,7 @@ async function testRecentStorage(browser) {
             localStorage.setItem(key, stored);
           }
           const paths = ['/sample/left', '/sample/right'];
+          Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
           window.isTauri = true;
           window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
             unregisterListener() {},
@@ -88,6 +89,7 @@ async function testRecentStorage(browser) {
                   return 0;
                 case 'plugin:event|unlisten':
                   return;
+                case 'choose_source':
                 case 'plugin:dialog|open':
                   return paths.shift();
                 case 'directory':
@@ -142,9 +144,6 @@ async function testRecentStorage(browser) {
         await page
           .getByRole('button', { name: `${side} 비교 항목 선택` })
           .click();
-        await page
-          .getByRole('button', { name: '폴더 선택', exact: true })
-          .click();
       }
       await page.getByRole('button', { name: '뒤로 가기' }).click();
       await summary.click();
@@ -170,6 +169,7 @@ async function testNativeDropPairs(browser, images) {
       const callbacks = new Map();
       const listeners = new Map();
       let nextId = 0;
+
       Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
       window.isTauri = true;
       window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
@@ -196,8 +196,11 @@ async function testNativeDropPairs(browser, images) {
                 listeners.delete(args.event);
               }
               return;
-            case 'plugin:dialog|open':
-              return '/sample/kept-folder';
+            case 'choose_source':
+              window.choices = (window.choices || 0) + 1;
+              return new Promise((resolve) => {
+                window.finishChoice = resolve;
+              });
             case 'directory':
               if (args.path === '/sample/missing.txt') {
                 throw Error('경로를 확인할 수 없습니다.');
@@ -446,11 +449,34 @@ async function testNativeDropPairs(browser, images) {
 
     await testSelectedLines(page, drop);
 
-    await zones
-      .nth(0)
-      .getByRole('button', { name: '왼쪽 비교 항목 선택' })
-      .click();
-    await page.getByRole('button', { name: '폴더 선택', exact: true }).click();
+    const trigger = zones.nth(0).locator('.zone-trigger');
+    const choose = async (path, key) => {
+      const count = await page.evaluate(() => window.choices || 0);
+      if (key) await trigger.press(key);
+      else await trigger.click();
+      await page.waitForFunction((n) => window.choices === n + 1, count);
+      await zones.nth(1).locator('.zone-trigger').click();
+      assert.equal(await page.evaluate(() => window.choices), count + 1);
+      assert.equal(await page.locator('.zone-options').count(), 0);
+      await page.evaluate((value) => window.finishChoice(value), path);
+      await page.waitForFunction(
+        () =>
+          document.activeElement === document.querySelector('.zone-trigger'),
+      );
+    };
+    await choose('/sample/kept.txt', 'Enter');
+    await trigger.getByText('/sample/kept.txt', { exact: true }).waitFor();
+    await choose(null, 'Space');
+    await choose('/sample/missing.txt');
+    await page
+      .getByRole('alert')
+      .filter({ hasText: '경로를 확인할 수 없습니다' })
+      .waitFor();
+    await trigger.getByText('/sample/kept.txt', { exact: true }).waitFor();
+    await page.getByRole('button', { name: '왼쪽 선택 해제' }).click();
+    await page.getByRole('button', { name: '왼쪽 비교 항목 선택' }).waitFor();
+    await choose('/sample/kept-folder');
+    await trigger.getByText('/sample/kept-folder', { exact: true }).waitFor();
     await drop(1, ['/sample/kept.txt']);
     const alert = page.getByRole('alert');
     await alert.filter({ hasText: '폴더와 파일' }).waitFor();
@@ -807,6 +833,7 @@ async function testFolderRefresh(browser) {
                   return 0;
                 case 'plugin:event|unlisten':
                   return;
+                case 'choose_source':
                 case 'plugin:dialog|open':
                   return paths.shift();
                 case 'directory':
@@ -932,9 +959,6 @@ async function testFolderRefresh(browser) {
         for (const side of ['왼쪽', '오른쪽']) {
           await page
             .getByRole('button', { name: `${side} 비교 항목 선택` })
-            .click();
-          await page
-            .getByRole('button', { name: '폴더 선택', exact: true })
             .click();
         }
       }
@@ -2370,6 +2394,7 @@ async function testProgressiveComparison(browser) {
         },
       };
       window.precisionMock = mock;
+      Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
       window.isTauri = true;
       window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
       window.__TAURI_INTERNALS__ = {
@@ -2385,6 +2410,7 @@ async function testProgressiveComparison(browser) {
               return 0;
             case 'plugin:event|unlisten':
               return;
+            case 'choose_source':
             case 'plugin:dialog|open':
               return roots.shift();
             case 'directory':
@@ -2507,9 +2533,6 @@ async function testProgressiveComparison(browser) {
     for (const side of ['왼쪽', '오른쪽']) {
       await page
         .getByRole('button', { name: `${side} 비교 항목 선택` })
-        .click();
-      await page
-        .getByRole('button', { name: '폴더 선택', exact: true })
         .click();
     }
     const list = page.locator('.list');
@@ -2840,6 +2863,7 @@ async function testFolderPathChanges(browser) {
         { path: 'src/nested.ts', left: info, status: 'left' },
       ];
       const mock = (window.folderPathMock = { requests: [], cancelled: [] });
+      Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
       window.isTauri = true;
       window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
       window.__TAURI_INTERNALS__ = {
@@ -2855,6 +2879,7 @@ async function testFolderPathChanges(browser) {
               return 0;
             case 'plugin:event|unlisten':
               return;
+            case 'choose_source':
             case 'plugin:dialog|open':
               return choices.shift();
             case 'directory':
@@ -2910,7 +2935,6 @@ async function testFolderPathChanges(browser) {
     const selection = page.getByRole('button', { name: '복사 선택 해제' });
     for (const side of ['왼쪽', '오른쪽']) {
       await button(`${side} 비교 항목 선택`).click();
-      await button('폴더 선택').click();
     }
     await page.waitForFunction(() => Boolean(window.folderPathMock.deliverOld));
     assert.deepEqual(await nativeFolderPaths(page), ['/demo/a', '/demo/b']);

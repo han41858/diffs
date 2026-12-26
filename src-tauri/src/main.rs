@@ -8,7 +8,15 @@ use std::{
 };
 use tauri::{Emitter, Manager};
 
+mod choose;
 mod entry_shell;
+
+#[tauri::command]
+async fn choose_source(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || choose::source(window))
+        .await
+        .map_err(|e| e.to_string())?
+}
 
 #[tauri::command]
 fn directory(path: PathBuf) -> Result<bool, String> {
@@ -354,6 +362,7 @@ fn main() {
         })
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
+            choose_source,
             directory,
             folder_parent,
             double_click_interval_ms,
