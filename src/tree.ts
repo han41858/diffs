@@ -5,6 +5,7 @@ export type Entry = Row & {
   depth: number;
   folder: boolean;
   waiting: number;
+  structureChanged: boolean;
   folderBytes?: Partial<Record<TreeSort['side'], number | null>>;
   children: Entry[];
 };
@@ -29,6 +30,16 @@ function sortValue(node: Entry, { side, column }: TreeSort) {
   return directory || node[side] ? node.name : undefined;
 }
 
+// Classify the path itself before folder statuses summarize their children.
+function hasStructureChange(row: Row) {
+  if (row.metadata_incomplete?.some(Boolean)) return false;
+  const left = row.left_dir ? 'folder' : row.left ? 'file' : undefined;
+  const right = row.right_dir ? 'folder' : row.right ? 'file' : undefined;
+  if (left === right) return false;
+  if (left && right) return true;
+  return left ? row.status === 'left' : row.status === 'right';
+}
+
 export function buildTree(
   rows: Row[],
   sort?: TreeSort,
@@ -45,6 +56,7 @@ export function buildTree(
       depth: parts.length - 1,
       folder: !!(row.left_dir || row.right_dir),
       waiting: row.status === 'pending' ? 1 : 0,
+      structureChanged: !failedPaths.has(row.path) && hasStructureChange(row),
       children: [],
     });
   }
@@ -151,10 +163,10 @@ export function buildTree(
 
 export function filterTree(
   nodes: Entry[],
-  matches: (row: Row) => boolean,
-  keepLeafOnEitherSide?: (node: Entry) => boolean,
+  matches: (row: Entry) => boolean,
+  canMatchOnItsOwn?: (node: Entry) => boolean,
 ): Entry[] {
-  const work = filterTreeSteps(nodes, matches, keepLeafOnEitherSide);
+  const work = filterTreeSteps(nodes, matches, canMatchOnItsOwn);
   for (let step = work.next(); ; step = work.next()) {
     if (step.done) return step.value;
   }
@@ -162,8 +174,8 @@ export function filterTree(
 
 export function* filterTreeSteps(
   nodes: Entry[],
-  matches: (row: Row) => boolean,
-  keepLeafOnEitherSide: (node: Entry) => boolean = () => false,
+  matches: (row: Entry) => boolean,
+  canMatchOnItsOwn: (node: Entry) => boolean = () => false,
 ): Generator<void, Entry[]> {
   let operations = 0;
   function* visit(group: Entry[]): Generator<void, Entry[]> {
@@ -174,7 +186,7 @@ export function* filterTreeSteps(
       if (++operations % 256 === 0) yield;
       if (
         children.length ||
-        ((!node.children.length || node.error || keepLeafOnEitherSide(node)) &&
+        ((!node.children.length || node.error || canMatchOnItsOwn(node)) &&
           matches(node))
       )
         result.push({ ...node, children });
