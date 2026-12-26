@@ -32,8 +32,8 @@ fn panel() -> Result<Option<String>, String> {
     panel.setCanChooseDirectories(true);
     panel.setAllowsMultipleSelection(false);
     match panel.runModal() {
-        NSModalResponseCancel => Ok(None),
-        NSModalResponseOK => panel
+        result if result == NSModalResponseCancel => Ok(None),
+        result if result == NSModalResponseOK => panel
             .URL()
             .filter(|url| url.isFileURL())
             .and_then(|url| url.path())
