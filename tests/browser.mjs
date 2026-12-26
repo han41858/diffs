@@ -3565,12 +3565,26 @@ try {
     assert.ok(box);
     return box;
   };
+  const background = (locator) =>
+    locator.evaluate((el) => getComputedStyle(el).backgroundColor);
   for (const width of [viewport.width, 360]) {
     await page.setViewportSize({ ...viewport, width });
     let lightLayout;
     for (const colorScheme of ['light', 'dark']) {
       await page.emulateMedia({ colorScheme });
       await status.click();
+      await page.mouse.move(0, 0);
+      const buttonBackground = await background(status);
+      for (const label of ['Include', 'Exclude']) {
+        assert.equal(
+          buttonBackground,
+          await background(globButton(page, label)),
+        );
+      }
+      assert.equal(
+        await background(statusMenu),
+        await background(page.locator('.folder-tools')),
+      );
       const button = await boxOf(status);
       const triggerIcon = await boxOf(statusIcon(status));
       const menu = await boxOf(statusMenu);
@@ -3594,9 +3608,9 @@ try {
       assert.equal(new Set(shapes.values()).size, labels.length);
       assert.equal(await statusIcon(status).innerHTML(), shapes.get('전체'));
       await page.keyboard.press('Escape');
-      for (const [path, name, lightColor, darkColor] of [
-        ['config.ts', '내용 다름', 'rgb(152, 73, 7)', 'rgb(255, 194, 138)'],
-        ['binary', '동일', 'rgb(100, 107, 118)', 'rgb(203, 210, 222)'],
+      for (const [path, name, color, cellBackground] of [
+        ['config.ts', '내용 다름', 'rgb(152, 73, 7)', 'rgb(255, 243, 230)'],
+        ['binary', '동일', 'rgb(100, 107, 118)', 'rgba(0, 0, 0, 0)'],
       ]) {
         const row = rowPath(path);
         await assertRowStatus(row, name);
@@ -3615,8 +3629,9 @@ try {
         near(middleY(icon), middleY(rowBox));
         assert.equal(
           await mark.evaluate((el) => getComputedStyle(el).color),
-          colorScheme === 'light' ? lightColor : darkColor,
+          color,
         );
+        assert.equal(await background(mark), cellBackground);
         layout.push(rowBox, icon);
       }
       if (colorScheme === 'light') lightLayout = layout;

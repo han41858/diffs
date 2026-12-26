@@ -489,41 +489,6 @@ button.row:hover {
   background: var(--wash);
   outline: none;
 }
-@media (prefers-color-scheme: dark) {
-  .status-filter {
-    --accent: #adc8ff;
-    --ink: #adc8ff;
-    --wash: #334768;
-    --line: #687a97;
-    --status-surface: #202a3b;
-    color: #e8eef9;
-  }
-  .status-filter > button,
-  .status-menu {
-    background: var(--status-surface);
-  }
-  .status-menu button {
-    background: transparent;
-  }
-  .row > .comparison-status {
-    background: #202a3b;
-    color: #e8eef9;
-  }
-  .row.left > .comparison-status,
-  .row.pending > .comparison-status {
-    color: #adc8ff;
-  }
-  .row.right > .comparison-status,
-  .row.changed > .comparison-status {
-    color: #ffc28a;
-  }
-  .row.changed > .comparison-status {
-    background: #432d1e;
-  }
-  .row.same > .comparison-status {
-    color: #cbd2de;
-  }
-}
 .entry {
   display: flex;
   align-items: center;
