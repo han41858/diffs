@@ -3542,6 +3542,7 @@ try {
     assert.equal(await nestedImage.getAttribute('aria-pressed'), 'true');
     assert.equal(await fileRow('left').getAttribute('aria-expanded'), 'true');
   }
+  await fileRow('right').press('ArrowRight');
   await fileRow('right/shared.PNG').press('Enter');
   await right.getByText('원본: 2 × 3 px', { exact: true }).waitFor();
   await left.getByText('파일 없음', { exact: true }).waitFor();
