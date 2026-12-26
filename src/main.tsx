@@ -55,6 +55,7 @@ import RenameTools, {
   type RenameTarget,
 } from './RenameTools';
 import FolderPath from './FolderPath';
+import StatusIcon, { statusLabels } from './StatusIcon';
 import { PrecisionQueue, viewportRows, type PrecisionView } from './precision';
 import { capacity, spaceLabel } from './TransferProgress';
 import ImageView from './ImageView';
@@ -99,24 +100,6 @@ function checkDropLimit(count: number) {
   if (count > 2) throw Error('한 번에 최대 두 항목만 놓을 수 있습니다.');
 }
 
-const modes: Record<FolderSettings['mode'], string> = {
-  all: '◫  전체',
-  diff: '±  차이만',
-  structure: '⊞  구성 다름',
-  changed: '≠  내용 다름',
-  left: '■□  왼쪽에만',
-  right: '□■  오른쪽에만',
-  same: '=  동일',
-  error: '!  오류',
-};
-const glyph = {
-  changed: '≠',
-  left: '■□',
-  right: '□■',
-  same: '=',
-  error: '!',
-  pending: '…',
-};
 function opposite<T extends string>(value: T) {
   return value === 'left' ? 'right' : value === 'right' ? 'left' : value;
 }
@@ -192,7 +175,7 @@ function StatusFilter({
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const menuId = useId();
-  const label = modes[mode];
+  const label = statusLabels[mode];
   useFilterPopup(open, trigger, menu);
 
   useLayoutEffect(() => {
@@ -248,7 +231,8 @@ function StatusFilter({
           setOpen(true);
         }}
       >
-        {label}
+        <StatusIcon status={mode} />
+        <span>{label}</span>
         <ChevronDown size={14} aria-hidden="true" />
       </button>
       {open && (
@@ -280,7 +264,8 @@ function StatusFilter({
                 menu.current?.querySelectorAll('button')[next]?.focus();
               }}
             >
-              {modes[id]}
+              <StatusIcon status={id} />
+              <span>{statusLabels[id]}</span>
             </button>
           ))}
         </div>
@@ -1240,12 +1225,19 @@ function Listing({
             const pendingLabel = r.folder
               ? `하위 정밀 비교 대기 ${r.waiting}개`
               : '정밀 비교 대기';
+            const statusId = `${metadataPrefix}-${index}-status`;
+            const statusLabel =
+              partial && r.folder
+                ? '폴더 상태 집계 대기'
+                : status === 'pending'
+                  ? (!r.waiting && r.error) || pendingLabel
+                  : `${r.error || statusLabels[status]}${r.waiting ? ` · ${pendingLabel}` : ''}`;
             return (
               <div className="row-controls" key={r.path}>
                 <RowTag
                   role={selectable ? 'group' : undefined}
                   aria-label={selectable ? r.path : undefined}
-                  aria-describedby={pendingId}
+                  aria-describedby={selectable ? pendingId : statusId}
                   tabIndex={selectable ? -1 : undefined}
                   data-current={selected === r.path || undefined}
                   className={'row ' + status + (r.folder ? ' directory' : '')}
@@ -1505,22 +1497,15 @@ function Listing({
                       </Cell>
                     );
                   })}
-                  <b
-                    title={
-                      partial && r.folder
-                        ? '폴더 상태 집계 대기'
-                        : r.waiting
-                          ? status === 'pending'
-                            ? pendingLabel
-                            : `${r.error || modes[status]} · ${pendingLabel}`
-                          : r.error ||
-                            (status === 'pending'
-                              ? pendingLabel
-                              : modes[status])
-                    }
+                  <span
+                    id={statusId}
+                    className="comparison-status"
+                    role="img"
+                    aria-label={statusLabel}
+                    title={statusLabel}
                   >
-                    {glyph[status]}
-                  </b>
+                    <StatusIcon status={status} />
+                  </span>
                   {pendingId && (
                     <span className="sort-announcement" id={pendingId}>
                       {pendingLabel}

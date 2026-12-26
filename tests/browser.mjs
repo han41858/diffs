@@ -37,6 +37,34 @@ async function assertGlob(page, label, value) {
   await page.keyboard.press('Escape');
 }
 
+const statusIcon = (owner) => owner.locator('svg.status-icon');
+const rowStatus = (row) => row.locator('.comparison-status');
+
+async function assertStatusIcon(owner) {
+  const icon = statusIcon(owner);
+  assert.equal(await icon.count(), 1);
+  assert.equal(await icon.getAttribute('aria-hidden'), 'true');
+  assert.equal(await icon.getAttribute('focusable'), 'false');
+  assert.deepEqual(
+    await icon.evaluate((el) => {
+      const { width, height } = el.getBoundingClientRect();
+      const { color, stroke, strokeWidth } = getComputedStyle(el);
+      return [width, height, stroke === color, strokeWidth];
+    }),
+    [16, 16, true, '1.5px'],
+  );
+}
+
+async function assertRowStatus(row, name) {
+  const mark = rowStatus(row);
+  assert.equal(await mark.getAttribute('role'), 'img');
+  const label = await mark.getAttribute('aria-label');
+  if (typeof name === 'string') assert.equal(label, name);
+  else assert.match(label, name);
+  assert.equal(await mark.getAttribute('title'), label);
+  await assertStatusIcon(mark);
+}
+
 async function testRecentStorage(browser) {
   const key = 'diffs.recent-comparisons';
   const validEntry = {
@@ -1065,7 +1093,7 @@ async function testFolderRefresh(browser) {
       });
       await row('src').waitFor();
       assert.equal(await row('stale').count(), 0);
-      assert.equal(await row('src').locator('b').textContent(), '…');
+      await assertRowStatus(row('src'), '폴더 상태 집계 대기');
       assert.equal(
         await row('src').locator('abbr[title="폴더 크기 집계 대기"]').count(),
         2,
@@ -1181,7 +1209,7 @@ async function testFolderRefresh(browser) {
       assert.equal(await progress.count(), 0);
       await testVisibleSelectAll(page, list, platform);
       const target = row('src/m.ts');
-      await target.locator('b').click();
+      await rowStatus(target).click();
       const rowIndex = () =>
         target.evaluate((element) =>
           Array.from(
@@ -1192,7 +1220,7 @@ async function testFolderRefresh(browser) {
       const beforeShortcut = await bounds();
       await shortcut(key);
       await assertRefreshing(beforeShortcut);
-      assert.equal(await target.locator('b').textContent(), '=');
+      await assertRowStatus(target, '동일');
       assert.equal(await row('src/delete.ts').count(), 1);
       assert.equal(await row('src/a.ts').count(), 0);
       assert.equal(await focusPath(), 'src/m.ts');
@@ -1201,7 +1229,7 @@ async function testFolderRefresh(browser) {
       await respond([...added, file('src/m.ts'), file('src/z.ts', 'left')]);
       await assertSpace(unavailable, '여유 공간: 5.36 GiB');
       assert.notEqual(await rowIndex(), oldIndex);
-      assert.equal(await target.locator('b').textContent(), '≠');
+      await assertRowStatus(target, '내용 다름');
       assert.equal(await target.getAttribute('data-current'), 'true');
       assert.equal(await row('src/delete.ts').count(), 0);
       assert.equal(await row('src/a.ts').count(), 1);
@@ -1452,7 +1480,7 @@ async function testFolderRefresh(browser) {
         await selectLeft('src/filler-0.ts');
         await selectLeft('src/m.ts');
         await selectLeft('src/filler-1.ts');
-        await target.locator('b').click();
+        await rowStatus(target).click();
         const swap = page.getByRole('button', { name: '좌우 바꾸기' });
         const dialog = page.getByRole('dialog', { name: '파일 이동 확인' });
         const approve = dialog.getByRole('button', {
@@ -1517,7 +1545,7 @@ async function testFolderRefresh(browser) {
         await dialog.getByText('이동할 파일 3개 · 9 B').waitFor();
         await approve.click();
         await assertRefreshing();
-        assert.equal(await row('src/z.ts').locator('b').textContent(), '□■');
+        await assertRowStatus(row('src/z.ts'), '오른쪽에만');
         assert.deepEqual(await calls(), [roots, roots]);
         assert.deepEqual(
           await page.evaluate(() => window.folderRefreshMock.patches),
@@ -1572,7 +1600,7 @@ async function testFolderRefresh(browser) {
         await page.setViewportSize(viewport);
 
         await respond([file('src/m.ts'), file('src/z.ts', 'right')]);
-        assert.equal(await row('src/z.ts').locator('b').textContent(), '■□');
+        await assertRowStatus(row('src/z.ts'), '왼쪽에만');
         assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
         assert.equal(await focusPath(), 'src/m.ts');
         await assertListEnd();
@@ -1739,7 +1767,7 @@ async function testFolderRefresh(browser) {
       await page.getByRole('menuitemradio', { name: /차이만/ }).click();
       await waitForFilter(page);
       await row('docs').locator('[data-folder-toggle]').first().click();
-      await target.locator('b').click();
+      await rowStatus(target).click();
       await page.getByRole('button', { name: '좌우 바꾸기' }).click();
       const scrollTop = await list.evaluate((element) => {
         element.scrollTop = 160;
@@ -1761,7 +1789,7 @@ async function testFolderRefresh(browser) {
       assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
       assert.equal(await row('docs').getAttribute('aria-expanded'), 'false');
       assert.equal(await row('docs/guide.md').count(), 0);
-      assert.equal(await row('src/z.ts').locator('b').textContent(), '□■');
+      await assertRowStatus(row('src/z.ts'), '오른쪽에만');
       for (const path of ['dist/build.ts', 'tmp/cache.md', 'src/ignore.txt']) {
         assert.equal(await row(path).count(), 0);
       }
@@ -2086,13 +2114,15 @@ async function testStructureFilter(page, respond, file, dir, roots) {
   assert.deepEqual(await paths(), ['both', 'both/changed.ts', 'content']);
   await choose(/오류/);
   assert.deepEqual(await paths(), ['conflict', 'unreadable.ts']);
+  await assertRowStatus(row('conflict'), '파일과 폴더의 경로가 겹칩니다.');
+  await assertRowStatus(row('unreadable.ts'), '읽을 수 없습니다.');
   await choose(/동일/);
   assert.deepEqual(await paths(), ['same']);
   await choose(structure);
   const swap = page.getByRole('button', { name: '좌우 바꾸기' });
   await swap.click();
   assert.deepEqual(await paths(), expanded);
-  assert.equal(await row('both/only.ts').locator('b').textContent(), '□■');
+  await assertRowStatus(row('both/only.ts'), '오른쪽에만');
   await swap.click();
   await setGlob(page, 'Include', 'both/**');
   assert.deepEqual(await paths(), ['both', 'both/only.ts']);
@@ -2121,7 +2151,8 @@ async function testStructureFilter(page, respond, file, dir, roots) {
     .getByRole('button', { name: `폴더: ${roots[0]} ↔ ${roots[1]}` })
     .click();
   await respond(rows);
-  assert.match(await status.innerText(), /⊞ 구성 다름/);
+  assert.equal(await status.innerText(), '구성 다름');
+  await assertStatusIcon(status);
   assert.deepEqual(await paths(), ['both']);
   assert.equal(await row('both').getAttribute('aria-expanded'), 'false');
   await assertGlob(page, 'Include', 'both/**');
@@ -2285,7 +2316,7 @@ async function testFolderSorting(page, respond) {
   await page.getByRole('menuitemradio', { name: /차이만/ }).click();
   await waitForFilter(page);
   await row('zulu').locator('[data-folder-toggle]').first().click();
-  await row('a.ts').locator('b').click();
+  await rowStatus(row('a.ts')).click();
   await sortButton('왼쪽', '크기').click();
   assert.deepEqual(await paths(), [
     'zulu',
@@ -2579,7 +2610,7 @@ async function testProgressiveComparison(browser) {
       .waitFor();
     await assertStatusLayout();
     assert.equal(await status.getByText(/비교 완료/).count(), 0);
-    assert.equal(await row('group').locator('b').textContent(), '…');
+    await assertRowStatus(row('group'), /^하위 정밀 비교 대기 \d+개$/);
     const sizes = () => row('group').locator('[id$="-size"]').allTextContents();
     assert.equal(await row('group/nested.txt').count(), 0);
     assert.deepEqual(await sizes(), ['3 B', '3 B']);
@@ -2657,11 +2688,11 @@ async function testProgressiveComparison(browser) {
     const seventh = firstSession[6];
     await complete('1', sixth.path, 'same');
     await complete('1', seventh.path, 'same');
-    assert.equal(await row(sixth.path).locator('b').textContent(), '…');
-    assert.equal(await row(seventh.path).locator('b').textContent(), '…');
+    await assertRowStatus(row(sixth.path), '정밀 비교 대기');
+    await assertRowStatus(row(seventh.path), '정밀 비교 대기');
 
     await swap.click();
-    assert.equal(await row('one.txt').locator('b').textContent(), '□■');
+    await assertRowStatus(row('one.txt'), '오른쪽에만');
     await restart.click();
     await page.waitForFunction(() => window.precisionMock.finishScan);
     await status
@@ -2669,7 +2700,7 @@ async function testProgressiveComparison(browser) {
       .filter({ hasText: '정밀 비교 대기' })
       .waitFor();
     assert.equal(await restart.getAttribute('aria-disabled'), 'true');
-    assert.equal(await row(sixth.path).locator('b').textContent(), '…');
+    await assertRowStatus(row(sixth.path), '정밀 비교 대기');
     await swap.click();
     await page.evaluate(() => window.precisionMock.finishScan());
     await calls(9);
@@ -2678,7 +2709,7 @@ async function testProgressiveComparison(browser) {
       { left: '/left', right: '/right' },
       { left: '/right', right: '/left' },
     ]);
-    assert.equal(await row('one.txt').locator('b').textContent(), '■□');
+    await assertRowStatus(row('one.txt'), '왼쪽에만');
     assert.deepEqual(await sizes(), ['3 B', '5 B']);
     await filter(/구성 다름/);
     assert.equal(await row('group/scanned.txt').count(), 1);
@@ -2742,7 +2773,7 @@ async function testProgressiveComparison(browser) {
     await filter(/내용 다름/);
     assert.equal(await row('group/scanned.txt').count(), 0);
     assert.equal(await row('group/nested.txt').count(), 1);
-    assert.equal(await row(old[0].path).locator('b').textContent(), '≠');
+    await assertRowStatus(row(old[0].path), '내용 다름');
     await filter(/차이만/);
     const requests = await page.evaluate(() => window.precisionMock.requests);
     assert.equal(requests.filter(({ id }) => id === '3').length, 41);
@@ -2791,7 +2822,7 @@ async function testProgressiveComparison(browser) {
       const bar = document.querySelector('.precision-progress progress');
       return bar.value === bar.max;
     });
-    assert.equal(await row('a00.txt').locator('b').textContent(), '≠');
+    await assertRowStatus(row('a00.txt'), '내용 다름');
     assert.deepEqual(await sizes(), ['7 B', '3 B']);
   } finally {
     await page.close();
@@ -3429,38 +3460,45 @@ try {
     locator.evaluate((el) => el === document.activeElement);
   async function assertStatus(label) {
     assert.equal(await status.innerText(), label);
+    assert.equal(await status.getAttribute('aria-label'), `상태: ${label}`);
     assert.equal(await status.getAttribute('aria-expanded'), 'false');
+    await assertStatusIcon(status);
+    const { width, height } = await status.boundingBox();
+    assert.deepEqual([width, height], [126, 36]);
   }
 
   async function chooseStatus(label) {
     await status.click();
-    await statusItem(label).click();
+    const item = statusItem(label);
+    const shape = await statusIcon(item).innerHTML();
+    await item.click();
     await assertStatus(label);
+    assert.equal(await statusIcon(status).innerHTML(), shape);
     await waitForFilter(page);
   }
 
-  await assertStatus('◫ 전체');
+  await assertStatus('전체');
   await status.press('Enter');
   assert.equal(await status.getAttribute('aria-expanded'), 'true');
-  assert.equal(await statusItem('◫ 전체').getAttribute('aria-checked'), 'true');
-  assert.ok(await focused(statusItem('◫ 전체')));
+  assert.equal(await statusItem('전체').getAttribute('aria-checked'), 'true');
+  assert.ok(await focused(statusItem('전체')));
   await page.keyboard.press('ArrowUp');
-  assert.ok(await focused(statusItem('! 오류')));
+  assert.ok(await focused(statusItem('오류')));
   await page.keyboard.press('ArrowDown');
-  assert.ok(await focused(statusItem('◫ 전체')));
+  assert.ok(await focused(statusItem('전체')));
   await page.keyboard.press('ArrowDown');
-  assert.ok(await focused(statusItem('± 차이만')));
+  assert.ok(await focused(statusItem('차이만')));
   assert.equal(
-    await statusItem('± 차이만').getAttribute('aria-checked'),
+    await statusItem('차이만').getAttribute('aria-checked'),
     'false',
   );
   await page.keyboard.press('ArrowDown');
-  assert.ok(await focused(statusItem('⊞ 구성 다름')));
+  assert.ok(await focused(statusItem('구성 다름')));
   await page.keyboard.press('ArrowDown');
-  assert.ok(await focused(statusItem('≠ 내용 다름')));
+  assert.ok(await focused(statusItem('내용 다름')));
   await page.keyboard.press('Escape');
   assert.equal(await statusMenu.count(), 0);
-  await assertStatus('◫ 전체');
+  await assertStatus('전체');
   assert.ok(await focused(status));
   assert.equal(await back.count(), 1);
   assert.equal(await page.locator('button[title="binary"]').count(), 1);
@@ -3507,42 +3545,106 @@ try {
     assert.equal(box.height, statusBox.height);
   }
 
-  async function assertGlyph(path, expected) {
-    const mark = page.locator(`button[title="${path}"] > b`);
-    assert.deepEqual(
-      await mark.evaluate((el) => {
-        const { color, backgroundColor } = getComputedStyle(el);
-        return [el.textContent, color, backgroundColor];
-      }),
-      expected,
-    );
-  }
-  await assertGlyph('config.ts', [
-    '≠',
-    'rgb(152, 73, 7)',
-    'rgb(255, 243, 230)',
-  ]);
-  await assertGlyph('binary', ['=', 'rgb(100, 107, 118)', 'rgba(0, 0, 0, 0)']);
-
   const rowPath = (path) => page.locator(`button[title="${path}"]`);
+  const labels = [
+    '전체',
+    '차이만',
+    '구성 다름',
+    '내용 다름',
+    '왼쪽에만',
+    '오른쪽에만',
+    '동일',
+    '오류',
+  ];
+  const viewport = page.viewportSize();
+  const near = (actual, expected) =>
+    assert.ok(Math.abs(actual - expected) < 1, `${actual} != ${expected}`);
+  const middleY = (box) => box.y + box.height / 2;
+  const boxOf = async (locator) => {
+    const box = await locator.boundingBox();
+    assert.ok(box);
+    return box;
+  };
+  for (const width of [viewport.width, 360]) {
+    await page.setViewportSize({ ...viewport, width });
+    let lightLayout;
+    for (const colorScheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme });
+      await status.click();
+      const button = await boxOf(status);
+      const triggerIcon = await boxOf(statusIcon(status));
+      const menu = await boxOf(statusMenu);
+      near(button.width, 126);
+      near(button.height, 36);
+      near(middleY(triggerIcon), middleY(button));
+      assert.ok(menu.x >= 0 && menu.x + menu.width <= width);
+      assert.ok(menu.y >= 0 && menu.y + menu.height <= viewport.height);
+      const shapes = new Map();
+      const layout = [button, triggerIcon, menu];
+      for (const label of labels) {
+        const item = statusItem(label);
+        await assertStatusIcon(item);
+        const itemBox = await boxOf(item);
+        const icon = await boxOf(statusIcon(item));
+        near(icon.x - itemBox.x, triggerIcon.x - button.x);
+        near(middleY(icon), middleY(itemBox));
+        shapes.set(label, await statusIcon(item).innerHTML());
+        layout.push(itemBox, icon);
+      }
+      assert.equal(new Set(shapes.values()).size, labels.length);
+      assert.equal(await statusIcon(status).innerHTML(), shapes.get('전체'));
+      await page.keyboard.press('Escape');
+      for (const [path, name, lightColor, darkColor] of [
+        ['config.ts', '내용 다름', 'rgb(152, 73, 7)', 'rgb(255, 194, 138)'],
+        ['binary', '동일', 'rgb(100, 107, 118)', 'rgb(203, 210, 222)'],
+      ]) {
+        const row = rowPath(path);
+        await assertRowStatus(row, name);
+        const mark = rowStatus(row);
+        assert.equal(
+          await row.getAttribute('aria-describedby'),
+          await mark.getAttribute('id'),
+        );
+        assert.equal(await statusIcon(mark).innerHTML(), shapes.get(name));
+        const icon = await boxOf(statusIcon(mark));
+        const rowBox = await boxOf(row);
+        const left = await boxOf(row.locator(':scope > .left'));
+        const right = await boxOf(row.locator(':scope > .right'));
+        near(right.x - (left.x + left.width), 48);
+        near(icon.x + icon.width / 2, (left.x + left.width + right.x) / 2);
+        near(middleY(icon), middleY(rowBox));
+        assert.equal(
+          await mark.evaluate((el) => getComputedStyle(el).color),
+          colorScheme === 'light' ? lightColor : darkColor,
+        );
+        layout.push(rowBox, icon);
+      }
+      if (colorScheme === 'light') lightLayout = layout;
+      else assert.deepEqual(layout, lightLayout);
+    }
+  }
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.setViewportSize(viewport);
+
   for (const [label, shown, hidden] of [
-    ['≠ 내용 다름', 'config.ts', 'binary'],
-    ['■□ 왼쪽에만', 'a', 'b'],
-    ['□■ 오른쪽에만', 'b', 'a'],
-    ['= 동일', 'binary', 'config.ts'],
+    ['구성 다름', 'a', 'binary'],
+    ['내용 다름', 'config.ts', 'binary'],
+    ['왼쪽에만', 'a', 'b'],
+    ['오른쪽에만', 'b', 'a'],
+    ['동일', 'binary', 'config.ts'],
   ]) {
     await chooseStatus(label);
     assert.equal(await rowPath(shown).count(), 1);
     assert.equal(await rowPath(hidden).count(), 0);
   }
-  await chooseStatus('! 오류');
+  await chooseStatus('오류');
   assert.equal(await page.locator('button.row').count(), 0);
-  await chooseStatus('◫ 전체');
+  await chooseStatus('전체');
   await status.press('ArrowDown');
   await page.keyboard.press('ArrowDown');
-  assert.ok(await focused(statusItem('± 차이만')));
+  assert.ok(await focused(statusItem('차이만')));
   await page.keyboard.press('Enter');
-  await assertStatus('± 차이만');
+  await assertStatus('차이만');
   assert.ok(await focused(status));
   await waitForFilter(page);
   assert.equal(await rowPath('config.ts').count(), 1);
@@ -3576,18 +3678,18 @@ try {
   await setGlob(page, 'Exclude', '**/dist/**\nb');
   assert.equal(await leaf.count(), 0);
   assert.equal(await rowPath('b').count(), 0);
-  await chooseStatus('■□ 왼쪽에만');
+  await chooseStatus('왼쪽에만');
   assert.equal(await rowPath('a').count(), 1);
   assert.equal(await rowPath('images/left/shared.PNG').count(), 1);
   assert.equal(await rowPath('images/right/shared.PNG').count(), 0);
   assert.equal(await rowPath('config.ts').count(), 0);
-  await chooseStatus('□■ 오른쪽에만');
+  await chooseStatus('오른쪽에만');
   assert.equal(await rowPath('images/right/shared.PNG').count(), 1);
   assert.equal(await rowPath('images/left/shared.PNG').count(), 0);
   assert.equal(await rowPath('b').count(), 0);
   await setGlob(page, 'Exclude', '**/dist/**');
   assert.equal(await rowPath('b').count(), 1);
-  await chooseStatus('± 차이만');
+  await chooseStatus('차이만');
   await setGlob(page, 'Include', '**/*.ts');
   const row = page.locator('button.row');
   assert.equal(await row.count(), 1);
@@ -3657,7 +3759,7 @@ try {
     assert.equal(await paired.getAttribute('aria-pressed'), 'true');
     await assertGlob(page, 'Include', imageIncludes);
     await assertGlob(page, 'Exclude', imageExcludes);
-    await assertStatus('± 차이만');
+    await assertStatus('차이만');
     assert.equal(await fileRow('left').getAttribute('aria-expanded'), 'true');
     assert.equal(await fileRow('right').getAttribute('aria-expanded'), 'false');
     assert.equal(await list.evaluate((el) => el.scrollTop), scroll);
@@ -3692,7 +3794,7 @@ try {
     assert.equal(await highlight.isChecked(), true);
   }
 
-  await chooseStatus('◫ 전체');
+  await chooseStatus('전체');
   await openPair('same.png');
   assert.equal(await overlays.count(), 0);
   await back.click();
@@ -3855,7 +3957,7 @@ try {
   await left.getByRole('alert').filter({ hasText: '손상' }).waitFor();
   await right.getByText('파일 없음', { exact: true }).waitFor();
   await back.click();
-  const swapLabels = { left: '■□ 왼쪽에만', right: '□■ 오른쪽에만' };
+  const swapLabels = { left: '왼쪽에만', right: '오른쪽에만' };
   const swapIncludes = 'images/**/shared.PNG';
   const rowTitles = () =>
     page
@@ -3876,10 +3978,7 @@ try {
     await assertGlob(page, 'Include', swapIncludes);
     await assertGlob(page, 'Exclude', imageExcludes);
     assert.deepEqual(await rowTitles(), visible);
-    assert.equal(
-      await target.locator('b').innerText(),
-      other === 'left' ? '■□' : '□■',
-    );
+    await assertRowStatus(target, swapLabels[other]);
     for (const [label, pattern] of [
       ['Include', 'images/*/shared.PNG'],
       ['Exclude', '**/*.txt'],
@@ -3902,17 +4001,14 @@ try {
     await target.waitFor();
     await assertPaths('a', 'b');
     await assertStatus(swapLabels[mode]);
-    assert.equal(
-      await target.locator('b').innerText(),
-      mode === 'left' ? '■□' : '□■',
-    );
+    await assertRowStatus(target, swapLabels[mode]);
     assert.equal(await target.getAttribute('aria-pressed'), 'true');
     await assertGlob(page, 'Include', 'images/*/shared.PNG');
     await assertGlob(page, 'Exclude', '**/*.txt');
     await setGlob(page, 'Include', swapIncludes);
     await setGlob(page, 'Exclude', imageExcludes);
   }
-  await chooseStatus('◫ 전체');
+  await chooseStatus('전체');
   await setGlob(page, 'Include', imageIncludes);
   await fileRow('huge.png').dblclick();
   await left.getByRole('alert').filter({ hasText: '8192픽셀' }).waitFor();

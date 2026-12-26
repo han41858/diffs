@@ -262,29 +262,33 @@ button:not(.row, .zone-trigger, [data-source]):hover {
 .row > .right {
   grid-column: 3;
 }
-.row b {
-  align-self: center;
-  grid-column: 2;
-  grid-row: 1;
-  text-align: center;
+.status-icon {
+  display: block;
+  flex: none;
+  inline-size: 16px;
+  block-size: 16px;
+}
+.row > .comparison-status {
+  display: grid;
+  place-items: center;
+  place-self: center;
+  grid-area: 1 / 2;
+  inline-size: 26px;
+  border-radius: 4px;
   color: var(--muted);
 }
-.row.left b,
-.row.right b {
+.row.left > .comparison-status,
+.row.right > .comparison-status {
   color: var(--ink);
 }
-.row.changed b {
-  justify-self: center;
-  min-width: 26px;
-  border-radius: 4px;
+.row.changed > .comparison-status {
   background: #fff3e6;
   color: var(--orange-ink);
-  font-size: 17px;
 }
-.row.same b {
+.row.same > .comparison-status {
   color: #646b76;
 }
-.row.pending b {
+.row.pending > .comparison-status {
   color: var(--blue-ink);
 }
 .folder-status {
@@ -435,8 +439,10 @@ button.row:hover {
   height: 36px;
 }
 .status-filter > button {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) 14px;
   inline-size: 126px;
-  justify-content: space-between;
+  text-align: start;
 }
 .status-menu,
 .glob-editor {
@@ -482,6 +488,41 @@ button.row:hover {
   border-color: var(--accent);
   background: var(--wash);
   outline: none;
+}
+@media (prefers-color-scheme: dark) {
+  .status-filter {
+    --accent: #adc8ff;
+    --ink: #adc8ff;
+    --wash: #334768;
+    --line: #687a97;
+    --status-surface: #202a3b;
+    color: #e8eef9;
+  }
+  .status-filter > button,
+  .status-menu {
+    background: var(--status-surface);
+  }
+  .status-menu button {
+    background: transparent;
+  }
+  .row > .comparison-status {
+    background: #202a3b;
+    color: #e8eef9;
+  }
+  .row.left > .comparison-status,
+  .row.pending > .comparison-status {
+    color: #adc8ff;
+  }
+  .row.right > .comparison-status,
+  .row.changed > .comparison-status {
+    color: #ffc28a;
+  }
+  .row.changed > .comparison-status {
+    background: #432d1e;
+  }
+  .row.same > .comparison-status {
+    color: #cbd2de;
+  }
 }
 .entry {
   display: flex;
