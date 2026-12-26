@@ -301,7 +301,9 @@ export async function testCopy(browser, url) {
     const left = button('왼쪽으로 복사');
     await page.getByRole('button', { name: /^상태:/ }).click();
     await page.getByRole('menuitemradio', { name: /차이만/ }).click();
-    await row('other').click();
+    const waitForFilter = () =>
+      list.and(page.locator('[aria-busy="false"]')).waitFor();
+    await waitForFilter();
     assert.equal(await row('other').getAttribute('aria-expanded'), 'false');
     await list.evaluate((element) => {
       window.copyMock.pickChanges = 0;
@@ -823,6 +825,7 @@ export async function testCopy(browser, url) {
       .getByRole('textbox', { name: 'Exclude 패턴' })
       .fill('src/hidden\nsrc/0-*\nsrc/c');
     await page.keyboard.press('Escape');
+    await waitForFilter();
     await cell('왼쪽', 'src/b').click({ modifiers: ['Shift'] });
     assert.equal(await picked(folder), true);
     assert.equal(await picked(cell('왼쪽', 'src/a')), true);

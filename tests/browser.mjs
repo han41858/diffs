@@ -20,10 +20,14 @@ const globButton = (page, label) =>
 const globEditor = (page, label) =>
   page.getByRole('textbox', { name: `${label} 패턴`, exact: true });
 
+const waitForFilter = (page) =>
+  page.locator('.folder .list[aria-busy="false"]').waitFor();
+
 async function setGlob(page, label, value) {
   await globButton(page, label).click();
   await globEditor(page, label).fill(value);
   await page.keyboard.press('Escape');
+  await waitForFilter(page);
 }
 
 async function assertGlob(page, label, value) {
@@ -648,6 +652,7 @@ async function testVisibleSelectAll(page, list, platform) {
   );
   assert.equal(await capacity.textContent(), '선택 2개 · 6 B');
   await page.keyboard.press('Escape');
+  await waitForFilter(page);
   await row('docs').locator('[data-folder-toggle]').first().click();
   assert.equal(await row('docs/guide.md').count(), 0);
   assert.equal(await row('src/n.md').count(), 0);
@@ -1717,6 +1722,7 @@ async function testFolderRefresh(browser) {
       await setGlob(page, 'Exclude', exclude);
       await page.getByRole('button', { name: /^상태:/ }).click();
       await page.getByRole('menuitemradio', { name: /차이만/ }).click();
+      await waitForFilter(page);
       await row('docs').locator('[data-folder-toggle]').first().click();
       await target.locator('b').click();
       await page.getByRole('button', { name: '좌우 바꾸기' }).click();
@@ -1799,6 +1805,7 @@ async function testFolderRefresh(browser) {
         reversed,
       ]);
       await testFolderSorting(page, respond);
+      await testFilterPublication(page, respond, file, dir);
 
       // Hold both old volume responses until a different comparison is visible.
       await page.evaluate(() => {
@@ -1825,6 +1832,131 @@ async function testFolderRefresh(browser) {
     }
   }
   console.log('Synthetic Tauri folder refresh test passed');
+}
+
+async function testFilterPublication(page, respond, file, dir) {
+  const list = page.locator('.folder .list');
+  const row = (path) => list.locator(`[data-row-path="${path}"]`);
+  const status = page.getByRole('button', { name: /^상태:/ });
+  const menu = page.getByRole('menu', { name: '상태', exact: true });
+  const selectStatus = async (name, keyboard = false) => {
+    await status.click();
+    const item = menu.getByRole('menuitemradio', { name });
+    if (keyboard) await item.press('Enter');
+    else await item.click();
+  };
+  await selectStatus(/전체/);
+  await waitForFilter(page);
+  await setGlob(page, 'Include', '');
+  await setGlob(page, 'Exclude', '');
+  const refresh = page.getByRole('button', { name: '새로 고침' });
+  const rows = [
+    dir('gallery'),
+    dir('opened'),
+    file('opened/first.ts', 'same'),
+    file('opened/second.ts'),
+    file('old-same.ts', 'same'),
+    file('old-change.ts'),
+    ...Array.from({ length: 2400 }, (_, index) =>
+      file(`gallery/item-${index}.ts`, index % 2 ? 'same' : 'changed'),
+    ),
+  ];
+  await refresh.click();
+  await respond(rows);
+  await row('opened').locator('[data-folder-toggle]').first().click();
+  await row('old-same.ts').locator('button.left').click();
+  const copy = page.getByRole('button', { name: '오른쪽으로 복사' });
+  assert.equal(await copy.isEnabled(), true);
+  const scanCount = () =>
+    page.evaluate(() => window.folderRefreshMock.calls.length);
+  const scans = await scanCount();
+
+  await page.evaluate(() => {
+    const request = window.requestAnimationFrame.bind(window);
+    const cancel = window.cancelAnimationFrame.bind(window);
+    const held = new Map();
+    const control = { paused: true };
+    window.requestAnimationFrame = (callback) => {
+      const id = request((time) => {
+        if (control.paused) held.set(id, callback);
+        else callback(time);
+      });
+      return id;
+    };
+    window.cancelAnimationFrame = (id) => {
+      held.delete(id);
+      cancel(id);
+    };
+    control.waitForPaint = () =>
+      new Promise((resolve) => request(() => request(resolve)));
+    control.release = () => {
+      control.paused = false;
+      for (const callback of held.values()) request(callback);
+      held.clear();
+    };
+    control.restore = () => {
+      control.release();
+      window.requestAnimationFrame = request;
+      window.cancelAnimationFrame = cancel;
+      delete window.filterFrames;
+    };
+    window.filterFrames = control;
+  });
+  try {
+    await selectStatus(/동일/, true);
+    await page.evaluate(() => window.filterFrames.waitForPaint());
+    assert.equal(await menu.count(), 0);
+    assert.match(await status.innerText(), /동일/);
+    assert.equal(await status.getAttribute('aria-expanded'), 'false');
+    assert.equal(
+      await status.evaluate((button) => button === document.activeElement),
+      true,
+    );
+    assert.equal(await list.getAttribute('aria-busy'), 'true');
+    assert.equal(await row('old-change.ts').isVisible(), true);
+    assert.equal(await copy.isDisabled(), true);
+    await page.evaluate(() => window.filterFrames.release());
+    await waitForFilter(page);
+    assert.equal(await row('old-change.ts').count(), 0);
+    assert.equal(await row('old-same.ts').locator('[data-picked]').count(), 1);
+    assert.equal(await row('gallery').getAttribute('aria-expanded'), 'false');
+    assert.equal(await row('opened').getAttribute('aria-expanded'), 'true');
+    assert.equal(await row('opened/first.ts').isVisible(), true);
+    assert.equal(await scanCount(), scans);
+
+    await page.evaluate(() => (window.filterFrames.paused = true));
+    await selectStatus(/전체/);
+    await selectStatus(/내용 다름/);
+    assert.match(await status.innerText(), /내용 다름/);
+    await refresh.click();
+    await respond([
+      ...rows.filter(({ path }) => path !== 'old-change.ts'),
+      file('new-change.ts'),
+      dir('new-folder'),
+      file('new-folder/child.ts'),
+    ]);
+    assert.equal(await row('new-change.ts').count(), 0);
+    assert.equal(await row('old-same.ts').isVisible(), true);
+    await page.evaluate(() => window.filterFrames.release());
+    await waitForFilter(page);
+    assert.equal(await row('old-same.ts').count(), 0);
+    assert.equal(await row('old-change.ts').count(), 0);
+    assert.equal(await row('new-change.ts').isVisible(), true);
+    assert.equal(
+      await row('new-folder').getAttribute('aria-expanded'),
+      'false',
+    );
+    assert.equal(await row('gallery').getAttribute('aria-expanded'), 'false');
+    assert.equal(await row('opened/second.ts').isVisible(), true);
+    assert.equal(await scanCount(), scans + 1);
+
+    await selectStatus(/전체/);
+    await waitForFilter(page);
+    assert.equal(await row('opened/first.ts').isVisible(), true);
+    assert.equal(await row('gallery').getAttribute('aria-expanded'), 'false');
+  } finally {
+    await page.evaluate(() => window.filterFrames.restore());
+  }
 }
 
 async function testFolderSorting(page, respond) {
@@ -1975,6 +2107,7 @@ async function testFolderSorting(page, respond) {
   await setGlob(page, 'Include', '**/*.ts');
   await status.click();
   await page.getByRole('menuitemradio', { name: /차이만/ }).click();
+  await waitForFilter(page);
   await row('zulu').locator('[data-folder-toggle]').first().click();
   await row('a.ts').locator('b').click();
   await sortButton('왼쪽', '크기').click();
@@ -2241,6 +2374,7 @@ async function testProgressiveComparison(browser) {
     const filter = async (name) => {
       await page.getByRole('button', { name: /^상태:/ }).click();
       await page.getByRole('menuitemradio', { name }).click();
+      await waitForFilter(page);
     };
     const calls = async (count) => {
       await page.waitForFunction(
@@ -2304,7 +2438,7 @@ async function testProgressiveComparison(browser) {
     assert.equal(await row('a00.txt').count(), 0);
     await filter(/차이만/);
     await setGlob(page, 'Include', 'group/**');
-    await row('group').locator('[data-folder-toggle]').first().click();
+    assert.equal(await row('group').getAttribute('aria-expanded'), 'false');
     assert.equal(await row('group/nested.txt').count(), 0);
     await complete('1', third.path);
     const fourth = (await calls(4))[3];
@@ -2613,8 +2747,8 @@ async function testFolderPathChanges(browser) {
     await button('왼쪽 크기 정렬').click();
     await button('왼쪽 크기 정렬, 오름차순').click();
     const nested = page.locator('[data-row-path="src/nested.ts"]');
-    await nested.waitFor();
-    await page.locator('[data-row-path="src"] [data-folder-toggle]').click();
+    const src = page.locator('[data-row-path="src"]');
+    assert.equal(await src.getAttribute('aria-expanded'), 'false');
     assert.equal(await nested.count(), 0);
 
     const list = page.locator('.folder .list');
@@ -2682,6 +2816,8 @@ async function testFolderPathChanges(browser) {
     await page.waitForTimeout(120);
     await button('오른쪽 전송 선택: item.ts').waitFor();
     assert.equal(await selection.count(), 0);
+    assert.equal(await src.getAttribute('aria-expanded'), 'false');
+    await src.locator('[data-folder-toggle]').first().click();
     await nested.waitFor();
     await button('왼쪽 크기 정렬, 내림차순').waitFor();
     await page.getByRole('button', { name: /상태:.*차이만/ }).waitFor();
@@ -3004,6 +3140,7 @@ try {
     await status.click();
     await statusItem(label).click();
     await assertStatus(label);
+    await waitForFilter(page);
   }
 
   await assertStatus('◫ 전체');
@@ -3049,7 +3186,11 @@ try {
   await dist.press('Enter');
   assert.equal(await nested.getAttribute('aria-expanded'), 'false');
   await setGlob(page, 'Include', '**/out.ts');
+  assert.equal(await nested.getAttribute('aria-expanded'), 'false');
+  assert.equal(await leaf.count(), 0);
+  await nested.press('ArrowRight');
   await leaf.waitFor();
+  await nested.press('ArrowLeft');
   await setGlob(page, 'Include', '\n \n');
   assert.equal(await nested.getAttribute('aria-expanded'), 'false');
   assert.equal(await leaf.count(), 0);
@@ -3103,6 +3244,7 @@ try {
   await page.keyboard.press('Enter');
   await assertStatus('± 차이만');
   assert.ok(await focused(status));
+  await waitForFilter(page);
   assert.equal(await rowPath('config.ts').count(), 1);
   assert.equal(await rowPath('a').count(), 1);
   assert.equal(await rowPath('b').count(), 1);
@@ -3112,11 +3254,16 @@ try {
   await include.fill('**/*.ts\n[');
   await page.getByText(/잘못된 glob/).waitFor();
   await include.fill('**/*.ts\n\na\nb\nimages/**/shared.PNG');
-  await leaf.waitFor();
+  await waitForFilter(page);
+  assert.ok(await focused(include));
+  assert.equal(await leaf.count(), 0);
   await page.keyboard.press('Escape');
   assert.equal(await include.count(), 0);
   assert.ok(await focused(globButton(page, 'Include')));
   assert.equal(await back.count(), 1);
+  await rowPath('images').press('ArrowRight');
+  await rowPath('images/left').press('ArrowRight');
+  await rowPath('images/right').press('ArrowRight');
   for (const path of [
     'a',
     'b',
@@ -3173,6 +3320,7 @@ try {
   await setGlob(page, 'Exclude', imageExcludes);
   await globButton(page, 'Include').click();
   await include.fill(imageIncludes);
+  await waitForFilter(page);
   const paired = fileRow('pair.WeBp');
   for (const method of ['preventDefault', 'stopPropagation']) {
     await include.evaluate((el, method) => {
@@ -3394,6 +3542,7 @@ try {
     assert.equal(await nestedImage.getAttribute('aria-pressed'), 'true');
     assert.equal(await fileRow('left').getAttribute('aria-expanded'), 'true');
   }
+  await fileRow('right').press('ArrowRight');
   await fileRow('right/shared.PNG').press('Enter');
   await right.getByText('원본: 2 × 3 px', { exact: true }).waitFor();
   await left.getByText('파일 없음', { exact: true }).waitFor();
