@@ -1626,6 +1626,9 @@ function App() {
   const [settings, configure] = useState(defaultSettings);
   const [sort, setSort] = useState<TreeSort>();
   const [listingRevision, setListingRevision] = useState(0);
+  const unifiedPicker = native && /^(Mac|Win)/.test(navigator.platform);
+  const selecting = useRef(false);
+  const selectionRevision = useRef(0);
   const [picker, setPicker] = useState(-1);
   const pickerTrigger = useRef<HTMLButtonElement>(null);
   const [initialRecent] = useState(loadRecent);
@@ -1767,6 +1770,23 @@ function App() {
     },
     [requestLeave],
   );
+  async function chooseSource(index: number, trigger: HTMLButtonElement) {
+    if (selecting.current) return;
+    selecting.current = true;
+    const revision = ++selectionRevision.current;
+    try {
+      const path = await invoke<string | null>('choose_source');
+      const source = path ? await fromPath(path) : null;
+      if (source && selectionRevision.current === revision)
+        setSide(index, source);
+    } catch (err) {
+      if (selectionRevision.current === revision) fail(String(err));
+    } finally {
+      selecting.current = false;
+      if (selectionRevision.current === revision) trigger.focus();
+    }
+  }
+
   const applyDrop = useCallback(
     (i: number, [first, second]: Source[]) => {
       if (transferLock.current) return;
@@ -1801,7 +1821,7 @@ function App() {
   useEffect(() => {
     if (!native || !home) return;
     let active = true;
-    let dropRevision = 0;
+
     const listen = getCurrentWebview().onDragDropEvent(
       async ({ payload: p }) => {
         if (p.type === 'leave') {
@@ -1822,13 +1842,15 @@ function App() {
         );
         setHover(p.type === 'drop' ? -1 : i);
         if (p.type === 'drop' && i >= 0) {
-          const revision = ++dropRevision;
+          const revision = ++selectionRevision.current;
           try {
             checkDropLimit(p.paths.length);
             const sources = await Promise.all(p.paths.map(fromPath));
-            if (active && revision === dropRevision) applyDrop(i, sources);
+            if (active && revision === selectionRevision.current)
+              applyDrop(i, sources);
           } catch (e) {
-            if (active && revision === dropRevision) fail(String(e));
+            if (active && revision === selectionRevision.current)
+              fail(String(e));
           }
         }
       },
@@ -2422,8 +2444,12 @@ function App() {
                         ? `${side} 비교 항목 교체: ${s.path}`
                         : `${side} 비교 항목 선택`
                     }
-                    aria-expanded={picker === i}
-                    onClick={() => setPicker(picker === i ? -1 : i)}
+                    aria-expanded={unifiedPicker ? undefined : picker === i}
+                    onClick={(event) => {
+                      if (unifiedPicker)
+                        void chooseSource(i, event.currentTarget);
+                      else setPicker(picker === i ? -1 : i);
+                    }}
                   >
                     {s ? (
                       <>
@@ -2434,7 +2460,22 @@ function App() {
                       <span>파일 또는 폴더를 끌어놓거나 클릭하세요</span>
                     )}
                   </button>
-                  {picker === i && (
+                  {unifiedPicker && s && (
+                    <button
+                      className="zone-clear"
+                      aria-label={side + ' 선택 해제'}
+                      onClick={(event) => {
+                        selectionRevision.current++;
+                        event.currentTarget.parentElement
+                          ?.querySelector<HTMLButtonElement>('.zone-trigger')
+                          ?.focus();
+                        setSide(i, null);
+                      }}
+                    >
+                      <X size={15} />
+                    </button>
+                  )}
+                  {!unifiedPicker && picker === i && (
                     <div className="zone-options">
                       {[false, true].map((folder) => (
                         <button
@@ -2491,6 +2532,7 @@ function App() {
                         onClick={() => {
                           requestLeave(() => {
                             setPicker(-1);
+                            selectionRevision.current++;
                             setInput({
                               pair: [...entry.pair],
                               initialSettings: entry.settings,

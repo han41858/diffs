@@ -78,6 +78,15 @@ p {
   display: grid;
   min-width: 0;
 }
+button.zone-clear {
+  grid-area: 1 / 1;
+  place-self: start end;
+  margin: 12px;
+  z-index: 1;
+}
+.zone.chosen:has(.zone-clear) .zone-trigger {
+  padding-inline: 56px;
+}
 button.zone-trigger {
   grid-area: 1 / 1;
   flex-direction: column;
