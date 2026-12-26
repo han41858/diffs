@@ -271,29 +271,33 @@ button:not(.row, .zone-trigger, [data-source]):hover {
 .row > .right {
   grid-column: 3;
 }
-.row b {
-  align-self: center;
-  grid-column: 2;
-  grid-row: 1;
-  text-align: center;
+.status-icon {
+  display: block;
+  flex: none;
+  inline-size: 16px;
+  block-size: 16px;
+}
+.row > .comparison-status {
+  display: grid;
+  place-items: center;
+  place-self: center;
+  grid-area: 1 / 2;
+  inline-size: 26px;
+  border-radius: 4px;
   color: var(--muted);
 }
-.row.left b,
-.row.right b {
+.row.left > .comparison-status,
+.row.right > .comparison-status {
   color: var(--ink);
 }
-.row.changed b {
-  justify-self: center;
-  min-width: 26px;
-  border-radius: 4px;
+.row.changed > .comparison-status {
   background: #fff3e6;
   color: var(--orange-ink);
-  font-size: 17px;
 }
-.row.same b {
+.row.same > .comparison-status {
   color: #646b76;
 }
-.row.pending b {
+.row.pending > .comparison-status {
   color: var(--blue-ink);
 }
 .folder-status {
@@ -444,8 +448,10 @@ button.row:hover {
   height: 36px;
 }
 .status-filter > button {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) 14px;
   inline-size: 126px;
-  justify-content: space-between;
+  text-align: start;
 }
 .status-menu,
 .glob-editor {
