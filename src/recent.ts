@@ -1,7 +1,18 @@
 import { native, type Source } from './files';
 
+export const statusModes = [
+  'all',
+  'diff',
+  'structure',
+  'changed',
+  'left',
+  'right',
+  'same',
+  'error',
+] as const;
+
 export type FolderSettings = {
-  mode: string;
+  mode: (typeof statusModes)[number];
   include: string[];
   exclude: string[];
   lastFile: string;
@@ -63,6 +74,9 @@ export function loadRecent(): { items: RecentComparison[]; warning: string } {
         pair,
         settings: {
           ...settings,
+          mode:
+            statusModes.find((mode) => mode === settings.mode) ??
+            defaultSettings.mode,
           include: restorePatterns(settings.include),
           exclude: restorePatterns(settings.exclude),
         },

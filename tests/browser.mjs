@@ -1067,7 +1067,19 @@ async function testFolderRefresh(browser) {
         await row('src').locator('abbr[title="폴더 크기 집계 대기"]').count(),
         2,
       );
+      const initialFilter = page.getByRole('button', { name: /^상태:/ });
+      await initialFilter.click();
+      await page.getByRole('menuitemradio', { name: /구성 다름/ }).click();
+      await waitForFilter(page);
+      assert.equal(await row('src').getAttribute('aria-expanded'), 'false');
+      assert.equal(await row('docs').count(), 0);
       await row('src').locator('.left [data-folder-toggle]').click();
+      await row('src/z.ts').waitFor();
+      assert.equal(await row('src/unreadable.ts').count(), 0);
+      assert.equal(await row('src/filler-0.ts').count(), 0);
+      await initialFilter.click();
+      await page.getByRole('menuitemradio', { name: /전체/ }).click();
+      await waitForFilter(page);
       await row('src/filler-0.ts').waitFor();
       await setGlob(page, 'Include', '**/*.ts');
       assert.equal(await row('src/n.md').count(), 0);
@@ -1827,6 +1839,8 @@ async function testFolderRefresh(browser) {
         );
       });
       await assertSpace('여유 공간: 4 GiB', '여유 공간: 5 GiB');
+      await page.evaluate(() => (window.folderRefreshMock.delaySpace = false));
+      await testStructureFilter(page, respond, file, dir, nextRoots);
     } finally {
       await page.close();
     }
@@ -1957,6 +1971,128 @@ async function testFilterPublication(page, respond, file, dir) {
   } finally {
     await page.evaluate(() => window.filterFrames.restore());
   }
+}
+
+async function testStructureFilter(page, respond, file, dir, roots) {
+  const list = page.locator('.folder .list');
+  const row = (path) => list.locator(`[data-row-path="${path}"]`);
+  const paths = async () =>
+    (
+      await list
+        .locator('[data-row-path]')
+        .evaluateAll((rows) => rows.map((row) => row.dataset.rowPath))
+    ).sort();
+  const status = page.getByRole('button', { name: /^상태:/ });
+  const refresh = page.getByRole('button', { name: '새로 고침' });
+  const toggle = (path) => row(path).locator('[data-folder-toggle]').first();
+  const choose = async (name) => {
+    await status.click();
+    await page.getByRole('menuitemradio', { name }).click();
+    await waitForFilter(page);
+  };
+  const structure = /구성 다름/;
+  const rows = [
+    dir('both'),
+    file('both/only.ts', 'left'),
+    file('both/changed.ts'),
+    dir('content'),
+    file('content/changed.ts'),
+    dir('same'),
+    file('same/file.ts', 'same'),
+    dir('structure'),
+    { ...dir('structure/empty'), right_dir: false, status: 'left' },
+    { ...dir('structure/moved'), left_dir: false, status: 'right' },
+    file('structure/moved/old.ts', 'right'),
+    file('structure/old.ts', 'left'),
+    file('structure/renamed.ts', 'right'),
+    {
+      ...file('conflict', 'left'),
+      right_dir: true,
+      status: 'error',
+      error: '파일과 폴더의 경로가 겹칩니다.',
+    },
+    {
+      ...file('unreadable.ts', 'left'),
+      status: 'error',
+      metadata_incomplete: [false, true],
+      error: '읽을 수 없습니다.',
+    },
+  ];
+  await refresh.click();
+  await respond(rows);
+  await choose(structure);
+  assert.deepEqual(await paths(), ['both', 'conflict', 'structure']);
+  assert.equal(await row('both').getAttribute('aria-expanded'), 'false');
+  await toggle('structure').click();
+  assert.equal(
+    await row('structure/moved').getAttribute('aria-expanded'),
+    'false',
+  );
+  await toggle('structure/moved').click();
+  await toggle('both').click();
+  const expanded = [
+    'both',
+    'both/only.ts',
+    'conflict',
+    'structure',
+    'structure/empty',
+    'structure/moved',
+    'structure/moved/old.ts',
+    'structure/old.ts',
+    'structure/renamed.ts',
+  ];
+  assert.deepEqual(await paths(), expanded);
+  await choose(/내용 다름/);
+  assert.deepEqual(await paths(), ['both', 'both/changed.ts', 'content']);
+  await choose(/오류/);
+  assert.deepEqual(await paths(), ['conflict', 'unreadable.ts']);
+  await choose(/동일/);
+  assert.deepEqual(await paths(), ['same']);
+  await choose(structure);
+  const swap = page.getByRole('button', { name: '좌우 바꾸기' });
+  await swap.click();
+  assert.deepEqual(await paths(), expanded);
+  assert.equal(await row('both/only.ts').locator('b').textContent(), '□■');
+  await swap.click();
+  await setGlob(page, 'Include', 'both/**');
+  assert.deepEqual(await paths(), ['both', 'both/only.ts']);
+  await setGlob(page, 'Exclude', '**/only.ts');
+  assert.deepEqual(await paths(), []);
+  await setGlob(page, 'Exclude', '');
+  await row('both').locator('button.left').click();
+  await page.getByRole('button', { name: '오른쪽으로 복사' }).click();
+  const dialog = page.getByRole('dialog', { name: '파일 복사 확인' });
+  await dialog.waitFor();
+  assert.deepEqual(
+    await page.evaluate(() => window.folderRefreshMock.plans.at(-1).paths),
+    ['both', 'both/only.ts'],
+  );
+  await dialog.getByRole('button', { name: '취소', exact: true }).click();
+  await refresh.click();
+  await respond(
+    rows.map((entry) =>
+      entry.path === 'both/only.ts' ? file(entry.path, 'same') : entry,
+    ),
+  );
+  assert.deepEqual(await paths(), []);
+  await page.reload();
+  await page.getByText('최근 비교', { exact: true }).click();
+  await page
+    .getByRole('button', { name: `폴더: ${roots[0]} ↔ ${roots[1]}` })
+    .click();
+  await respond(rows);
+  assert.match(await status.innerText(), /⊞ 구성 다름/);
+  assert.deepEqual(await paths(), ['both']);
+  assert.equal(await row('both').getAttribute('aria-expanded'), 'false');
+  await assertGlob(page, 'Include', 'both/**');
+  await status.click();
+  const item = page.getByRole('menuitemradio', { name: structure });
+  assert.equal(await item.getAttribute('aria-checked'), 'true');
+  assert.equal(
+    await item.evaluate((el) => el === document.activeElement),
+    true,
+  );
+  await page.keyboard.press('Escape');
 }
 
 async function testFolderSorting(page, respond) {
@@ -2504,6 +2640,10 @@ async function testProgressiveComparison(browser) {
     ]);
     assert.equal(await row('one.txt').locator('b').textContent(), '■□');
     assert.deepEqual(await sizes(), ['3 B', '5 B']);
+    await filter(/구성 다름/);
+    assert.equal(await row('group/scanned.txt').count(), 1);
+    assert.equal(await row('group/nested.txt').count(), 0);
+    assert.equal(await row('a00.txt').count(), 0);
     await row('one.txt').locator('button.left').click();
     await page.getByRole('button', { name: '오른쪽으로 복사' }).click();
     await page.waitForFunction(() => window.precisionMock.preparing);
@@ -2538,8 +2678,9 @@ async function testProgressiveComparison(browser) {
     await assertStatusLayout(notice);
     await page.setViewportSize(viewport);
     await complete('2', old[0].path, 'same');
-    assert.equal(await row(old[0].path).locator('b').textContent(), '…');
-    assert.equal(await row(old[1].path).locator('b').textContent(), '…');
+    assert.equal(await row(old[0].path).count(), 0);
+    assert.equal(await row(old[1].path).count(), 0);
+    assert.equal(await row('one.txt').count(), 1);
     await page.evaluate(() => {
       window.precisionMock.auto = true;
       window.precisionMock.finishPatch();
@@ -2554,8 +2695,15 @@ async function testProgressiveComparison(browser) {
       .waitFor();
     await assertStatusLayout();
     assert.equal(await row('one.txt').count(), 0);
+    assert.equal(await row('group/scanned.txt').count(), 1);
+    assert.equal(await row('group/copied.txt').count(), 0);
+    assert.equal(await row(old[0].path).count(), 0);
     assert.deepEqual(await sizes(), ['6 B', '8 B']);
+    await filter(/내용 다름/);
+    assert.equal(await row('group/scanned.txt').count(), 0);
+    assert.equal(await row('group/nested.txt').count(), 1);
     assert.equal(await row(old[0].path).locator('b').textContent(), '≠');
+    await filter(/차이만/);
     const requests = await page.evaluate(() => window.precisionMock.requests);
     assert.equal(requests.filter(({ id }) => id === '3').length, 41);
     assert.equal(
@@ -3158,6 +3306,10 @@ try {
     await statusItem('± 차이만').getAttribute('aria-checked'),
     'false',
   );
+  await page.keyboard.press('ArrowDown');
+  assert.ok(await focused(statusItem('⊞ 구성 다름')));
+  await page.keyboard.press('ArrowDown');
+  assert.ok(await focused(statusItem('≠ 내용 다름')));
   await page.keyboard.press('Escape');
   assert.equal(await statusMenu.count(), 0);
   await assertStatus('◫ 전체');

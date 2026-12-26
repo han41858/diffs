@@ -71,6 +71,7 @@ import {
   loadRecent,
   recentKey,
   remember,
+  statusModes,
   type FolderSettings,
 } from './recent';
 import type { TextFile, TextSide } from './Text';
@@ -97,9 +98,10 @@ function checkDropLimit(count: number) {
   if (count > 2) throw Error('한 번에 최대 두 항목만 놓을 수 있습니다.');
 }
 
-const modes = {
+const modes: Record<FolderSettings['mode'], string> = {
   all: '◫  전체',
   diff: '±  차이만',
+  structure: '⊞  구성 다름',
   changed: '≠  내용 다름',
   left: '■□  왼쪽에만',
   right: '□■  오른쪽에만',
@@ -145,8 +147,6 @@ function pad(n: number) {
   return String(n).padStart(2, '0');
 }
 
-const modeEntries = Object.entries(modes);
-
 function useFilterPopup(
   open: boolean,
   trigger: RefObject<HTMLButtonElement | null>,
@@ -184,14 +184,14 @@ function StatusFilter({
   mode,
   onChange,
 }: {
-  mode: string;
-  onChange: (mode: string) => void;
+  mode: FolderSettings['mode'];
+  onChange: (mode: FolderSettings['mode']) => void;
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const menuId = useId();
-  const label = modeEntries.find(([id]) => id === mode)?.[1] ?? modes.all;
+  const label = modes[mode];
   useFilterPopup(open, trigger, menu);
 
   useLayoutEffect(() => {
@@ -258,7 +258,7 @@ function StatusFilter({
           role="menu"
           aria-label="상태"
         >
-          {modeEntries.map(([id, name], index) => (
+          {statusModes.map((id, index) => (
             <button
               key={id}
               type="button"
@@ -274,12 +274,12 @@ function StatusFilter({
                   return;
                 event.preventDefault();
                 const step = event.key === 'ArrowDown' ? 1 : -1;
-                const count = modeEntries.length;
+                const count = statusModes.length;
                 const next = (index + step + count) % count;
                 menu.current?.querySelectorAll('button')[next]?.focus();
               }}
             >
-              {name}
+              {modes[id]}
             </button>
           ))}
         </div>
