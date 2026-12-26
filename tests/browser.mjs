@@ -2397,6 +2397,242 @@ async function testFolderSorting(page, respond) {
   assert.deepEqual(await selected(), ['alpha/z.ts', 'e.ts']);
 }
 
+async function testFolderRowIdentity(browser) {
+  const page = await browser.newPage();
+  const path = 'z 한글 [#%] 🐱.txt';
+  const similar = 'z_0020한글 [#%] 🐱.txt';
+  const replacement = 'z 한글 [#%] 🐱-status.txt';
+  const info = { size: 3, modified: 1700000000000 };
+  const stable = {
+    path,
+    left: info,
+    right: { size: 7, modified: 1700200000000 },
+    status: 'changed',
+  };
+  const pending = {
+    path: 'pending.txt',
+    left: info,
+    right: info,
+    status: 'pending',
+  };
+  const rows = [
+    { ...stable, path: 'a-first.ts' },
+    { path: 'dir', left_dir: true, right_dir: true, status: 'same' },
+    { ...stable, path: 'dir/child.ts' },
+    stable,
+    { ...stable, path: similar },
+    pending,
+    { path: 'broken.ts', status: 'error', error: '읽을 수 없습니다.' },
+  ];
+  try {
+    await page.addInitScript(
+      ({ rows, replacement, stable, pending }) => {
+        const roots = ['/left', '/right'];
+        const mock = (window.rowIdMock = {});
+        window.isTauri = true;
+        window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+        window.__TAURI_INTERNALS__ = {
+          metadata: {
+            currentWindow: { label: 'main' },
+            currentWebview: { label: 'main' },
+          },
+          transformCallback: () => 0,
+          unregisterCallback() {},
+          async invoke(command, args) {
+            switch (command) {
+              case 'plugin:event|listen':
+                return 0;
+              case 'plugin:event|unlisten':
+              case 'cancel_comparison':
+                return;
+              case 'choose_source':
+              case 'plugin:dialog|open':
+                return roots.shift();
+              case 'directory':
+                return true;
+              case 'available_space':
+                return 4096;
+              case 'start_comparison':
+                if (mock.finishScan) {
+                  return {
+                    id: 'next',
+                    rows: [{ ...stable, path: replacement }],
+                  };
+                }
+                return new Promise((resolve) => {
+                  mock.report = (batch, completed) =>
+                    args.progress.onmessage({
+                      id: 'initial',
+                      phase: 'metadata',
+                      completed,
+                      total: rows.length,
+                      rows: batch,
+                    });
+                  mock.addFirst = () =>
+                    mock.report(rows.slice(0, 1), rows.length);
+                  mock.finishScan = () => resolve({ id: 'initial', rows });
+                  mock.report(rows.slice(1), rows.length - 1);
+                });
+              case 'resolve_comparison':
+                return new Promise((resolve) => {
+                  mock.finishPrecision = () =>
+                    resolve({
+                      id: args.id,
+                      row: { ...pending, status: 'same' },
+                    });
+                });
+              default:
+                throw Error(`예상하지 않은 Tauri 명령: ${command}`);
+            }
+          },
+        };
+      },
+      { rows, replacement, stable, pending },
+    );
+    await page.goto(url);
+    for (const side of ['왼쪽', '오른쪽']) {
+      await page
+        .getByRole('button', { name: `${side} 비교 항목 선택` })
+        .click();
+    }
+    const list = page.locator('.list');
+    const row = (name) => list.locator(`[data-row-path="${name}"]`);
+    const anchor = row(path);
+    const attributes = (target) =>
+      target.evaluate((el) =>
+        [el, ...el.querySelectorAll('[id], [aria-describedby]')].map((node) => [
+          node.id,
+          node.getAttribute('aria-describedby'),
+        ]),
+      );
+    const assertReferences = async () => {
+      const issues = await list.evaluate((el) => {
+        const ids = [...document.querySelectorAll('[id]')].map(
+          (node) => node.id,
+        );
+        const missing = [...el.querySelectorAll('[aria-describedby]')].flatMap(
+          (node) =>
+            node
+              .getAttribute('aria-describedby')
+              .split(/\s+/)
+              .filter(
+                (id) =>
+                  !node
+                    .closest('[data-row-path]')
+                    .contains(document.getElementById(id)),
+              ),
+        );
+        return { duplicates: ids.length - new Set(ids).size, missing };
+      });
+      assert.deepEqual(issues, { duplicates: 0, missing: [] });
+    };
+    await anchor.waitFor();
+    const node = await anchor.elementHandle();
+    const initial = await attributes(anchor);
+    assert.ok(initial[0][0]);
+    const assertStable = async () => {
+      assert.ok(await anchor.evaluate((el, original) => el === original, node));
+      assert.deepEqual(await attributes(anchor), initial);
+    };
+    assert.notEqual(initial[0][0], await row(similar).getAttribute('id'));
+    await assertReferences();
+
+    await page.evaluate(() => window.rowIdMock.addFirst());
+    await row('a-first.ts').waitFor();
+    await assertStable();
+    const folder = row('dir');
+    await folder.press('ArrowRight');
+    await row('dir/child.ts').waitFor();
+    await assertStable();
+    await folder.press('ArrowLeft');
+    await row('dir/child.ts').waitFor({ state: 'detached' });
+    await assertStable();
+    await page
+      .getByRole('button', { name: '왼쪽 이름 정렬', exact: true })
+      .click();
+    await page
+      .getByRole('button', { name: '왼쪽 이름 정렬, 오름차순' })
+      .click();
+    await assertStable();
+    await setGlob(page, 'Exclude', 'a-first.ts');
+    assert.equal(await row('a-first.ts').count(), 0);
+    await assertStable();
+    await setGlob(page, 'Exclude', '');
+    await row('a-first.ts').waitFor();
+    await assertStable();
+
+    await page.evaluate(() => window.rowIdMock.finishScan());
+    const left = anchor.getByRole('button', {
+      name: `왼쪽 전송 선택: ${path}`,
+    });
+    await left.click();
+    await assertStable();
+    const pendingRow = row(pending.path);
+    await assertRowStatus(pendingRow, '정밀 비교 대기');
+    await assertRowStatus(row('broken.ts'), '읽을 수 없습니다.');
+    await assertReferences();
+    const waiting = pendingRow.locator('[id$="-pending"]');
+    const statusId = await rowStatus(pendingRow).getAttribute('id');
+    await waiting.waitFor({ state: 'attached' });
+    await page.waitForFunction(() => Boolean(window.rowIdMock.finishPrecision));
+    await page.evaluate(() => window.rowIdMock.finishPrecision());
+    await waiting.waitFor({ state: 'detached' });
+    assert.equal(await rowStatus(pendingRow).getAttribute('id'), statusId);
+    await assertRowStatus(pendingRow, '동일');
+    await assertStable();
+    assert.equal(await left.getAttribute('aria-pressed'), 'true');
+    assert.ok(await left.evaluate((el) => el === document.activeElement));
+
+    const descriptions = (side) =>
+      anchor.locator(`button.${side}`).evaluate((cell) =>
+        cell
+          .getAttribute('aria-describedby')
+          .split(' ')
+          .map((id) => {
+            const target = document.getElementById(id);
+            if (!cell.contains(target)) throw Error('다른 칸을 설명합니다.');
+            return target.textContent;
+          }),
+      );
+    const beforeSwap = await Promise.all(['left', 'right'].map(descriptions));
+    assert.deepEqual(
+      beforeSwap.map(([size]) => size),
+      ['3 B', '7 B'],
+    );
+    assert.notEqual(beforeSwap[0][1], beforeSwap[1][1]);
+    await page.getByRole('button', { name: '좌우 바꾸기' }).click();
+    assert.deepEqual(await descriptions('left'), beforeSwap[1]);
+    assert.deepEqual(await descriptions('right'), beforeSwap[0]);
+    assert.equal(
+      await anchor.locator('button.right').getAttribute('aria-pressed'),
+      'true',
+    );
+    await assertStable();
+    await assertReferences();
+
+    await setGlob(page, 'Include', 'a-first.ts');
+    await anchor.waitFor({ state: 'detached' });
+    await setGlob(page, 'Include', '');
+    await anchor.waitFor();
+    assert.deepEqual(await attributes(anchor), initial);
+    await node.dispose();
+
+    await page.getByRole('button', { name: '새로 고침', exact: true }).click();
+    await row(replacement).waitFor();
+    await anchor.waitFor({ state: 'detached' });
+    const oldIds = initial.map(([id]) => id).filter(Boolean);
+    assert.ok(
+      await page.evaluate(
+        (ids) => ids.every((id) => !document.getElementById(id)),
+        oldIds,
+      ),
+    );
+    await assertReferences();
+  } finally {
+    await page.close();
+  }
+}
+
 async function testProgressiveComparison(browser) {
   const page = await browser.newPage({
     viewport: { width: 1000, height: 510 },
@@ -3211,6 +3447,7 @@ try {
   await testRecentStorage(browser);
   await testFolderPathChanges(browser);
   await testFolderRefresh(browser);
+  await testFolderRowIdentity(browser);
   await testProgressiveComparison(browser);
   const page = await browser.newPage();
   page.setDefaultTimeout(12000);
