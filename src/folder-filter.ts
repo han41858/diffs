@@ -1,6 +1,5 @@
 import match from 'picomatch';
 import { filterTree, filterTreeSteps, type Entry } from './tree';
-import type { Row } from './files';
 import type { FolderSettings } from './recent';
 
 export type FolderFilter = Pick<FolderSettings, 'mode' | 'include' | 'exclude'>;
@@ -15,21 +14,35 @@ export function hasFilter({ mode, include, exclude }: FolderFilter) {
   return mode !== 'all' || include.length > 0 || exclude.length > 0;
 }
 
+function matchesStatus(
+  row: Entry,
+  mode: FolderFilter['mode'],
+  partial: boolean,
+) {
+  if (mode === 'structure') return row.structureChanged;
+  if (partial && row.folder) return false;
+  if (mode === 'all') return true;
+  if (mode === 'diff')
+    return ['left', 'right', 'changed', 'pending'].includes(row.status);
+  if (mode === 'changed')
+    return !row.folder && !!row.left && !!row.right && row.status === 'changed';
+  return row.status === mode;
+}
+
 function filterArguments({ criteria, tree, partial, empty }: FilterInput) {
   const options = { dot: true, strictBrackets: true, nonegate: true };
   const included = criteria.include.map((pattern) => match(pattern, options));
   const excluded = criteria.exclude.map((pattern) => match(pattern, options));
   return [
     tree,
-    (row: Row) =>
-      !(partial && (row.left_dir || row.right_dir)) &&
-      (criteria.mode === 'all' ||
-        (criteria.mode === 'diff'
-          ? ['left', 'right', 'changed', 'pending'].includes(row.status)
-          : row.status === criteria.mode)) &&
+    (row: Entry) =>
+      matchesStatus(row, criteria.mode, partial) &&
       (!included.length || included.some((test) => test(row.path))) &&
       !excluded.some((test) => test(row.path)),
-    (row: Entry) => empty.left.has(row.path) || empty.right.has(row.path),
+    (row: Entry) =>
+      criteria.mode === 'structure' ||
+      empty.left.has(row.path) ||
+      empty.right.has(row.path),
   ] as const;
 }
 
