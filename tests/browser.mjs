@@ -12,6 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
+import ts from 'typescript';
 
 const url = process.env.TEST_URL || 'http://localhost:5173';
 
@@ -775,6 +776,7 @@ async function testFolderRefresh(browser) {
             executions: [],
             delayedSpace: [],
             cancelled: [],
+            commands: [],
           };
           window.folderRefreshMock = mock;
           window.addEventListener(
@@ -799,6 +801,7 @@ async function testFolderRefresh(browser) {
             transformCallback: () => 0,
             unregisterCallback() {},
             async invoke(command, args) {
+              mock.commands.push(command);
               switch (command) {
                 case 'plugin:event|listen':
                   return 0;
@@ -1870,6 +1873,38 @@ async function testFilterPublication(page, respond, file, dir) {
   const scanCount = () =>
     page.evaluate(() => window.folderRefreshMock.calls.length);
   const scans = await scanCount();
+  const commands = () =>
+    page.evaluate(() => window.folderRefreshMock.commands.slice());
+  const beforeToggles = await commands();
+  const paths = () =>
+    list
+      .locator('[data-row-path]')
+      .evaluateAll((elements) => elements.map((el) => el.dataset.rowPath));
+  const closedPaths = await paths();
+  assert.equal(closedPaths.length, 6);
+  const galleryChildren = rows
+    .map(({ path }) => path)
+    .filter((path) => path.startsWith('gallery/'))
+    .sort((a, b) => a.localeCompare(b));
+  const expandedPaths = closedPaths.flatMap((path) =>
+    path === 'gallery' ? [path, ...galleryChildren] : [path],
+  );
+  const gallery = row('gallery');
+  for (const keyboard of [false, true]) {
+    const toggle = gallery.locator('[data-folder-toggle]').first();
+    if (keyboard) await gallery.press('ArrowRight');
+    else await toggle.click();
+    assert.deepEqual(await paths(), expandedPaths);
+    assert.equal(await gallery.getAttribute('aria-expanded'), 'true');
+    assert.equal(await list.getAttribute('aria-busy'), 'false');
+    if (keyboard) await gallery.press('ArrowLeft');
+    else await toggle.click();
+    assert.deepEqual(await paths(), closedPaths);
+    assert.equal(await gallery.getAttribute('aria-expanded'), 'false');
+    assert.equal(await list.getAttribute('aria-busy'), 'false');
+    assert.equal(await row('old-same.ts').locator('[data-picked]').count(), 1);
+  }
+  assert.deepEqual(await commands(), beforeToggles);
 
   await page.evaluate(() => {
     const request = window.requestAnimationFrame.bind(window);
@@ -1915,12 +1950,17 @@ async function testFilterPublication(page, respond, file, dir) {
     assert.equal(await list.getAttribute('aria-busy'), 'true');
     assert.equal(await row('old-change.ts').isVisible(), true);
     assert.equal(await copy.isDisabled(), true);
+    await row('opened').press('ArrowLeft');
+    assert.equal(await row('opened/first.ts').count(), 0);
+    assert.equal(await list.getAttribute('aria-busy'), 'true');
     await page.evaluate(() => window.filterFrames.release());
     await waitForFilter(page);
     assert.equal(await row('old-change.ts').count(), 0);
     assert.equal(await row('old-same.ts').locator('[data-picked]').count(), 1);
     assert.equal(await row('gallery').getAttribute('aria-expanded'), 'false');
-    assert.equal(await row('opened').getAttribute('aria-expanded'), 'true');
+    assert.equal(await row('opened').getAttribute('aria-expanded'), 'false');
+    assert.equal(await row('opened/first.ts').count(), 0);
+    await row('opened').press('Enter');
     assert.equal(await row('opened/first.ts').isVisible(), true);
     assert.equal(await scanCount(), scans);
 
@@ -2849,6 +2889,114 @@ async function testFolderPathChanges(browser) {
     await page.close();
   }
 }
+
+async function loadTreeModule(name) {
+  const source = await readFile(
+    new URL(`../src/${name}.ts`, import.meta.url),
+    'utf8',
+  );
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.ESNext,
+      target: ts.ScriptTarget.ES2022,
+    },
+  });
+  return import(
+    `data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`
+  );
+}
+
+async function testProjectionWork() {
+  const { FolderProjection } = await loadTreeModule('visible-folder-rows');
+  const { visibleRows } = await loadTreeModule('tree');
+  let reads = 0;
+  const file = (path, children = []) => ({
+    get path() {
+      reads++;
+      return path;
+    },
+    get children() {
+      reads++;
+      return children;
+    },
+  });
+  const folder = 'toggle';
+  const nested = 'toggle/nested';
+  const leaf = 'toggle/nested/leaf';
+  const tree = [
+    file('closed', [
+      {
+        get path() {
+          throw Error('접힌 폴더의 하위 행을 읽었습니다.');
+        },
+        get children() {
+          throw Error('접힌 폴더의 하위 행을 읽었습니다.');
+        },
+      },
+    ]),
+    file(
+      'steady',
+      Array.from({ length: 10000 }, (_, i) => file(`steady/${i}`)),
+    ),
+    file(folder, [file(nested, [file(leaf)])]),
+    file('tail'),
+  ];
+  const baselineOpen = new Set(['steady', nested]);
+  let projection = new FolderProjection(tree, baselineOpen);
+  const closedPaths = projection.visible.map((row) => row.path);
+  assert.equal(closedPaths.length, 10004);
+  const expandedPaths = [...closedPaths.slice(0, -1), nested, leaf, 'tail'];
+  // Prime sibling indexes, then measure only logical list updates, not rendering.
+  projection = projection.toggle(folder).toggle(folder);
+  let oldReads = 0;
+  let newReads = 0;
+  for (let i = 0; i < 12; i++) {
+    if (!baselineOpen.delete(folder)) baselineOpen.add(folder);
+    reads = 0;
+    const baseline = visibleRows(tree, (row) => baselineOpen.has(row.path));
+    oldReads += reads;
+    reads = 0;
+    projection = projection.toggle(folder);
+    newReads += reads;
+    const expected = baselineOpen.has(folder) ? expandedPaths : closedPaths;
+    assert.equal(projection.visible.length, baseline.length);
+    assert.deepEqual(
+      baseline.map((row) => row.path),
+      expected,
+    );
+    assert.deepEqual(
+      projection.visible.map((row) => row.path),
+      expected,
+    );
+    assert.strictEqual(projection.withTree(tree).visible, projection.visible);
+  }
+  assert.ok(newReads < oldReads / 100);
+  assert.strictEqual(projection.toggle(nested).visible, projection.visible);
+  projection = projection.toggle(folder).withTree(null);
+  assert.equal(projection.visible.length, 0);
+  assert.deepEqual(
+    projection.withTree([tree[3], tree[2]]).visible.map((row) => row.path),
+    ['tail', folder, nested, leaf],
+  );
+  const orphan = file('missing/parent', [file('missing/parent/leaf')]);
+  const partial = new FolderProjection([orphan], new Set()).toggle(orphan.path);
+  const complete = partial.withTree([file('missing', [orphan])]);
+  assert.deepEqual(
+    partial.visible.map((row) => row.path),
+    ['missing/parent', 'missing/parent/leaf'],
+  );
+  assert.deepEqual(
+    complete.visible.map((row) => row.path),
+    ['missing'],
+  );
+  assert.deepEqual(
+    complete.toggle('missing').visible.map((row) => row.path),
+    ['missing', 'missing/parent', 'missing/parent/leaf'],
+  );
+  console.log(`표시 목록 토글 12회 행 접근: ${oldReads} → ${newReads}`);
+}
+
+await testProjectionWork();
 
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
