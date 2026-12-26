@@ -66,6 +66,7 @@ import {
   type FilterInput,
 } from './folder-filter';
 import { buildTree, visibleRows, type Entry, type TreeSort } from './tree';
+import { FolderProjection } from './visible-folder-rows';
 import {
   defaultSettings,
   loadRecent,
@@ -720,25 +721,6 @@ function Listing({
       sort && swapped ? { ...sort, side: opposite(sort.side) } : sort;
     return buildTree(rows, inputSort, failedPaths, partial);
   }, [rows, sort, swapped, failedPaths, partial]);
-  const [open, setOpen] = useState(() => {
-    const parents = new Set<string>();
-    if (
-      lastFile &&
-      (partial ||
-        rows.some(
-          (row) => row.path === lastFile && !row.left_dir && !row.right_dir,
-        ))
-    ) {
-      for (
-        let i = lastFile.indexOf('/');
-        i !== -1;
-        i = lastFile.indexOf('/', i + 1)
-      ) {
-        parents.add(lastFile.slice(0, i));
-      }
-    }
-    return parents;
-  });
   const selectedRow = useRef<HTMLElement>(null);
   useEffect(() => {
     selectedRow.current?.scrollIntoView({ block: 'nearest' });
@@ -752,14 +734,6 @@ function Listing({
     [filterMode, include, exclude],
   );
   const filtering = hasFilter(criteria);
-  function toggle(path: string) {
-    setOpen((prev) => {
-      const next = new Set(prev);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
-      return next;
-    });
-  }
   const empty = useMemo(() => {
     const paths = { left: new Set<string>(), right: new Set<string>() };
     if (partial) return paths;
@@ -845,10 +819,33 @@ function Listing({
     }
     return { targets, recursive, selectedBytes };
   }, [empty, filtered, rows, selection]);
-  const visible = useMemo(
-    () => visibleRows(filtered ?? [], (node) => open.has(node.path)),
-    [filtered, open],
-  );
+  const [projection, setProjection] = useState(() => {
+    const parents = new Set<string>();
+    if (
+      lastFile &&
+      (partial ||
+        rows.some(
+          (row) => row.path === lastFile && !row.left_dir && !row.right_dir,
+        ))
+    ) {
+      for (
+        let i = lastFile.indexOf('/');
+        i !== -1;
+        i = lastFile.indexOf('/', i + 1)
+      ) {
+        parents.add(lastFile.slice(0, i));
+      }
+    }
+    return new FolderProjection(filtered, parents);
+  });
+  // Rebase on the displayed result during render, not in a delayed effect.
+  // A filter publication replaces the tree, never the user's open paths.
+  const currentProjection = projection.withTree(filtered);
+  if (currentProjection !== projection) setProjection(currentProjection);
+  const { visible } = currentProjection;
+  function toggle(path: string) {
+    setProjection((previous) => previous.toggle(path));
+  }
   function visibleFiles(side: Selection['side'], includeFolders = true) {
     return visible.filter(
       (item) => canSelect(item, side) && (includeFolders || !item.folder),
@@ -1056,15 +1053,7 @@ function Listing({
         });
       };
     }
-    const copyExpansion = (previous: Set<string>) => {
-      const next = new Set(previous);
-      for (const key of previous) {
-        if (key === target.path || key.startsWith(`${target.path}/`))
-          next.add(path + key.slice(target.path.length));
-      }
-      return next;
-    };
-    setOpen(copyExpansion);
+    setProjection((previous) => previous.copyExpansion(target.path, path));
     anchor.current = path;
     select(path);
     setSelection({ side: target.side, paths: new Set([path]) });
@@ -1237,12 +1226,11 @@ function Listing({
               : '표시할 파일이 없습니다.'}
           </p>
         ) : (
-          visible.map((r, index) => {
+          visible.map((r, index, opened) => {
             const selectable =
               native && (canSelect(r, 'left') || canSelect(r, 'right'));
             const RowTag = selectable ? 'div' : 'button';
             const expandable = r.children.length > 0;
-            const opened = expandable && open.has(r.path);
             const Arrow = opened ? ChevronDown : ChevronRight;
             const Icon = opened ? FolderOpen : Folder;
             const status = swapped ? opposite(r.status) : r.status;
@@ -1549,7 +1537,6 @@ function Listing({
       busy,
       filtered,
       metadataPrefix,
-      open,
       partial,
       selected,
       selection,
