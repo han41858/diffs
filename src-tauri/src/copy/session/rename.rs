@@ -1,7 +1,5 @@
 use super::{Copies, Patch, Side};
-use crate::copy::{
-    actual, changed_error, describe_error, directory_revision, id, validate, Dir,
-};
+use crate::copy::{actual, changed_error, describe_error, directory_revision, id, validate, Dir};
 use serde::Serialize;
 use std::{
     collections::BTreeSet,
@@ -235,13 +233,18 @@ impl Copies {
             let file = dir
                 .check_rename_source(name, directory, expected)
                 .map_err(describe_error)?;
-            Some((id(&dir.0).map_err(describe_error)?, id(&file).map_err(describe_error)?))
+            Some((
+                id(&dir.0).map_err(describe_error)?,
+                id(&file).map_err(describe_error)?,
+            ))
         } else {
             None
         };
         if let Err(error) = apply(&dir, name, new_name, directory, expected) {
             let reason = match (shared, error.kind()) {
-                (true, io::ErrorKind::AlreadyExists) => return Err("이미 사용 중인 이름입니다.".into()),
+                (true, io::ErrorKind::AlreadyExists) => {
+                    return Err("이미 사용 중인 이름입니다.".into())
+                }
                 (true, io::ErrorKind::PermissionDenied) => {
                     return Err("공유 폴더에서 이름을 변경할 권한이 없습니다.".into());
                 }
@@ -301,7 +304,11 @@ impl Copies {
                     return Err("변경된 공유 목록을 읽을 수 없습니다.".into());
                 }
                 let _pins = super::pin_transfer(pair)?;
-                let row = patch.rows.iter().find(|row| row.path == path).ok_or(STALE)?;
+                let row = patch
+                    .rows
+                    .iter()
+                    .find(|row| row.path == path)
+                    .ok_or(STALE)?;
                 let expected = if directory {
                     row.directory_revisions[side].as_deref()
                 } else {
@@ -310,7 +317,8 @@ impl Copies {
                         .and_then(|info| info.revision.as_deref())
                 }
                 .ok_or(STALE)?;
-                let current = walk_parent(&pair[first ^ side], &path, false).map_err(describe_error)?;
+                let current =
+                    walk_parent(&pair[first ^ side], &path, false).map_err(describe_error)?;
                 let file = current
                     .check_rename_source(new_name, directory, expected)
                     .map_err(describe_error)?;
@@ -340,11 +348,22 @@ impl Copies {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, sync::{Arc, Mutex}};
+    use std::{
+        fs,
+        sync::{Arc, Mutex},
+    };
 
     #[test]
     fn share_rename_verifies_the_result_and_never_repeats_an_uncertain_call() {
-        for scenario in ["file", "folder", "collision", "denied", "remapped", "lost", "lost_after"] {
+        for scenario in [
+            "file",
+            "folder",
+            "collision",
+            "denied",
+            "remapped",
+            "lost",
+            "lost_after",
+        ] {
             let tmp = tempfile::tempdir().unwrap();
             let root = tmp.path().canonicalize().unwrap();
             let (a, b) = (root.join("a"), root.join("b"));
@@ -361,42 +380,61 @@ mod tests {
             let state = Arc::new(Mutex::new(None));
             copies.pair.as_mut().unwrap()[0].read.simulated_share = Some(state.clone());
             let roots = [b.as_path(), a.as_path()];
-            let key = if scenario == "folder" { "parent/old-dir" } else { "parent/old" };
+            let key = if scenario == "folder" {
+                "parent/old-dir"
+            } else {
+                "parent/old"
+            };
             if scenario == "remapped" {
                 *state.lock().unwrap() = Some(io::ErrorKind::InvalidData);
             }
             let mut calls = 0;
-            let result = copies.rename_with("baseline", roots, 1, key, "new", |dir, old, new, folder, rev| {
-                calls += 1;
-                match scenario {
-                    "denied" => return Err(io::ErrorKind::PermissionDenied.into()),
-                    "lost" => return Err(io::ErrorKind::ConnectionReset.into()),
-                    _ => dir.rename_entry(old, new, folder, rev)?,
-                }
-                if scenario == "lost_after" {
-                    *state.lock().unwrap() = Some(io::ErrorKind::ConnectionReset);
-                }
-                Ok(())
-            });
+            let result = copies.rename_with(
+                "baseline",
+                roots,
+                1,
+                key,
+                "new",
+                |dir, old, new, folder, rev| {
+                    calls += 1;
+                    match scenario {
+                        "denied" => return Err(io::ErrorKind::PermissionDenied.into()),
+                        "lost" => return Err(io::ErrorKind::ConnectionReset.into()),
+                        _ => dir.rename_entry(old, new, folder, rev)?,
+                    }
+                    if scenario == "lost_after" {
+                        *state.lock().unwrap() = Some(io::ErrorKind::ConnectionReset);
+                    }
+                    Ok(())
+                },
+            );
             assert_eq!(calls, usize::from(scenario != "remapped"));
             match scenario {
                 "file" | "folder" => {
                     let renamed = result.unwrap();
                     assert_eq!(renamed.path, "parent/new");
                     assert!(renamed.patch.removed.iter().any(|path| path == key));
-                    assert!(renamed.patch.rows.iter().any(|row|
-                        row.path == "parent" && row.right_dir_modified.is_some()
-                    ));
+                    assert!(renamed
+                        .patch
+                        .rows
+                        .iter()
+                        .any(|row| row.path == "parent" && row.right_dir_modified.is_some()));
                     if scenario == "folder" {
-                        assert!(renamed.patch.rows.iter().any(|row| row.path == "parent/new/child"));
+                        assert!(renamed
+                            .patch
+                            .rows
+                            .iter()
+                            .any(|row| row.path == "parent/new/child"));
                     }
                 }
                 "lost" | "lost_after" => {
                     assert!(result.err().unwrap().contains("결과를 확인할 수 없습니다"));
                     *state.lock().unwrap() = None;
-                    assert!(copies.rename_with("baseline", roots, 1, key, "new", |_, _, _, _, _| {
-                        panic!("unexpected retry without a new comparison")
-                    }).is_err());
+                    assert!(copies
+                        .rename_with("baseline", roots, 1, key, "new", |_, _, _, _, _| {
+                            panic!("unexpected retry without a new comparison")
+                        })
+                        .is_err());
                     assert_eq!(a.join("parent/new").exists(), scenario == "lost_after");
                 }
                 _ => {

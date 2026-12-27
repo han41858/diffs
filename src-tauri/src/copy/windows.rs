@@ -633,8 +633,15 @@ fn relative_staging_never_clobbers_an_unapproved_target() {
     drop(file);
     assert_eq!(fs::read(&target).unwrap(), b"new");
     drop(dir);
-    let dir = open_relative(Some(&parent.0), "nested", true, false, false, Access::Remove)
-        .unwrap();
+    let dir = open_relative(
+        Some(&parent.0),
+        "nested",
+        true,
+        false,
+        false,
+        Access::Remove,
+    )
+    .unwrap();
     let before = id(&dir).unwrap();
     rename_sibling(&dir, "renamed", false).unwrap();
     drop(dir);
