@@ -1,9 +1,31 @@
 import type { ReactNode } from 'react';
 import type { Row } from './files';
 import type { FolderSettings } from './recent';
+import { isCommonFolder, type Entry } from './tree';
 
 type Mode = FolderSettings['mode'];
-type Status = Mode | Row['status'];
+export type ComparisonStatus =
+  Row['status'] | 'structure' | 'structure-and-content';
+type Status = Mode | ComparisonStatus;
+
+export function comparisonStatus(
+  row: Entry,
+  partial: boolean,
+): ComparisonStatus {
+  if (row.status === 'error' || !isCommonFolder(row)) return row.status;
+  if (row.descendantStructureChanged)
+    return row.contentChanged ? 'structure-and-content' : 'structure';
+  if (row.contentChanged) return 'changed';
+  return partial || row.waiting || row.status !== 'same' ? 'pending' : 'same';
+}
+
+export function comparisonStatusLabel(
+  status: Exclude<ComparisonStatus, 'pending'>,
+) {
+  return status === 'structure-and-content'
+    ? '구성 및 내용 다름'
+    : statusLabels[status];
+}
 
 export const statusLabels: Record<Mode, string> = {
   all: '전체',
@@ -16,7 +38,7 @@ export const statusLabels: Record<Mode, string> = {
   error: '오류',
 };
 
-const icons: Record<Status, ReactNode> = {
+const icons: Record<Exclude<Status, 'structure-and-content'>, ReactNode> = {
   all: <path d="M2 3h12v10H2zM8 3v10" />,
   diff: <path d="M4 6h8M8 2v8M4 13h8" />,
   structure: <path d="M2 3h4v10H2zM10 3h4v10h-4zM2 6h4m4 4h4" />,
@@ -53,7 +75,7 @@ export default function StatusIcon({ status }: { status: Status }) {
       aria-hidden="true"
       focusable="false"
     >
-      {icons[status]}
+      {icons[status === 'structure-and-content' ? 'structure' : status]}
     </svg>
   );
 }

@@ -475,7 +475,7 @@ export async function testFolder(browser, dir) {
   await page.setViewportSize(viewport);
 
   for (const [label, shown, hidden] of [
-    ['구성 다름', 'a', 'binary'],
+    ['구성 다름', 'images', 'a'],
     ['내용 다름', 'config.ts', 'binary'],
     ['왼쪽에만', 'a', 'b'],
     ['오른쪽에만', 'b', 'a'],

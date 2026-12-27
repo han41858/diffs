@@ -1,5 +1,10 @@
 import match from 'picomatch';
-import { filterTree, filterTreeSteps, type Entry } from './tree';
+import {
+  filterTree,
+  filterTreeSteps,
+  isCommonFolder,
+  type Entry,
+} from './tree';
 import type { FolderSettings } from './recent';
 
 export type FolderFilter = Pick<FolderSettings, 'mode' | 'include' | 'exclude'>;
@@ -19,13 +24,11 @@ function matchesStatus(
   mode: FolderFilter['mode'],
   partial: boolean,
 ) {
-  if (mode === 'structure') return row.structureChanged;
   if (partial && row.folder) return false;
   if (mode === 'all') return true;
   if (mode === 'diff')
     return ['left', 'right', 'changed', 'pending'].includes(row.status);
-  if (mode === 'changed')
-    return !row.folder && !!row.left && !!row.right && row.status === 'changed';
+  if (mode === 'changed') return !row.folder && row.contentChanged;
   return row.status === mode;
 }
 
@@ -37,17 +40,27 @@ function filterArguments({ criteria, tree, partial, empty }: FilterInput) {
   const options = { dot: true, strictBrackets: true, nonegate: true };
   const included = criteria.include.map((pattern) => match(pattern, options));
   const excluded = criteria.exclude.map((pattern) => match(pattern, options));
+  const matchesPath = ({ path }: Entry) =>
+    (!included.length || included.some((test) => test(path))) &&
+    !excluded.some((test) => test(path));
+  if (criteria.mode === 'structure') {
+    // A common folder matches via surviving evidence below it, never by its
+    // unfiltered summary. Outside that scope, evidence cannot match on its own.
+    return [
+      tree,
+      (row: Entry) => row.structureChanged && matchesPath(row),
+      () => true,
+      cache,
+      isCommonFolder,
+    ] as const;
+  }
   return [
     tree,
     (row: Entry) =>
-      matchesStatus(row, criteria.mode, partial) &&
-      (!included.length || included.some((test) => test(row.path))) &&
-      !excluded.some((test) => test(row.path)),
-    (row: Entry) =>
-      criteria.mode === 'structure' ||
-      empty.left.has(row.path) ||
-      empty.right.has(row.path),
+      matchesStatus(row, criteria.mode, partial) && matchesPath(row),
+    (row: Entry) => empty.left.has(row.path) || empty.right.has(row.path),
     cache,
+    undefined,
   ] as const;
 }
 

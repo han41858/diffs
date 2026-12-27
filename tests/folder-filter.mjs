@@ -3,6 +3,7 @@ import {
   waitForFilter,
   setGlob,
   assertGlob,
+  statusIcon,
   rowStatus,
   assertStatusIcon,
   assertRowStatus,
@@ -226,19 +227,26 @@ export async function testStructureFilter(page, respond, file, dir, roots) {
     dir('same'),
     file('same/file.ts', 'same'),
     dir('structure'),
-    { ...dir('structure/empty'), right_dir: false, status: 'left' },
+    dir('structure/sub'),
+    { ...dir('structure/sub/empty'), right_dir: false, status: 'left' },
     { ...dir('structure/moved'), left_dir: false, status: 'right' },
     file('structure/moved/old.ts', 'right'),
     file('structure/old.ts', 'left'),
     file('structure/renamed.ts', 'right'),
-    {
-      ...file('conflict', 'left'),
+    file('standalone.ts', 'left'),
+    { ...dir('standalone-empty'), right_dir: false, status: 'left' },
+    { ...dir('standalone-folder'), left_dir: false, status: 'right' },
+    file('standalone-folder/child.ts', 'right'),
+    dir('collision'),
+    ...['conflict', 'collision/type'].map((path) => ({
+      ...file(path, 'left'),
       right_dir: true,
       status: 'error',
       error: '파일과 폴더의 경로가 겹칩니다.',
-    },
+    })),
+    dir('uncertain'),
     {
-      ...file('unreadable.ts', 'left'),
+      ...file('uncertain/unreadable.ts', 'left'),
       status: 'error',
       metadata_incomplete: [false, true],
       error: '읽을 수 없습니다.',
@@ -246,10 +254,39 @@ export async function testStructureFilter(page, respond, file, dir, roots) {
   ];
   await refresh.click();
   await respond(rows);
+  await choose(/전체/);
+  const shapes = new Map();
+  await status.click();
+  for (const name of ['동일', '내용 다름', '구성 다름', '오류']) {
+    const item = page.getByRole('menuitemradio', { name });
+    shapes.set(name, await statusIcon(item).innerHTML());
+  }
+  await page.keyboard.press('Escape');
+  const assertGlyph = async (path, label, glyph = label) => {
+    await assertRowStatus(row(path), label);
+    assert.equal(
+      await statusIcon(rowStatus(row(path))).innerHTML(),
+      shapes.get(glyph),
+    );
+  };
+  await assertGlyph('same', '동일');
+  await assertGlyph('structure', '구성 다름');
+  await assertGlyph('content', '내용 다름');
+  await assertGlyph('both', '구성 및 내용 다름', '구성 다름');
+  await assertGlyph('collision', '오류');
+  await assertGlyph('uncertain', '오류');
   await choose(structure);
-  assert.deepEqual(await paths(), ['both', 'conflict', 'structure']);
+  assert.deepEqual(await paths(), ['both', 'collision', 'structure']);
+  await assertGlyph('both', '구성 및 내용 다름', '구성 다름');
   assert.equal(await row('both').getAttribute('aria-expanded'), 'false');
+  await toggle('collision').click();
   await toggle('structure').click();
+  await assertGlyph('structure/sub', '구성 다름');
+  assert.equal(
+    await row('structure/sub').getAttribute('aria-expanded'),
+    'false',
+  );
+  await toggle('structure/sub').click();
   assert.equal(
     await row('structure/moved').getAttribute('aria-expanded'),
     'false',
@@ -259,21 +296,31 @@ export async function testStructureFilter(page, respond, file, dir, roots) {
   const expanded = [
     'both',
     'both/only.ts',
-    'conflict',
+    'collision',
+    'collision/type',
     'structure',
-    'structure/empty',
     'structure/moved',
     'structure/moved/old.ts',
     'structure/old.ts',
     'structure/renamed.ts',
+    'structure/sub',
+    'structure/sub/empty',
   ];
   assert.deepEqual(await paths(), expanded);
+  await assertGlyph('collision/type', '파일과 폴더의 경로가 겹칩니다.', '오류');
   await choose(/내용 다름/);
   assert.deepEqual(await paths(), ['both', 'both/changed.ts', 'content']);
+  await assertGlyph('both', '구성 및 내용 다름', '구성 다름');
   await choose(/오류/);
-  assert.deepEqual(await paths(), ['conflict', 'unreadable.ts']);
-  await assertRowStatus(row('conflict'), '파일과 폴더의 경로가 겹칩니다.');
-  await assertRowStatus(row('unreadable.ts'), '읽을 수 없습니다.');
+  assert.deepEqual(await paths(), [
+    'collision',
+    'collision/type',
+    'conflict',
+    'uncertain',
+  ]);
+  await assertGlyph('conflict', '파일과 폴더의 경로가 겹칩니다.', '오류');
+  await toggle('uncertain').click();
+  await assertGlyph('uncertain/unreadable.ts', '읽을 수 없습니다.', '오류');
   await choose(/동일/);
   assert.deepEqual(await paths(), ['same']);
   await choose(structure);
@@ -282,6 +329,8 @@ export async function testStructureFilter(page, respond, file, dir, roots) {
   assert.deepEqual(await paths(), expanded);
   await assertRowStatus(row('both/only.ts'), '오른쪽에만');
   await swap.click();
+  await setGlob(page, 'Include', 'both');
+  assert.deepEqual(await paths(), []);
   await setGlob(page, 'Include', 'both/**');
   assert.deepEqual(await paths(), ['both', 'both/only.ts']);
   await setGlob(page, 'Exclude', '**/only.ts');
