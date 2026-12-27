@@ -1,5 +1,6 @@
 //! A preview describes one filesystem snapshot. No file is opened for writing until
 //! execution; only a completed sibling temporary file can replace the destination.
+use crate::scan::ReadRoot;
 use crate::transfer::{Progress, Transfer};
 use serde::Serialize;
 mod folders;
@@ -139,16 +140,32 @@ struct Inspection {
     destination: Option<Dir>,
 }
 
+impl ReadRoot {
+    fn transfer_dir(&self) -> io::Result<Dir> {
+        #[cfg(test)]
+        if let Some(state) = &self.simulated_share {
+            if let Some(kind) = *state.lock().unwrap() {
+                return Err(kind.into());
+            }
+        }
+        #[cfg(windows)]
+        if let Some(share) = &self.share {
+            return Dir::share(share);
+        }
+        Dir::root(&self.path)
+    }
+}
+
 fn inspect(
-    from: &Path,
-    to: &Path,
+    from: &ReadRoot,
+    to: &ReadRoot,
     key: &str,
     mut created: Option<&mut metadata::Created>,
 ) -> io::Result<Inspection> {
-    validate(from, key)?;
-    validate(to, key)?;
-    let mut src = Dir::root(from)?;
-    let root = Dir::root(to)?;
+    validate(&from.path, key)?;
+    validate(&to.path, key)?;
+    let mut src = from.transfer_dir()?;
+    let root = to.transfer_dir()?;
     let mut parents = vec![id(&src.0)?, id(&root.0)?];
     let mut dest = Some(root);
     let mut names = key.split('/').collect::<Vec<_>>();
@@ -244,8 +261,8 @@ fn changed_error() -> io::Error {
 }
 
 fn copy_one(
-    from: &Path,
-    to: &Path,
+    from: &ReadRoot,
+    to: &ReadRoot,
     expected: &Preview,
     created: &mut metadata::Created,
     outcome: &mut Outcome,
@@ -295,11 +312,25 @@ fn copy_one(
             Ok(())
         },
     )?;
+    if from.is_share() || to.is_share() {
+        outcome.published = true;
+        let verify = || -> io::Result<()> {
+            let after = inspect(from, to, key, None)?;
+            verify_parents(&after.preview, expected, created)?;
+            if after.preview.target_revision != Some(revision(&published)?)
+                || after.preview.source_revision != expected.source_revision
+            {
+                return Err(changed_error());
+            }
+            Ok(())
+        };
+        verify().map_err(|e| io::Error::other(format!("대상 반영 확인 불가 · 원본 유지 · {e}")))?;
+    }
     Ok(published)
 }
 
-fn remove_source(from: &Path, expected: &Preview, copied: &File) -> io::Result<()> {
-    let mut dir = Dir::root(from)?;
+fn remove_source(from: &ReadRoot, expected: &Preview, copied: &File) -> io::Result<()> {
+    let mut dir = from.transfer_dir()?;
     if expected.parents.first() != Some(&id(&dir.0)?) {
         return Err(changed_error());
     }
@@ -370,8 +401,8 @@ impl Outcome {
 }
 
 fn execute(
-    from: &Path,
-    to: &Path,
+    from: &ReadRoot,
+    to: &ReadRoot,
     moving: bool,
     items: Vec<Request>,
     folders: &[folders::Folder],
@@ -499,8 +530,8 @@ fn execute(
 }
 
 fn finish_move(
-    from: &Path,
-    to: &Path,
+    from: &ReadRoot,
+    to: &ReadRoot,
     expected: &Preview,
     created: &metadata::Created,
     item: &mut Outcome,
@@ -516,6 +547,26 @@ fn finish_move(
             || current.preview.source_revision != expected.source_revision
         {
             return Err(changed_error());
+        }
+        if from.is_share() || to.is_share() {
+            let target = current
+                .destination
+                .as_ref()
+                .ok_or_else(changed_error)?
+                .verified_target(expected.target.rsplit('/').next().unwrap())?;
+            if revision(&target)? != revisions[1]
+                || !crate::same_bytes_checked(&current.source, &target, expected.size, &|| {
+                    transfer.checkpoint()
+                })?
+                || revision(&target)? != revisions[1]
+            {
+                return Err(changed_error());
+            }
+            transfer.checkpoint()?;
+            from.verify()
+                .and_then(|_| to.verify())
+                .map_err(io::Error::other)?;
+            return remove_source(from, expected, &current.source);
         }
         remove_source(from, expected, &current.source)
     })();
