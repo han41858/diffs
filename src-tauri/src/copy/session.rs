@@ -5,8 +5,10 @@ use crate::comparison::{
 };
 mod refresh;
 mod rename;
+mod review;
 pub use refresh::Patch;
 pub use rename::Renamed;
+pub use review::{ActivatedTransfer, TransferReview, TransferReviews};
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -35,13 +37,16 @@ pub struct Choice {
 
 use crate::scan::ReadRoot;
 
+#[derive(Clone)]
 struct Side {
     root: PathBuf,
     read: ReadRoot,
     identity: Option<String>,
     entries: HashMap<String, Option<String>>,
     directories: HashMap<String, Option<String>>,
+    unconfirmed: HashSet<String>,
 }
+#[derive(PartialEq)]
 struct Pending {
     source: usize,
     moving: bool,
@@ -54,8 +59,10 @@ struct Pending {
 // only for members of the most recent, single-use confirmation.
 #[derive(Default)]
 pub struct Copies {
-    pair: Option<[Side; 2]>,
+    pair: Option<Arc<[Side; 2]>>,
     baseline_id: Option<String>,
+    reviews: TransferReviews,
+    activated: Option<String>,
     pending: Option<Pending>,
     trash: Option<trash::Approval>,
     serial: u32,
@@ -72,6 +79,7 @@ fn comparison_pair(roots: &[ReadRoot; 2]) -> [Side; 2] {
         identity: read.transfer_dir().and_then(|dir| super::id(&dir.0)).ok(),
         entries: HashMap::new(),
         directories: HashMap::new(),
+        unconfirmed: HashSet::new(),
     })
 }
 
@@ -158,6 +166,11 @@ impl ShareDetail {
 fn record_row(pair: &mut [Side; 2], first: usize, key: &str, row: Option<&crate::Row>) {
     for (side, index) in [(0, first), (1, 1 - first)] {
         let baseline = &mut pair[index];
+        if row.is_some_and(|r| r.metadata_incomplete[side] || r.error.is_some()) {
+            baseline.unconfirmed.insert(key.into());
+        } else {
+            baseline.unconfirmed.remove(key);
+        }
         let info = row.and_then(|r| [&r.left, &r.right][side].as_ref());
         if let Some(info) = info {
             baseline.entries.insert(key.into(), info.revision.clone());
@@ -233,7 +246,8 @@ impl CompareRequest {
             if !self.belongs_to(&copies.comparisons) {
                 return Err(lock_error.into());
             }
-            self.if_current(|_| copies.reset_comparison())?;
+            copies.reviews.require_reviewed_patch()?;
+            self.if_current(|_| copies.reset_comparison())??;
             paths.map(|path| refresh.then(|| copies.read_root(path)).flatten())
         };
         let checkpoint = || self.checkpoint();
@@ -275,11 +289,14 @@ impl CompareRequest {
         let mut copies = copies.lock().map_err(|_| lock_error)?;
         self.if_current(|active| {
             // A confirmation made while reading belongs to the old baseline.
-            copies.reset_comparison();
-            copies.pair = Some(pair);
+            copies.reviews.require_reviewed_patch()?;
+            copies.reset_comparison()?;
+            copies.pair = Some(Arc::new(pair));
             copies.baseline_id = Some(self.id());
+            copies.publish_snapshot();
             *active = snapshot;
-        })?;
+            Ok::<(), String>(())
+        })??;
         Ok(ComparisonResult {
             id: self.id(),
             rows,
@@ -325,6 +342,7 @@ impl Copies {
         let lock_error = "복사 상태를 읽을 수 없습니다.";
         let (serial, old) = {
             let copies = copies.lock().map_err(|_| lock_error)?;
+            copies.reviews.require_reviewed_patch()?;
             (
                 copies.serial,
                 copies.read_root(if replace_left { right } else { left }),
@@ -353,13 +371,16 @@ impl Copies {
         if copies.serial != serial {
             return Err("만료된 폴더 경로 변경 요청입니다.".into());
         }
+        copies.reviews.require_reviewed_patch()?;
         let request = copies.comparisons.begin()?;
         request.if_current(|active| {
-            copies.reset_comparison();
-            copies.pair = Some(pair);
+            copies.reset_comparison()?;
+            copies.pair = Some(Arc::new(pair));
             copies.baseline_id = Some(request.id());
+            copies.publish_snapshot();
             *active = Some(Arc::new(comparison));
-        })?;
+            Ok::<(), String>(())
+        })??;
         Ok(ComparisonResult {
             id: request.id(),
             rows,
@@ -371,29 +392,42 @@ impl Copies {
     }
 
     pub fn begin_comparison(&mut self) -> Result<CompareRequest, String> {
+        self.reviews.require_reviewed_patch()?;
         let request = self.comparisons.begin()?;
-        self.reset_comparison();
+        self.reset_comparison()?;
         Ok(request)
     }
 
-    fn reset_comparison(&mut self) {
+    fn next_serial(&mut self) -> Result<u32, String> {
+        self.serial = self
+            .serial
+            .checked_add(1)
+            .ok_or("파일 작업 번호가 소진되었습니다.")?;
+        Ok(self.serial)
+    }
+
+    fn reset_comparison(&mut self) -> Result<(), String> {
+        self.next_serial()?;
         self.baseline_id = None;
-        self.serial = self.serial.wrapping_add(1);
+        self.reviews.reset();
+        self.activated = None;
         self.pending = None;
         self.trash = None;
         self.affected.clear();
         self.published.clear();
+        Ok(())
     }
 
     pub fn compare(&mut self, left: &Path, right: &Path) -> Result<Vec<crate::Row>, String> {
+        self.reviews.require_reviewed_patch()?;
         self.comparisons.invalidate()?;
-        self.reset_comparison();
+        self.reset_comparison()?;
         let roots = [ReadRoot::discover(left)?, ReadRoot::discover(right)?];
         let mut pair = comparison_pair(&roots);
         let checkpoint = || Ok(());
         let rows = Comparison::scan_prepared(roots, &checkpoint, None)?.complete(&checkpoint)?;
         record_rows(&mut pair, &rows);
-        self.pair = Some(pair);
+        self.pair = Some(Arc::new(pair));
         Ok(rows)
     }
 
@@ -413,13 +447,34 @@ impl Copies {
         paths: Vec<String>,
         moving: bool,
     ) -> Result<Confirmation, String> {
-        self.serial = self.serial.wrapping_add(1);
+        self.reviews.before_legacy_prepare()?;
+        self.next_serial()?;
+        self.discard_activation();
         self.pending = None;
         self.trash = None;
         self.affected.clear();
         self.published.clear();
+        let pair = self.pair.as_deref().ok_or("폴더 비교가 필요합니다.")?;
+        let (pending, files) = Self::draft(pair, from, to, paths, moving)?;
+        for choice in files.iter().filter(|choice| choice.changed) {
+            self.affected
+                .extend([choice.path.clone(), choice.target.clone()]);
+        }
+        self.pending = Some(pending);
+        Ok(Confirmation {
+            id: self.serial,
+            files,
+        })
+    }
+
+    fn draft(
+        pair: &[Side; 2],
+        from: &Path,
+        to: &Path,
+        paths: Vec<String>,
+        moving: bool,
+    ) -> Result<(Pending, Vec<Choice>), String> {
         let stale = "폴더 비교 결과가 변경되었습니다. 새로 고침하세요.";
-        let pair = self.pair.as_ref().ok_or(stale)?;
         let source = if pair[0].root == from && pair[1].root == to {
             0
         } else if pair[1].root == from && pair[0].root == to {
@@ -466,10 +521,6 @@ impl Copies {
                     Err(error) => choice.error = Some(error),
                 }
             }
-            if choice.changed {
-                self.affected
-                    .extend([choice.path.clone(), choice.target.clone()]);
-            }
             files.push(choice);
         }
         let failed_folders: HashSet<_> = files
@@ -490,17 +541,16 @@ impl Copies {
         items.retain(|item| !rejected.contains(&item.path));
         folders.retain(|item| !rejected.contains(&item.path));
         folders.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-        self.pending = Some(Pending {
-            source,
-            moving,
-            items,
-            folders,
-            rejected,
-        });
-        Ok(Confirmation {
-            id: self.serial,
+        Ok((
+            Pending {
+                source,
+                moving,
+                items,
+                folders,
+                rejected,
+            },
             files,
-        })
+        ))
     }
 
     pub fn execute(
@@ -514,19 +564,26 @@ impl Copies {
         if self.serial != id {
             return Err(stale.into());
         }
+        let reviewed = self.activated.is_some();
+        let (pending, short_on_space) = if reviewed {
+            self.take_reviewed_plan(&overwrite)?
+        } else {
+            (self.pending.take().ok_or(stale)?, false)
+        };
+        let pair = self.pair.as_deref().ok_or(stale)?;
+        let _pins = pin_transfer(pair)?;
         let mut transfer = control.start(id, send)?;
+        // Retire in-flight verdicts. Only the patch can reopen the untouched
+        // portion of the snapshot under a new comparison ID.
+        self.comparisons.interrupt_for_transfer()?;
+        self.reviews.start(id, reviewed, &pending, &self.affected);
         let Pending {
             source,
             moving,
             items,
             folders,
             rejected,
-        } = self.pending.take().ok_or(stale)?;
-        let pair = self.pair.as_ref().ok_or(stale)?;
-        let _pins = pin_transfer(pair)?;
-        // Retire in-flight verdicts. Only the patch can reopen the untouched
-        // portion of the snapshot under a new comparison ID.
-        self.comparisons.interrupt_for_transfer()?;
+        } = pending;
         let requests = items
             .into_iter()
             .map(|preview| Request {
@@ -534,7 +591,7 @@ impl Copies {
                 preview,
             })
             .collect();
-        let (results, created) = execute(
+        let (mut results, created) = execute(
             &pair[source].read,
             &pair[1 - source].read,
             moving,
@@ -553,11 +610,22 @@ impl Copies {
                     self.published.insert(item.path.clone(), revisions);
                 }
             }
-            if item.changed || item.published {
+            if item.changed || item.published || matches!(item.status, "failed" | "cancelled") {
                 self.affected
                     .extend([item.path.clone(), item.target.clone()]);
             } else if item.creating {
                 self.affected.insert(item.target.clone());
+            }
+        }
+        if pair.iter().any(|side| side.read.is_share())
+            && results.iter().any(|item| item.status == "failed")
+        {
+            self.reviews.taint();
+        }
+        if short_on_space {
+            if let Some(item) = results.first_mut() {
+                item.notes
+                    .push("실행 전 확인한 대상의 여유 공간이 전송 용량보다 부족합니다.".into());
             }
         }
         Ok(results)
@@ -655,7 +723,7 @@ mod share_tests {
             let mut copies = Copies::default();
             copies.compare(&a, &b).unwrap();
             let state = Arc::new(Mutex::new(None));
-            let pair = copies.pair.as_mut().unwrap();
+            let pair = Arc::make_mut(copies.pair.as_mut().unwrap());
             pair[1].read.simulated_share = Some(state.clone());
             if scenario == "move" {
                 pair[0].read.simulated_share = Some(Arc::default());
@@ -724,7 +792,9 @@ mod share_tests {
         fs::create_dir(&b).unwrap();
         let mut copies = Copies::default();
         copies.compare(&a, &b).unwrap();
-        copies.pair.as_mut().unwrap()[0].read.simulated_share = Some(Arc::default());
+        Arc::make_mut(copies.pair.as_mut().unwrap())[0]
+            .read
+            .simulated_share = Some(Arc::default());
         let plan = copies
             .prepare_transfer(&a, &b, vec!["one".into(), "one/empty".into()], true)
             .unwrap();

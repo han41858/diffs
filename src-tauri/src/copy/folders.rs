@@ -4,6 +4,7 @@ use super::{actual, changed_error, directory_revision, id, metadata::Created, va
 use crate::scan::ReadRoot;
 use std::io::{self, ErrorKind};
 
+#[derive(PartialEq)]
 pub(super) struct Folder {
     pub path: String,
     pub target: String,

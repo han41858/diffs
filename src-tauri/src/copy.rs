@@ -8,7 +8,9 @@ mod metadata;
 #[cfg(any(feature = "native-trash", test))]
 pub mod recycle;
 mod session;
-pub use session::{Confirmation, Copies, Patch, Renamed};
+pub use session::{
+    ActivatedTransfer, Confirmation, Copies, Patch, Renamed, TransferReview, TransferReviews,
+};
 use std::{
     fs::File,
     io::{self, ErrorKind},

@@ -29,7 +29,7 @@ fn open_root(side: &Side) -> io::Result<Dir> {
     Ok(dir)
 }
 
-fn check_distinct(pair: &[Side; 2]) -> io::Result<()> {
+pub(super) fn check_distinct(pair: &[Side; 2]) -> io::Result<()> {
     let [_left, _right] = [open_root(&pair[0])?, open_root(&pair[1])?];
     for (side, other) in [(&pair[0], &pair[1]), (&pair[1], &pair[0])] {
         for path in side.root.ancestors().filter(|path| path.is_absolute()) {
@@ -82,7 +82,7 @@ fn executable_header(bytes: &[u8]) -> bool {
 
 impl Copies {
     fn entry_pair(&self, baseline: &str, roots: [&Path; 2]) -> Result<(&[Side; 2], usize), String> {
-        let pair = self.pair.as_ref().ok_or(STALE)?;
+        let pair = self.pair.as_deref().ok_or(STALE)?;
         if self.baseline_id.as_deref() != Some(baseline) {
             return Err(STALE.into());
         }
@@ -107,6 +107,17 @@ impl Copies {
         action: impl FnOnce(&Path) -> Result<T, String>,
     ) -> Result<T, String> {
         let (pair, first) = self.entry_pair(baseline, roots)?;
+        Self::verified_entry_path(pair, first, side, key, opening, action)
+    }
+
+    pub(super) fn verified_entry_path<T>(
+        pair: &[Side; 2],
+        first: usize,
+        side: usize,
+        key: &str,
+        opening: bool,
+        action: impl FnOnce(&Path) -> Result<T, String>,
+    ) -> Result<T, String> {
         super::require_local(pair)?;
         if side > 1 {
             return Err(STALE.into());
@@ -189,6 +200,11 @@ impl Copies {
         new_name: &str,
         apply: impl FnOnce(&Dir, &str, &str, bool, &str) -> io::Result<()>,
     ) -> Result<Renamed, String> {
+        self.reviews.require_reviewed_patch()?;
+        let next = self
+            .serial
+            .checked_add(1)
+            .ok_or("파일 작업 번호가 소진되었습니다.")?;
         let (pair, first) = self.entry_pair(baseline, roots)?;
         if side > 1 {
             return Err(STALE.into());
@@ -290,8 +306,10 @@ impl Copies {
         // Invalidate old confirmations and retire only the precision generation,
         // retaining the compared pair for subsequent file operations.
         let patch = (|| {
+            self.reviews.before_legacy_prepare()?;
+            self.discard_activation();
             self.comparisons.interrupt_for_transfer()?;
-            self.serial = self.serial.wrapping_add(1);
+            self.serial = next;
             self.pending = None;
             self.trash = None;
             self.affected.clear();
@@ -333,13 +351,18 @@ impl Copies {
         match patch {
             Ok(patch) => Ok(Renamed { path, patch }),
             Err(reason) if shared => Err(self.unconfirmed_rename(reason)),
-            Err(reason) => Err(reason),
+            Err(reason) => {
+                self.reviews.taint();
+                Err(reason)
+            }
         }
     }
 
     fn unconfirmed_rename(&mut self, reason: String) -> String {
         // Retain the pinned roots for refresh, but require a new comparison before another rename.
-        self.reset_comparison();
+        if self.reset_comparison().is_err() {
+            self.reviews.taint();
+        }
         let _ = self.comparisons.invalidate();
         format!("공유 이름 변경 결과를 확인할 수 없습니다. 다시 시도하기 전에 새로 고침하세요. · {reason}")
     }
@@ -378,7 +401,9 @@ mod tests {
             copies.compare(&a, &b).unwrap();
             copies.baseline_id = Some("baseline".into());
             let state = Arc::new(Mutex::new(None));
-            copies.pair.as_mut().unwrap()[0].read.simulated_share = Some(state.clone());
+            Arc::make_mut(copies.pair.as_mut().unwrap())[0]
+                .read
+                .simulated_share = Some(state.clone());
             let roots = [b.as_path(), a.as_path()];
             let key = if scenario == "folder" {
                 "parent/old-dir"

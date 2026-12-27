@@ -306,30 +306,85 @@ async fn entry_action(
     side: usize,
     path: String,
     action: EntryAction,
+    reviews: tauri::State<'_, diffs::copy::TransferReviews>,
 ) -> Result<String, String> {
     let copies = state.inner().clone();
+    let reviews = reviews.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let run = |absolute: &std::path::Path| match action {
+            EntryAction::Path => absolute
+                .to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| "경로를 텍스트로 표시할 수 없습니다.".into()),
+            EntryAction::Open | EntryAction::Reveal => {
+                entry_shell::show(absolute, matches!(action, EntryAction::Reveal))
+                    .map_err(|error| error.to_string())?;
+                Ok(String::new())
+            }
+        };
+        if !matches!(action, EntryAction::Open) {
+            return reviews.with_local_entry_path(
+                &baseline,
+                [&roots[0], &roots[1]],
+                side,
+                &path,
+                run,
+            );
+        }
         let copies = copies
             .try_lock()
             .map_err(|_| "다른 파일 작업이 진행 중입니다.")?;
-        copies.with_entry_path(
-            &baseline,
-            [&roots[0], &roots[1]],
-            side,
-            &path,
-            matches!(action, EntryAction::Open),
-            |absolute| match action {
-                EntryAction::Path => absolute
-                    .to_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| "경로를 텍스트로 표시할 수 없습니다.".into()),
-                EntryAction::Open | EntryAction::Reveal => {
-                    entry_shell::show(absolute, matches!(action, EntryAction::Reveal))
-                        .map_err(|error| error.to_string())?;
-                    Ok(String::new())
-                }
-            },
-        )
+        copies.with_entry_path(&baseline, [&roots[0], &roots[1]], side, &path, true, run)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn prepare_transfer_review(
+    reviews: tauri::State<'_, diffs::copy::TransferReviews>,
+    baseline: String,
+    from: PathBuf,
+    to: PathBuf,
+    paths: Vec<String>,
+    moving: Option<bool>,
+) -> Result<diffs::copy::TransferReview, String> {
+    let reviews = reviews.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        reviews.prepare(&baseline, [&from, &to], paths, moving.unwrap_or(false))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn approve_transfer_review(
+    reviews: tauri::State<'_, diffs::copy::TransferReviews>,
+    id: String,
+    overwrite: std::collections::HashSet<String>,
+) -> Result<(), String> {
+    reviews.approve(&id, overwrite)
+}
+
+#[tauri::command]
+fn cancel_transfer_review(
+    reviews: tauri::State<'_, diffs::copy::TransferReviews>,
+    id: String,
+) -> Result<(), String> {
+    reviews.cancel(&id)
+}
+
+#[tauri::command]
+async fn activate_transfer_review(
+    state: tauri::State<'_, Copies>,
+    id: String,
+) -> Result<diffs::copy::ActivatedTransfer, String> {
+    let copies = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        copies
+            .try_lock()
+            .map_err(|_| "다른 파일 작업이 진행 중입니다.")?
+            .activate_transfer_review(&id)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -425,8 +480,10 @@ fn approve_exit(app: tauri::AppHandle, approved: tauri::State<'_, ExitApproved>)
 fn main() {
     let copies = diffs::copy::Copies::default();
     let sessions = copies.comparisons();
+    let reviews = copies.transfer_reviews();
     tauri::Builder::default()
         .manage(Copies::new(std::sync::Mutex::new(copies)))
+        .manage(reviews)
         .manage(sessions)
         .manage(SelectedFiles::default())
         .manage(ExitApproved(AtomicBool::new(false)))
@@ -464,6 +521,10 @@ fn main() {
             cancel_comparison,
             rename_entry,
             entry_action,
+            prepare_transfer_review,
+            approve_transfer_review,
+            cancel_transfer_review,
+            activate_transfer_review,
             prepare_copy,
             prepare_trash,
             execute_trash,
