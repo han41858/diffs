@@ -294,7 +294,7 @@ export async function testFolder(browser, dir) {
     assert.equal(await status.getAttribute('aria-expanded'), 'false');
     await assertStatusIcon(status);
     const { width, height } = await status.boundingBox();
-    assert.deepEqual([width, height], [126, 36]);
+    assert.deepEqual([width, height], [120, 28]);
   }
 
   async function chooseStatus(label) {
@@ -418,8 +418,8 @@ export async function testFolder(browser, dir) {
       const button = await boxOf(status);
       const triggerIcon = await boxOf(statusIcon(status));
       const menu = await boxOf(statusMenu);
-      expectAligned(button.width, 126);
-      expectAligned(button.height, 36);
+      expectAligned(button.width, 120);
+      expectAligned(button.height, 28);
       expectAligned(middleY(triggerIcon), middleY(button));
       assert.ok(menu.x >= 0 && menu.x + menu.width <= width);
       assert.ok(menu.y >= 0 && menu.y + menu.height <= viewport.height);

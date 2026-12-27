@@ -657,18 +657,33 @@ export async function testFolderRefresh(browser) {
         const regularViewport = page.viewportSize();
         await page.setViewportSize({ ...regularViewport, width: 1280 });
         await toolbarLayout();
-        const buttonCenters = await toolbar
+        const buttonLayout = await toolbar
           .locator(
             '.folder-filters > div > button, .folder-actions > button, .copy-bar > button, .folder-summary > button',
           )
           .evaluateAll((buttons) =>
             buttons.map((button) => {
               const { y, height } = button.getBoundingClientRect();
-              return y + height / 2;
+              const { padding, columnGap, fontSize } = getComputedStyle(button);
+              return {
+                center: y + height / 2,
+                height,
+                padding,
+                columnGap,
+                fontSize,
+              };
             }),
           );
-        assert.equal(buttonCenters.length, 9);
-        assert.ok(Math.max(...buttonCenters) - Math.min(...buttonCenters) < 1);
+        assert.equal(buttonLayout.length, 9);
+        for (const button of buttonLayout) {
+          const { center, height, padding, columnGap, fontSize } = button;
+          assert.ok(Math.abs(center - buttonLayout[0].center) < 1);
+          assert.ok(Math.abs(height - 28) < 1);
+          assert.deepEqual(
+            [padding, columnGap, fontSize],
+            ['3px 6px', '4px', '13px'],
+          );
+        }
         await page.setViewportSize(regularViewport);
         await selectLeft('src/a.ts');
         assert.deepEqual(await bounds(), wideBounds);
@@ -1019,6 +1034,7 @@ export async function testFolderRefresh(browser) {
           const editor = globEditor(page, label);
           assert.equal(await hitTest(editor), true);
           assert.equal(await isFocused(editor), true);
+          assert.deepEqual(await narrowLayout(), narrowBounds);
           await editor.press('Escape');
           assert.equal(await isFocused(trigger), true);
         }
@@ -1028,6 +1044,7 @@ export async function testFolderRefresh(browser) {
           checked: true,
         });
         assert.equal(await hitTest(currentStatus), true);
+        assert.deepEqual(await narrowLayout(), narrowBounds);
         await currentStatus.press('Escape');
         assert.equal(await isFocused(statusButton), true);
 
@@ -1076,7 +1093,13 @@ export async function testFolderRefresh(browser) {
         await refresh.click();
         await respond(bulkRows);
         assert.deepEqual(await narrowLayout(), narrowBounds);
-        await row('item-0000.ts').locator('button.left').click();
+        // Refresh restores the previous scroll offset; reveal the first virtual row.
+        await list.evaluate((element) => {
+          element.scrollTop = 0;
+        });
+        const firstBulkCell = row('item-0000.ts').locator('button.left');
+        await firstBulkCell.waitFor();
+        await firstBulkCell.click();
         await page.keyboard.press('Meta+a');
         await assertTransferTools('오른쪽', bulkRows.length);
         assert.deepEqual(await narrowLayout(), narrowBounds);
