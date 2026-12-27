@@ -3440,6 +3440,7 @@ async function testComparisonRowWork(browser) {
   const page = await browser.newPage();
   try {
     await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'platform', { value: 'Win32' });
       let previous = new Map();
       const probe = (window.rowWork = { commits: [], space: [] });
       window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
