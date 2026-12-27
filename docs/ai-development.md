@@ -146,7 +146,33 @@ Diffs는 `dependencies.githubCompletion`을 사용합니다. 서명된 중단 �
 | 폴더에서 상세 보기로 이동하는 통합 흐름, 이미지, 텍스트 | `folder.mjs`, `image.mjs`, `text.mjs` |
 | 파일 작업과 전송 | `copy.mjs` |
 
-[검증 이미지](../.github/check-image/Dockerfile)는 로컬 실험용입니다. 활성 정책은 Node 이미지를 유지합니다. 신뢰하는 커밋에서 Linux x64 Docker로 아래 명령을 실행합니다. 빌드는 네트워크를 사용하며 두 패키지 명세만 이미지에 복사합니다. 검사는 원본을 읽기 전용으로 마운트하고 임시 복사본에서 실행합니다.
+### Rust 후보 포맷 검증
+
+[검증 이미지](../.github/check-image/Dockerfile)의 `format` 대상은 Node 24와 Rust 1.100.1 배포판의 rustfmt를 포함합니다. 빌드할 때 공식 배포 파일의 SHA-256을 검증합니다. Chromium과 앱 의존성은 포함하지 않습니다. 저장소 루트에서 Linux x64로 빌드하고, 필수 CI가 쓰는 Rust stable과 출력이 일치하는지 확인합니다.
+
+```sh
+docker build --target format -f .github/check-image/Dockerfile -t diffs-format:local .
+git archive HEAD | docker run --rm -i --network none --read-only --cap-drop=ALL \
+  --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev -w /tmp \
+  diffs-format:local sh -ec '
+    mkdir candidate && cd candidate && tar xf -
+    printf "mod untouched;pub async fn f(){}" > src-tauri/src/example.rs
+    printf "fn other(){}" > src-tauri/src/untouched.rs
+    node .github/scripts/format-candidate.mjs --rustfmt src-tauri/src/example.rs
+    grep -Fx "pub async fn f() {}" src-tauri/src/example.rs
+    grep -Fx "fn other(){}" src-tauri/src/untouched.rs'
+```
+
+포매터는 전달된 Rust 파일만 표준 입력으로 처리합니다. 구문 오류나 도구 누락 시 게시 전에 실패합니다. CLI 옵션이 없는 기존 Node 정책에서는 Rust 코드의 마지막 줄바꿈만 보정합니다. 실제 전환은 다음 순서를 따릅니다.
+
+1. 승인된 이미지 게시 후 레지스트리에서 익명으로 내려받을 수 있는 다이제스트를 확인합니다. 로컬 이미지 ID는 사용하지 않습니다.
+2. 신규 승인을 멈추고 진행·대기 중인 이슈를 완료하거나 인계합니다. 이전 정책 해시로 승인된 이슈를 새 정책으로 재개할 수 없습니다.
+3. 별도 정책 PR에서 `.github/ai-development.json`의 `image`를 검증한 다이제스트로 고정하고 `format.command`를 `node .github/scripts/format-candidate.mjs --rustfmt "$@"`로 함께 변경합니다. 처음 실패한 후보의 수정 파일 목록으로 포맷 후 `cargo fmt --manifest-path src-tauri/Cargo.toml --all --check`를 확인합니다. CI 도구 버전이 변경되면 동일한 검사를 반복합니다.
+4. 전환 후 첫 Rust PR에서 포맷과 검사 결과를 확인합니다. 원복 시에도 진행 이슈를 정리하고 두 설정을 함께 되돌립니다.
+
+### 브라우저 검사 이미지
+
+`browser` 대상은 로컬 실험용입니다. 활성 정책은 Node 이미지를 유지합니다. 신뢰하는 커밋에서 Linux x64 Docker로 아래 명령을 실행합니다. 빌드는 네트워크를 사용하며 두 패키지 명세만 이미지에 복사합니다. 검사는 원본을 읽기 전용으로 마운트하고 임시 복사본에서 실행합니다.
 
 ```sh
 docker build -f .github/check-image/Dockerfile -t diffs-check:local .
@@ -199,7 +225,7 @@ npm run format:check
 
 ### 필수 포맷 검사 실패 시
 
-격리 환경에서 Prettier를 불러오거나 포맷하는 데 실패하면 게시 전에 중단합니다. rustfmt는 격리 이미지에 없어 CI에서 검사합니다. UI는 npm 의존성 설치 직후 Prettier를 실행하고 Rust는 의존성 다운로드 전에 rustfmt를 실행합니다. 포맷 오류가 발생한 Job에서는 이후 빌드와 테스트를 생략합니다. 포맷만 실패해도 필수 검사는 실패하고 프리뷰 빌드는 생략합니다.
+격리 환경에서 Prettier를 불러오거나 포맷하는 데 실패하면 게시 전에 중단합니다. 기본 Node 이미지에서는 rustfmt를 CI에서만 실행합니다. Rust 후보 포맷을 활성화한 뒤에도 CI에서 전체 크레이트를 다시 검사합니다. UI는 npm 의존성 설치 직후 Prettier를 실행하고 Rust는 의존성 다운로드 전에 rustfmt를 실행합니다. 포맷 오류가 발생한 Job에서는 이후 빌드와 테스트를 생략합니다. 포맷만 실패해도 필수 검사는 실패하고 프리뷰 빌드는 생략합니다.
 
 v3는 [판정 규칙](https://github.com/han41858/ai-dev-workflows/blob/9d24da7be8d4797828752fe535963f8dd1e7d4f4f474e8517fe946d0dd3ead00/docs/v3-decision.md)에 따라 기준 변경과 보류 상태를 먼저 확인합니다. 실패한 검사와 현재 HEAD, 최신 기준이 일치할 때만 해당 실패에 대한 보완을 요청합니다.
 

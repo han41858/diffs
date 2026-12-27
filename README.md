@@ -107,7 +107,7 @@ macOS와 Windows의 폴더 비교에서 한쪽 파일이나 폴더를 선택하�
 - `npm test`로 Rust 비교·전송 엔진을 검증합니다. 데스크톱 라이브러리는 필요하지 않습니다. 브라우저 검사는 합성 파일과 순서를 제어한 모의 응답을 사용하며, 대규모 목록 성능이나 Finder·WKWebView 실환경 검사를 대신하지 않습니다. 비교 세션 계약은 [개발 명세](docs/development-spec.md#판정과-표시)를 참고하세요.
 - `npm run build`로 TypeScript를 검사하고 웹 자산을 빌드합니다.
 - `npm run dev -- --strictPort`로 5173 포트에 서버를 띄운 뒤 별도 터미널에서 `npm run test:browser`를 실행합니다. Chromium 경로가 `/usr/bin/chromium`과 다르면 `CHROMIUM`에 실행 파일 경로를 지정합니다.
-- `node --test tests/*.test.mjs`로 폴더 트리와 후보 포맷 회귀 검사를 실행합니다. `node --test .github/scripts/preview.test.mjs`로 프리뷰 대상과 리뷰 대기 동작을 검증합니다. `node tests/ci.mjs`로 워크플로, 룰셋, 문서의 일치를 확인합니다.
+- `node --test tests/*.test.mjs`로 폴더 트리와 후보 포맷 회귀 검사를 실행합니다. Rust 포맷 테스트에는 `rustfmt`가 필요합니다(`rustup component add rustfmt`). `node --test .github/scripts/preview.test.mjs`로 프리뷰 대상과 리뷰 대기 동작을 검증합니다. `node tests/ci.mjs`로 워크플로, 룰셋, 문서의 일치를 확인합니다.
 - `npm run format`과 `cargo fmt --manifest-path src-tauri/Cargo.toml`로 코드를 정리합니다. `npm run format:check`로 Prettier 위반을 확인합니다.
 
 [작업 지침](AGENTS.md) · [CI 및 릴리스](docs/ci-release.md) · [AI 개발 설정과 승인 방법](docs/ai-development.md)

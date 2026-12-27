@@ -90,3 +90,37 @@ test('의존성 설치 없이 지정한 후보만 CI와 같은 형식으로 교�
   writeFileSync(join(cwd, '.github/vendor/prettier.tgz'), 'corrupt');
   assert.throws(run, /package-lock.json과 일치하지 않습니다/);
 });
+
+test('Rust 후보만 2021판으로 포맷하고 하위 모듈과 삭제 경로는 건드리지 않는다', (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'diffs-rustfmt-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  for (const dir of ['src', 'tests'])
+    mkdirSync(join(cwd, 'src-tauri', dir), { recursive: true });
+  const parent = 'src-tauri/src/lib.rs';
+  const child = 'src-tauri/src/other.rs';
+  const sample = 'src-tauri/tests/with space.rs';
+  const read = (name) => readFileSync(join(cwd, name), 'utf8');
+  const write = (name, data) => writeFileSync(join(cwd, name), data);
+  const run = (args, env = process.env) =>
+    execFileSync(process.execPath, [script, ...args], {
+      cwd,
+      env,
+      stdio: 'pipe',
+    });
+  write(child, 'fn untouched(){}');
+  write(parent, 'mod other; pub async fn run(){}');
+  write(sample, '#[test] fn check(){}');
+  run([parent]);
+  assert.equal(read(parent), 'mod other; pub async fn run(){}\n');
+  const args = ['--rustfmt', parent, sample, 'src-tauri/src/deleted.rs'];
+  for (let n = 0; n < 2; ++n) {
+    run(args);
+    assert.equal(read(parent), 'mod other;\npub async fn run() {}\n');
+    assert.equal(read(sample), '#[test]\nfn check() {}\n');
+    assert.equal(read(child), 'fn untouched(){}');
+  }
+  assert.throws(() => run(args, { ...process.env, PATH: cwd }), /rustfmt 실패/);
+  write(parent, 'fn broken( {');
+  assert.throws(() => run(args), /rustfmt 실패/);
+  assert.equal(read(parent), 'fn broken( {');
+});
