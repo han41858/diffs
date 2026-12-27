@@ -546,14 +546,14 @@ function Listing({
     select(path);
     const sameSide = selection.side === side;
     if (action === 'range' && sameSide && anchor.current) {
-      const files = visibleFiles(side);
-      const start = files.findIndex((item) => item.path === anchor.current);
-      const end = files.findIndex((item) => item.path === path);
+      const items = selectableVisibleRows(side);
+      const start = items.findIndex((item) => item.path === anchor.current);
+      const end = items.findIndex((item) => item.path === path);
       if (start >= 0 && end >= 0) {
         setSelection({
           side,
           paths: new Set(
-            files
+            items
               .slice(Math.min(start, end), Math.max(start, end) + 1)
               .map((item) => item.path),
           ),
@@ -872,12 +872,10 @@ function Listing({
   function toggle(path: string) {
     setProjection((previous) => previous.toggle(path));
   }
-  function visibleFiles(side: Selection['side'], includeFolders = true) {
-    return visible.filter(
-      (item) => canSelect(item, side) && (includeFolders || !item.folder),
-    );
+  function selectableVisibleRows(side: Selection['side']) {
+    return visible.filter((item) => canSelect(item, side));
   }
-  function selectVisibleFiles(event: ReactKeyboardEvent<HTMLElement>) {
+  function selectVisibleRows(event: ReactKeyboardEvent<HTMLElement>) {
     if (
       !native ||
       !active ||
@@ -904,7 +902,7 @@ function Listing({
     if (event.repeat) return;
 
     cancelCollapse();
-    const paths = new Set(visibleFiles(side, false).map((item) => item.path));
+    const paths = new Set(selectableVisibleRows(side).map((item) => item.path));
     if (anchor.current !== null && !paths.has(anchor.current))
       anchor.current = null;
     setSelection({ side, paths });
@@ -1372,7 +1370,7 @@ function Listing({
         }
         onKeyDown={(event) => {
           rowWindow.navigate(event);
-          selectVisibleFiles(event);
+          selectVisibleRows(event);
         }}
       >
         {listContent}

@@ -16,13 +16,15 @@ export async function testVisibleSelectAll(page, list, platform) {
   const clear = page.getByRole('button', { name: '복사 선택 해제' });
 
   await row('src').focus();
+  const primary = mac ? { metaKey: true } : { ctrlKey: true };
+  assert.equal(await dispatchFolderKey(page, { ...primary, key: 'a' }), true);
   await page.keyboard.press(selectAll);
   assert.equal(await capacity.textContent(), '선택 0개 · 0 B');
   await row('src').locator('[data-folder-toggle]').first().click();
   await row('docs').locator('[data-folder-toggle]').first().click();
   await cell('docs/guide.md', 'left').click();
   await cell('src/n.md', 'left').click({ modifiers: [modifier] });
-  await setGlob(page, 'Include', 'src/**/*.ts\n**/*.md');
+  await setGlob(page, 'Include', 'src/**/*.ts\n**/*.md\nsrc/empty');
 
   await globButton(page, 'Exclude').click();
   const editor = globEditor(page, 'Exclude');
@@ -61,11 +63,16 @@ export async function testVisibleSelectAll(page, list, platform) {
   assert.equal(await row('src/unreadable.ts').count(), 1);
 
   const right = cell('src/delete.ts', 'right');
-  const rightPaths = [
+  const commonPaths = [
+    'src',
+    'docs',
+    'src/empty',
     'src/delete.ts',
     'src/m.ts',
     ...Array.from({ length: 40 }, (_, i) => `src/filler-${i}.ts`),
   ];
+  const leftPaths = [...commonPaths, 'src/z.ts'];
+  const rightPaths = [...commonPaths, 'src/only-right.ts'];
   async function assertPicked(side, paths) {
     const picked = await list
       .locator('[data-picked]')
@@ -73,10 +80,16 @@ export async function testVisibleSelectAll(page, list, platform) {
         cells.map((cell) => [
           cell.className,
           cell.closest('[data-row-path]').dataset.rowPath,
+          getComputedStyle(cell).backgroundColor,
         ]),
       );
+    const color = side === 'left' ? 'rgb(220, 234, 255)' : 'rgb(255, 233, 212)';
     assert.deepEqual(new Set(picked.map(([side]) => side)), new Set([side]));
     assert.deepEqual(new Set(picked.map(([, path]) => path)), new Set(paths));
+    assert.deepEqual(
+      new Set(picked.map(([, , background]) => background)),
+      new Set([color]),
+    );
     assert.equal(picked.length, paths.length);
   }
   const position = () =>
@@ -93,9 +106,16 @@ export async function testVisibleSelectAll(page, list, platform) {
     ),
     true,
   );
+  assert.equal(
+    await dispatchFolderKey(page, { ...primary, key: 'a', repeat: true }),
+    false,
+  );
+  assert.equal(await capacity.textContent(), '선택 2개 · 6 B');
   await page.keyboard.press(selectAll);
-  await assertPicked('left', [...rightPaths, 'src/z.ts']);
-  assert.equal(await capacity.textContent(), '선택 43개 · 129 B');
+  await assertPicked('left', leftPaths);
+  assert.equal(await capacity.textContent(), '선택 46개 · 132 B');
+  assert.equal(await row('docs').getAttribute('aria-expanded'), 'false');
+  assert.equal(await row('docs/guide.md').count(), 0);
   await page.getByRole('button', { name: '오른쪽으로 복사' }).waitFor();
   assert.deepEqual(await position(), before);
   assert.equal(
@@ -103,12 +123,50 @@ export async function testVisibleSelectAll(page, list, platform) {
     true,
   );
 
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const dialog = page.locator('dialog[open]');
+  const targetPaths = [...leftPaths, 'docs/guide.md'].sort();
+  for (const [action, bytes] of [
+    ['복사', 134],
+    ['이동', 126],
+  ]) {
+    await button(`오른쪽으로 ${action}`).click();
+    await dialog
+      .getByText(`${action}할 파일 42개 · 폴더 3개 · ${bytes} B`, {
+        exact: true,
+      })
+      .waitFor();
+    const plan = await page.evaluate(() =>
+      window.folderRefreshMock.plans.at(-1),
+    );
+    assert.deepEqual(plan.paths.slice().sort(), targetPaths);
+    assert.equal(Boolean(plan.moving), action === '이동');
+    await dialog.getByText('docs/guide.md', { exact: true }).waitFor();
+    const overwrite = dialog.getByRole('checkbox', {
+      name: 'src/m.ts 덮어쓰기',
+    });
+    assert.equal(await overwrite.isChecked(), false);
+    assert.equal(await dispatchFolderKey(page, { ...primary, key: 'a' }), true);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+  }
+  await button('휴지통으로 이동').click();
+  await dialog.getByText('파일 44개 · 폴더 3개', { exact: true }).waitFor();
+  assert.deepEqual(
+    (await dialog.locator('li bdi').allTextContents()).sort(),
+    targetPaths,
+  );
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await capacity.textContent(), '선택 46개 · 132 B');
+
   await clear.click();
+  assert.equal(await capacity.textContent(), '선택 0개 · 0 B');
   await right.focus();
   await page.keyboard.press(selectAll);
   await assertPicked('right', rightPaths);
-  assert.equal(await capacity.textContent(), '선택 42개 · 134 B');
-  await page.getByRole('button', { name: '왼쪽으로 이동' }).waitFor();
+  assert.equal(await capacity.textContent(), '선택 46개 · 140 B');
+  await button('왼쪽으로 이동').waitFor();
 
   await clear.click();
   await setGlob(page, 'Include', '');
@@ -157,6 +215,11 @@ export async function testFolderCommandKeys(page, list, roots, platform) {
   const scanCount = () =>
     page.evaluate(() => window.folderRefreshMock.calls.length);
   const initialScans = await scanCount();
+  const initialTrashPlans = await page.evaluate(
+    () =>
+      window.folderRefreshMock.commands.filter((cmd) => cmd === 'prepare_trash')
+        .length,
+  );
   const refreshLabel = mac ? '⌘⌥R' : 'F5';
   const trashLabel = mac ? '⌘⌫' : 'Delete';
   assert.equal(
@@ -268,7 +331,7 @@ export async function testFolderCommandKeys(page, list, roots, platform) {
   const commands = await page.evaluate(() => window.folderRefreshMock.commands);
   assert.equal(
     commands.filter((command) => command === 'prepare_trash').length,
-    1,
+    initialTrashPlans + 1,
   );
   assert.ok(commands.includes('cancel_trash'));
   for (const command of ['execute_copy', 'rename_entry', 'execute_trash']) {

@@ -860,12 +860,20 @@ export async function testComparisonRowWork(browser) {
     await page.getByRole('button', { name: '복사 선택 해제' }).click();
     await page.getByText(/선택 0개/).waitFor();
     await folder.locator('button.left').press('Control+a');
-    await page.getByText(/선택 10000개/).waitFor({ timeout: 4000 });
+    const total = page.getByText('선택 10001개 · 29.3 KiB', { exact: true });
+    await total.waitFor({ timeout: 4000 });
+    assert.equal(await folder.getAttribute('aria-expanded'), 'false');
+    assert.equal(
+      await folder.locator('button.left').getAttribute('aria-pressed'),
+      'true',
+    );
     await folder.press('ArrowRight');
     assert.equal(
       await child.locator('../..').getAttribute('aria-setsize'),
       '10002',
     );
+    assert.equal(await child.locator('[data-picked]').count(), 0);
+    assert.ok(await total.isVisible());
     await page.setViewportSize({ width: 760, height: 520 });
     await list.evaluate((el) => (el.scrollLeft = 60));
     for (const f of [0.5, 1, 0.13, 0.9, 0]) await jump(f);
