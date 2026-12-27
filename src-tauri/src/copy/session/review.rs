@@ -758,6 +758,89 @@ mod tests {
     }
 
     #[test]
+    fn reviewed_paths_are_not_expanded_and_replaced_parent_invalidates_the_plan() {
+        let (_tmp, [a, b], copies, _) = setup();
+        let src = a.join("folder");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("selected"), b"selected").unwrap();
+        fs::write(src.join("filtered"), b"filtered").unwrap();
+        let request = copies.lock().unwrap().begin_comparison().unwrap();
+        let baseline = request.run(&copies, &a, &b, true).unwrap().id;
+        let mut copies = copies.lock().unwrap();
+        let reviews = copies.transfer_reviews();
+        let prepare = || {
+            let ticket = reviews
+                .prepare(&baseline, [&a, &b], vec!["folder/selected".into()], false)
+                .unwrap()
+                .id
+                .unwrap();
+            reviews.approve(&ticket, HashSet::new()).unwrap();
+            ticket
+        };
+        let plan = copies.activate_transfer_review(&prepare()).unwrap();
+        let results = copies
+            .execute(plan.id, HashSet::new(), &Control::default(), |_| {})
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].status, "copied");
+        let dest = b.join("folder");
+        assert_eq!(fs::read(dest.join("selected")).unwrap(), b"selected");
+        assert!(!dest.join("filtered").exists());
+        let patch = copies.refresh_transfer(plan.id, &a, &b).unwrap();
+        assert!(patch.errors.is_empty(), "{:?}", patch.errors);
+        let ticket = reviews
+            .prepare(&baseline, [&a, &b], vec!["folder/filtered".into()], false)
+            .unwrap()
+            .id
+            .unwrap();
+        reviews.approve(&ticket, HashSet::new()).unwrap();
+        fs::rename(&dest, b.join("previous")).unwrap();
+        fs::create_dir(&dest).unwrap();
+        assert!(copies.activate_transfer_review(&ticket).is_err());
+        assert!(!dest.join("filtered").exists());
+        assert_eq!(fs::read(src.join("filtered")).unwrap(), b"filtered");
+    }
+
+    #[test]
+    fn denied_share_at_activation_or_execution_consumes_the_approval_without_writing() {
+        for at_execution in [false, true] {
+            let (_tmp, [a, b], copies, baseline) = setup();
+            let mut copies = copies.lock().unwrap();
+            let connection = Arc::new(Mutex::new(None));
+            Arc::make_mut(copies.pair.as_mut().unwrap())[1]
+                .read
+                .simulated_share = Some(connection.clone());
+            copies.publish_snapshot();
+            let reviews = copies.transfer_reviews();
+            let id = reviews
+                .prepare(&baseline, [&a, &b], vec!["next".into()], true)
+                .unwrap()
+                .id
+                .unwrap();
+            let overwrite = HashSet::from(["next".into()]);
+            reviews.approve(&id, overwrite.clone()).unwrap();
+            let active = at_execution.then(|| copies.activate_transfer_review(&id).unwrap());
+            *connection.lock().unwrap() = Some(ErrorKind::PermissionDenied);
+            if let Some(plan) = &active {
+                assert!(copies
+                    .execute(plan.id, overwrite.clone(), &Control::default(), |_| {})
+                    .is_err());
+            } else {
+                assert!(copies.activate_transfer_review(&id).is_err());
+            }
+            *connection.lock().unwrap() = None;
+            assert!(copies.activate_transfer_review(&id).is_err());
+            if let Some(plan) = active {
+                assert!(copies
+                    .execute(plan.id, overwrite, &Control::default(), |_| {})
+                    .is_err());
+            }
+            assert_eq!(fs::read(a.join("next")).unwrap(), b"source");
+            assert_eq!(fs::read(b.join("next")).unwrap(), b"old");
+        }
+    }
+
+    #[test]
     fn simulated_connection_loss_preserves_completed_data_and_invalidates_queued_approval() {
         let (_tmp, [a, b], copies, baseline) = setup();
         let mut copies = copies.lock().unwrap();

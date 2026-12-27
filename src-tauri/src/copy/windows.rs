@@ -348,7 +348,23 @@ impl Dir {
         } else {
             FILE_ADD_FILE
         };
-        // Request permission on the pinned directory, without creating a probe entry.
+        // Local directories are already pinned from the volume down. Request
+        // just the needed permission on the physical path and verify that we
+        // got the same directory. Do not create a probe file or follow links.
+        if self.3.is_none() {
+            let directory = OpenOptions::new()
+                .access_mode(access | FILE_READ_ATTRIBUTES)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&self.1)?;
+            if id(&directory)? != id(&self.0)? {
+                return Err(super::changed_error());
+            }
+            return Ok(());
+        }
+        // Shared directories must be checked by handle, never via a drive
+        // mapping that could have changed since the comparison.
+        // SAFETY: the directory handle stays alive until the call returns.
         let handle = unsafe {
             ReOpenFile(
                 self.0.as_raw_handle(),
