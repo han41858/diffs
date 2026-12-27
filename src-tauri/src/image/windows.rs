@@ -1,6 +1,6 @@
 use super::READ_ERROR;
-pub(crate) use crate::selected_file::path::valid_name;
 use crate::selected_file::path::is_local_volume;
+pub(crate) use crate::selected_file::path::valid_name;
 use std::{
     fs::File,
     io,
@@ -94,7 +94,10 @@ pub(crate) fn dos_target(drive: u8) -> io::Result<String> {
     // The first string is the current mapping; later strings can be prior mappings.
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     let result = targets.get(..len as usize).ok_or_else(invalid)?;
-    let end = result.iter().position(|&unit| unit == 0).ok_or_else(invalid)?;
+    let end = result
+        .iter()
+        .position(|&unit| unit == 0)
+        .ok_or_else(invalid)?;
     String::from_utf16(&result[..end]).map_err(|_| invalid())
 }
 

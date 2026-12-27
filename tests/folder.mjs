@@ -223,6 +223,7 @@ export async function testFolder(browser, dir) {
   const nested = page.locator('button[title="dist/nested"]');
   const leaf = page.locator('button[title="dist/nested/out.ts"]');
   await dist.waitFor();
+  assert.equal(await dist.locator('[id$="-modified"]').count(), 0);
   assert.equal(
     await page.getByRole('button', { name: /^모두 (펼치기|접기)$/ }).count(),
     0,

@@ -46,6 +46,10 @@ pub struct Row {
     pub path: String,
     pub left_dir: bool,
     pub right_dir: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left_dir_modified: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right_dir_modified: Option<i64>,
     #[serde(skip)]
     directory_revisions: [Option<String>; 2],
     pub left: Option<Info>,
@@ -218,6 +222,14 @@ fn file_info(m: &fs::Metadata, revision: Option<String>) -> Result<Info, String>
     })
 }
 
+fn directory_modified(metadata: &fs::Metadata) -> Option<i64> {
+    let nanos = match metadata.modified().ok()?.duration_since(UNIX_EPOCH) {
+        Ok(elapsed) => elapsed.as_nanos() as i128,
+        Err(before_epoch) => -(before_epoch.duration().as_nanos() as i128),
+    };
+    i64::try_from(nanos.div_euclid(1_000_000)).ok()
+}
+
 pub fn compare(left: &Path, right: &Path) -> Result<Vec<Row>, String> {
     let checkpoint = || Ok(());
     comparison::Comparison::scan(left, right, &checkpoint)?.complete(&checkpoint)
@@ -265,13 +277,17 @@ fn metadata_rows(
             checkpoint().map_err(|e| e.to_string())?;
             let x = left.join(key);
             let y = right.join(key);
+            let left_dir = left_dirs.get(key);
+            let right_dir = right_dirs.get(key);
             let mut row = Row {
                 path: key.clone(),
-                left_dir: left_dirs.contains_key(key),
-                right_dir: right_dirs.contains_key(key),
+                left_dir: left_dir.is_some(),
+                right_dir: right_dir.is_some(),
+                left_dir_modified: left_dir.and_then(|dir| dir.modified),
+                right_dir_modified: right_dir.and_then(|dir| dir.modified),
                 directory_revisions: [
-                    left_dirs.get(key).cloned().flatten(),
-                    right_dirs.get(key).cloned().flatten(),
+                    left_dir.and_then(|dir| dir.revision.clone()),
+                    right_dir.and_then(|dir| dir.revision.clone()),
                 ],
                 left: None,
                 right: None,

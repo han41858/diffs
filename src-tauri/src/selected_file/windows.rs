@@ -54,7 +54,10 @@ fn physical_name(file: &File) -> Result<String, Error> {
     // cannot report a physical name is not accepted.
     const FILE_NETWORK_PHYSICAL_NAME_INFORMATION: u32 = 49;
     let mut info = vec![0u32; 16_384];
-    let mut status = IoStatusBlock { status_or_pointer: 0, information: 0 };
+    let mut status = IoStatusBlock {
+        status_or_pointer: 0,
+        information: 0,
+    };
     let capacity = info.len() * size_of::<u32>();
     // SAFETY: the file is open for synchronous I/O, the status block is live,
     // and the aligned output buffer is initialized and writable for capacity bytes.
@@ -71,7 +74,9 @@ fn physical_name(file: &File) -> Result<String, Error> {
         return Err(Error::from_io(nt_error(result)));
     }
     let len = info[0] as usize;
-    if len == 0 || len % 2 != 0 || status.information > capacity
+    if len == 0
+        || len % 2 != 0
+        || status.information > capacity
         || len + size_of::<u32>() > status.information
     {
         return Err(Error::Invalid);

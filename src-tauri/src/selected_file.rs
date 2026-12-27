@@ -49,9 +49,11 @@ impl Selections {
     pub fn select(&self, source: &Path) -> Result<Selection, String> {
         #[cfg(windows)]
         {
-            let raw = source.to_str().ok_or_else(|| path::Error::Invalid.message())?;
-            if let Some(share) = path::SharePath::classify(raw, windows::query)
-                .map_err(path::Error::message)?
+            let raw = source
+                .to_str()
+                .ok_or_else(|| path::Error::Invalid.message())?;
+            if let Some(share) =
+                path::SharePath::classify(raw, windows::query).map_err(path::Error::message)?
             {
                 let file = windows::pin(&share).map_err(path::Error::message)?;
                 let entry = Arc::new(Pinned {
@@ -74,7 +76,9 @@ impl Selections {
                     (id, evicted)
                 };
                 drop(evicted);
-                return Ok(Selection::Share { pin: id.to_string() });
+                return Ok(Selection::Share {
+                    pin: id.to_string(),
+                });
             }
         }
         crate::directory(source).map(Selection::Local)
@@ -88,15 +92,24 @@ impl Selections {
         read: impl FnOnce(&File) -> Result<T, String>,
     ) -> Result<T, String> {
         let id = pin.parse::<u64>().map_err(|_| RESELECT)?;
-        let entry = self.cache.lock().map_err(|_| RESELECT)?.entries.iter()
+        let entry = self
+            .cache
+            .lock()
+            .map_err(|_| RESELECT)?
+            .entries
+            .iter()
             .find(|(number, item)| *number == id && item.source.as_os_str() == source.as_os_str())
             .map(|(_, item)| Arc::clone(item))
             .ok_or(RESELECT)?;
         let mut file = entry.file.lock().map_err(|_| RESELECT)?;
-        entry.share.while_current(windows::query, || {
-            file.seek(SeekFrom::Start(0)).map_err(|e| path::Error::from_io(e).message())?;
-            read(&file)
-        }).map_err(path::Error::message)?
+        entry
+            .share
+            .while_current(windows::query, || {
+                file.seek(SeekFrom::Start(0))
+                    .map_err(|e| path::Error::from_io(e).message())?;
+                read(&file)
+            })
+            .map_err(path::Error::message)?
     }
 
     pub fn read_text(
@@ -129,7 +142,9 @@ impl Selections {
             {
                 crate::image::validate_extension(source)?;
                 return self.read_pinned(source, _pin, |file| {
-                    crate::image::read_open_image(file, |e| path::Error::from_io(e).message().into())
+                    crate::image::read_open_image(file, |e| {
+                        path::Error::from_io(e).message().into()
+                    })
                 });
             }
             #[cfg(not(windows))]

@@ -28,9 +28,15 @@ pub fn read_image_file(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 pub(crate) fn validate_extension(path: &Path) -> Result<(), String> {
-    if path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
-        ["png", "jpg", "jpeg", "webp"].iter().any(|supported| ext.eq_ignore_ascii_case(supported))
-    }) {
+    if path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ["png", "jpg", "jpeg", "webp"]
+                .iter()
+                .any(|supported| ext.eq_ignore_ascii_case(supported))
+        })
+    {
         Ok(())
     } else {
         Err("지원하는 이미지의 상대 경로가 필요합니다.".into())

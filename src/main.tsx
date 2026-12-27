@@ -72,6 +72,7 @@ import {
 import {
   snapshot,
   applyVerdicts,
+  modifiedOn,
   treeBuilder,
   visibleRows,
   type Entry,
@@ -120,6 +121,8 @@ function flipRow(row: Row): Row {
     right: row.left,
     left_dir: row.right_dir,
     right_dir: row.left_dir,
+    left_dir_modified: row.right_dir_modified,
+    right_dir_modified: row.left_dir_modified,
     metadata_incomplete: row.metadata_incomplete && [
       row.metadata_incomplete[1],
       row.metadata_incomplete[0],
@@ -1315,7 +1318,7 @@ function Listing({
                         ? (row.folderBytes?.[left] ?? null)
                         : row[left]?.size
                     }
-                    leftModified={row[left]?.modified}
+                    leftModified={modifiedOn(row, left)}
                     leftPicked={picked && selection.side === leftSource}
                     rightSource={rightSource}
                     rightDir={rightDir}
@@ -1324,7 +1327,7 @@ function Listing({
                         ? (row.folderBytes?.[right] ?? null)
                         : row[right]?.size
                     }
-                    rightModified={row[right]?.modified}
+                    rightModified={modifiedOn(row, right)}
                     rightPicked={picked && selection.side === rightSource}
                   />
                 </div>

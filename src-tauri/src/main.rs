@@ -96,11 +96,10 @@ async fn read_image_file(
     selections: tauri::State<'_, SelectedFiles>,
 ) -> Result<tauri::ipc::Response, String> {
     let selections = selections.inner().clone();
-    let bytes = tauri::async_runtime::spawn_blocking(move || {
-        selections.read_image(&path, pin.as_deref())
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let bytes =
+        tauri::async_runtime::spawn_blocking(move || selections.read_image(&path, pin.as_deref()))
+            .await
+            .map_err(|e| e.to_string())??;
     Ok(tauri::ipc::Response::new(bytes))
 }
 

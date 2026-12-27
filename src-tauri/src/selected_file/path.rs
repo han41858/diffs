@@ -24,7 +24,10 @@ impl Error {
     pub(super) fn from_io(error: io::Error) -> Self {
         match error.raw_os_error() {
             Some(5 | 65 | 86 | 1244 | 1312 | 1326 | 1327 | 1330 | 1909) => Self::Permission,
-            Some(51 | 53 | 54 | 55 | 58 | 59 | 64 | 67 | 121 | 1201 | 1222 | 1231 | 1232 | 1236 | 2250) => Self::Connection,
+            Some(
+                51 | 53 | 54 | 55 | 58 | 59 | 64 | 67 | 121 | 1201 | 1222 | 1231 | 1232 | 1236
+                | 2250,
+            ) => Self::Connection,
             _ if error.kind() == io::ErrorKind::PermissionDenied => Self::Permission,
             _ => Self::Invalid,
         }
@@ -81,7 +84,9 @@ impl SharePath {
         raw: &str,
         query: impl Fn(u8) -> Result<String, Error>,
     ) -> Result<Option<Self>, Error> {
-        let (body, extended) = raw.strip_prefix(r"\\?\").map_or((raw, false), |p| (p, true));
+        let (body, extended) = raw
+            .strip_prefix(r"\\?\")
+            .map_or((raw, false), |p| (p, true));
         let separator = |c| c == '\\' || (!extended && c == '/');
         if let [drive, b':', slash, ..] = *body.as_bytes() {
             if !drive.is_ascii_alphabetic() || !separator(char::from(slash)) {
@@ -111,9 +116,8 @@ impl SharePath {
                 }
                 mapped = suffix;
             }
-            let mut share = Self::from_parts(
-                mapped.strip_suffix('\\').unwrap_or(mapped).split('\\'),
-            )?;
+            let mut share =
+                Self::from_parts(mapped.strip_suffix('\\').unwrap_or(mapped).split('\\'))?;
             share.append(body[3..].split(separator))?;
             share.mapping = Some((drive, target));
             return Ok(Some(share));
@@ -140,11 +144,20 @@ impl SharePath {
     }
 
     fn from_parts<'a>(mut parts: impl Iterator<Item = &'a str>) -> Result<Self, Error> {
-        let server = parts.next().filter(|s| valid_name(s)).ok_or(Error::Invalid)?;
-        if !server.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')) {
+        let server = parts
+            .next()
+            .filter(|s| valid_name(s))
+            .ok_or(Error::Invalid)?;
+        if !server
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        {
             return Err(Error::Invalid);
         }
-        let share = parts.next().filter(|s| valid_name(s)).ok_or(Error::Invalid)?;
+        let share = parts
+            .next()
+            .filter(|s| valid_name(s))
+            .ok_or(Error::Invalid)?;
         if share.eq_ignore_ascii_case("IPC$") {
             return Err(Error::Invalid);
         }
@@ -212,12 +225,20 @@ impl SharePath {
     }
 }
 
-pub(super) fn verify_physical(reported: &str, expected: &str, directory: bool) -> Result<(), Error> {
+pub(super) fn verify_physical(
+    reported: &str,
+    expected: &str,
+    directory: bool,
+) -> Result<(), Error> {
     let name = reported
         .strip_prefix(r"\\")
         .or_else(|| reported.strip_prefix('\\'))
         .ok_or(Error::Invalid)?;
-    let name = if directory { name.strip_suffix('\\').unwrap_or(name) } else { name };
+    let name = if directory {
+        name.strip_suffix('\\').unwrap_or(name)
+    } else {
+        name
+    };
     if !name.eq_ignore_ascii_case(expected) {
         return Err(Error::Invalid);
     }
@@ -245,47 +266,83 @@ mod tests {
             };
             let path = SharePath::classify(input, query).unwrap().unwrap();
             let mut step = 0;
-            let leaf = path.pin(query, |parent, name, directory, physical| {
-                let cases = [
-                    (None, "\\Device\\Mup\\server\\share\\", true, r"server\share"),
-                    (Some(&0), "folder", true, r"server\share\folder"),
-                    (Some(&1), "a.txt", false, r"server\share\folder\a.txt"),
-                ];
-                assert_eq!((parent, name, directory, physical), cases[step]);
-                verify_physical(&format!(r"\\{physical}"), physical, directory)?;
-                step += 1;
-                Ok(step - 1)
-            }).unwrap();
+            let leaf = path
+                .pin(query, |parent, name, directory, physical| {
+                    let cases = [
+                        (
+                            None,
+                            "\\Device\\Mup\\server\\share\\",
+                            true,
+                            r"server\share",
+                        ),
+                        (Some(&0), "folder", true, r"server\share\folder"),
+                        (Some(&1), "a.txt", false, r"server\share\folder\a.txt"),
+                    ];
+                    assert_eq!((parent, name, directory, physical), cases[step]);
+                    verify_physical(&format!(r"\\{physical}"), physical, directory)?;
+                    step += 1;
+                    Ok(step - 1)
+                })
+                .unwrap();
             assert_eq!(leaf, 2);
         }
-        assert!(SharePath::classify(r"C:\a.txt", |_| Ok(r"\Device\HarddiskVolume2".into())).unwrap().is_none());
+        assert!(
+            SharePath::classify(r"C:\a.txt", |_| Ok(r"\Device\HarddiskVolume2".into()))
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
     fn rejects_invalid_targets_before_open() {
         for input in [
-            r"\\.\C:\a.txt", r"\\?\GLOBALROOT\Device\a.txt", r"\\server@SSL\share\a.txt",
-            r"\\server\share", r"\\server\share\", r"\\server\IPC$\a.txt",
-            r"\\server\share\a.txt:stream", r"\\server\share\..\a.txt", r"Z:\.\a.txt",
-            r"Z:\folder.\a.txt", r"Z:\\a.txt", r"Z:\NUL.txt", r"Z:a.txt",
+            r"\\.\C:\a.txt",
+            r"\\?\GLOBALROOT\Device\a.txt",
+            r"\\server@SSL\share\a.txt",
+            r"\\server\share",
+            r"\\server\share\",
+            r"\\server\IPC$\a.txt",
+            r"\\server\share\a.txt:stream",
+            r"\\server\share\..\a.txt",
+            r"Z:\.\a.txt",
+            r"Z:\folder.\a.txt",
+            r"Z:\\a.txt",
+            r"Z:\NUL.txt",
+            r"Z:a.txt",
         ] {
-            assert!(SharePath::classify(input, |_| Ok(MAPPING.into())).is_err(), "{input}");
+            assert!(
+                SharePath::classify(input, |_| Ok(MAPPING.into())).is_err(),
+                "{input}"
+            );
         }
         for target in [
-            r"\??\C:\folder", r"\Device\Mup\;WebDavRedirector\server\share",
+            r"\??\C:\folder",
+            r"\Device\Mup\;WebDavRedirector\server\share",
             r"\Device\LanmanRedirector\;Y:0000000000000042\server\share",
             r"\Device\LanmanRedirector\;Z:0000000000000042\server\share\..",
         ] {
             assert!(SharePath::classify(r"Z:\a.txt", |_| Ok(target.into())).is_err());
         }
-        assert_eq!(verify_physical(r"\\other\share\folder", r"server\share\folder", true), Err(Error::Invalid));
+        assert_eq!(
+            verify_physical(r"\\other\share\folder", r"server\share\folder", true),
+            Err(Error::Invalid)
+        );
     }
 
     #[test]
     fn rejects_remapping_and_propagates_network_failures() {
-        let path = SharePath::classify(r"Z:\a.txt", |_| Ok(MAPPING.into())).unwrap().unwrap();
+        let path = SharePath::classify(r"Z:\a.txt", |_| Ok(MAPPING.into()))
+            .unwrap()
+            .unwrap();
         let changed = Cell::new(false);
-        let query = |_| Ok(if changed.get() { r"\Device\HarddiskVolume2" } else { MAPPING }.into());
+        let query = |_| {
+            Ok(if changed.get() {
+                r"\Device\HarddiskVolume2"
+            } else {
+                MAPPING
+            }
+            .into())
+        };
         let opened = path.pin(query, |_: Option<&()>, _, directory, _| {
             if !directory {
                 changed.set(true);
@@ -293,10 +350,20 @@ mod tests {
             Ok(())
         });
         assert_eq!(opened, Err(Error::Changed));
-        assert_eq!(path.while_current(query, || panic!("stale selection was read")), Err::<(), _>(Error::Changed));
+        assert_eq!(
+            path.while_current(query, || panic!("stale selection was read")),
+            Err::<(), _>(Error::Changed)
+        );
         changed.set(false);
-        assert_eq!(path.while_current(query, || changed.set(true)), Err(Error::Changed));
-        for (code, expected) in [(53, Error::Connection), (5, Error::Permission), (2, Error::Invalid)] {
+        assert_eq!(
+            path.while_current(query, || changed.set(true)),
+            Err(Error::Changed)
+        );
+        for (code, expected) in [
+            (53, Error::Connection),
+            (5, Error::Permission),
+            (2, Error::Invalid),
+        ] {
             let error = Error::from_io(io::Error::from_raw_os_error(code));
             let result = path.pin(|_| Ok(MAPPING.into()), |_: Option<&()>, _, _, _| Err(error));
             assert_eq!(result, Err(expected));

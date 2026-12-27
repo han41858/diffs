@@ -70,7 +70,11 @@ pub fn open(root: &Path, key: Option<&str>) -> io::Result<Snapshot> {
 #[cfg(any(windows, test))]
 pub(crate) fn open_read_only(file: &File) -> io::Result<Snapshot> {
     let (value, _, _) = checked_text(file)?;
-    Ok(Snapshot { value, parent: String::new(), revision: None })
+    Ok(Snapshot {
+        value,
+        parent: String::new(),
+        revision: None,
+    })
 }
 
 fn conflict() -> io::Error {

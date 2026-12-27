@@ -35,7 +35,10 @@ pub fn id(f: &File) -> io::Result<String> {
 }
 
 pub fn revision(f: &File) -> io::Result<String> {
-    let m = f.metadata()?;
+    revision_from_metadata(f, &f.metadata()?)
+}
+
+fn revision_from_metadata(f: &File, m: &fs::Metadata) -> io::Result<String> {
     Ok(format!(
         "{}:{}:{}:{}:{}",
         id(f)?,
@@ -69,8 +72,13 @@ pub(super) fn compared_revision(path: &Path) -> io::Result<String> {
     revision(&file)
 }
 
-pub(super) fn compared_directory_revision(path: &Path) -> io::Result<String> {
-    revision(&checked(path, true, false)?)
+pub(super) fn compared_directory(path: &Path) -> io::Result<crate::scan::DirectoryInfo> {
+    let dir = checked(path, true, false)?;
+    let metadata = dir.metadata()?;
+    Ok(crate::scan::DirectoryInfo {
+        revision: revision_from_metadata(&dir, &metadata).ok(),
+        modified: crate::directory_modified(&metadata),
+    })
 }
 
 fn checked(path: &Path, dir: bool, writable: bool) -> io::Result<File> {
@@ -347,4 +355,25 @@ fn set_attributes(file: &File, flags: u32) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn directory_snapshot_uses_current_handle_even_with_old_listing_metadata() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("dir");
+    fs::create_dir(&path).unwrap();
+    let old = fs::metadata(&path).unwrap();
+    let stamp = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    checked(&path, true, true)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    let snapshot = super::compared_directory(&path, &old);
+    assert_eq!(snapshot.modified, Some(1_700_000_000_000));
+    assert_eq!(
+        snapshot.revision.unwrap(),
+        revision(&checked(&path, true, false).unwrap()).unwrap()
+    );
 }
