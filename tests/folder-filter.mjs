@@ -587,4 +587,77 @@ export async function testFolderSorting(
   await row('d.ts').locator('button.left').press(selectAll);
   assert.deepEqual(await selected(), ['zulu', ...alpha, ...names('eabc')]);
   assert.equal(await row('zulu').getAttribute('aria-expanded'), 'false');
+
+  await setGlob(page, 'Include', '');
+  await status.click();
+  await page.getByRole('menuitemradio', { name: /전체/ }).click();
+  await waitForFilter(page);
+  const stamp = await page.evaluate(() =>
+    new Date(2024, 0, 2, 3, 4, 5).getTime(),
+  );
+  const dated = (path, left, right) => ({
+    ...folder(path),
+    left_dir_modified: left === undefined ? undefined : stamp + left,
+    right_dir_modified: right === undefined ? undefined : stamp + right,
+  });
+  const time = (path, side) =>
+    row(path).locator(`.${side} [id$="-modified"]`).allTextContents();
+  await refresh.click();
+  await respond([
+    dated('alpha', 500, 2000),
+    dated('bravo', 500),
+    dated('zulu', 100, 1000),
+    {
+      ...dated('collision', 400),
+      right_dir: false,
+      right: { size: 1, modified: stamp + 3000 },
+      status: 'error',
+    },
+    { ...dated('solo', undefined, 900), left_dir: false, status: 'right' },
+    file('e.ts', [0, 100], [0, 100]),
+  ]);
+  await assertRowStatus(row('alpha'), '동일');
+  assert.deepEqual(await time('alpha', 'left'), ['2024-01-02 03:04:05']);
+  assert.deepEqual(await time('alpha', 'right'), ['2024-01-02 03:04:07']);
+  assert.deepEqual(await time('collision', 'left'), ['2024-01-02 03:04:05']);
+  assert.deepEqual(await time('collision', 'right'), ['2024-01-02 03:04:08']);
+  assert.deepEqual(await time('bravo', 'right'), []);
+  assert.deepEqual(await time('solo', 'left'), []);
+  const modified = sortButton('왼쪽', '수정 일시');
+  await modified.click();
+  assert.deepEqual(await paths(), [
+    'zulu',
+    'collision',
+    'alpha',
+    'bravo',
+    'solo',
+    'e.ts',
+  ]);
+  await modified.click();
+  assert.deepEqual(await paths(), [
+    'alpha',
+    'bravo',
+    'collision',
+    'zulu',
+    'solo',
+    'e.ts',
+  ]);
+  await swap.click();
+  assert.deepEqual(await paths(), [
+    'collision',
+    'alpha',
+    'zulu',
+    'solo',
+    'bravo',
+    'e.ts',
+  ]);
+  assert.deepEqual(await time('alpha', 'left'), ['2024-01-02 03:04:07']);
+  assert.deepEqual(await time('solo', 'right'), []);
+  await refreshWithShortcut();
+  await respond([dated('alpha', 1000), dated('zulu', 4000)]);
+  assert.deepEqual(await paths(), ['zulu', 'alpha']);
+  assert.deepEqual(await time('zulu', 'left'), ['2024-01-02 03:04:09']);
+  assert.deepEqual(await indicators.allTextContents(), ['수정 일시↓']);
+  await swap.click();
+  await sortButton('왼쪽', '크기').click();
 }

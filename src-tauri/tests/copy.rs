@@ -114,6 +114,62 @@ fn staged_compare_preserves_transfer_approval_rechecks_and_refresh() {
 }
 
 #[test]
+fn copy_and_move_refresh_parent_mtimes_in_requested_order() {
+    use std::time::UNIX_EPOCH;
+
+    let old = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let modified = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
+    let millis = |time: std::time::SystemTime| {
+        Some(time.duration_since(UNIX_EPOCH).unwrap().as_millis() as i64)
+    };
+    let key = "parent/nested/item";
+    for moving in [false, true] {
+        let (_tmp, a, b) = pair();
+        for root in [&a, &b] {
+            fs::create_dir_all(root.join("parent/nested")).unwrap();
+        }
+        fs::write(a.join(key), b"content").unwrap();
+        for root in [&a, &b] {
+            let path = root.join("parent/nested");
+            #[cfg(unix)]
+            let dir = fs::File::open(path).unwrap();
+            #[cfg(windows)]
+            let dir = {
+                use std::os::windows::fs::OpenOptionsExt;
+                use windows_sys::Win32::Storage::FileSystem::{
+                    FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+                };
+                fs::File::options()
+                    .access_mode(FILE_WRITE_ATTRIBUTES)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                    .open(path)
+                    .unwrap()
+            };
+            dir.set_modified(old).unwrap();
+        }
+        let mut copies = Copies::default();
+        let id = if moving {
+            move_plan(&mut copies, &a, &b, &[key])
+        } else {
+            plan(&mut copies, &a, &b, &[key])
+        };
+        let result = copies
+            .execute(id, set(&[]), &Control::default(), |_| {})
+            .unwrap();
+        assert_eq!(result[0].status, if moving { "moved" } else { "copied" });
+        let patch = copies.refresh_transfer(id, &b, &a).unwrap();
+        assert!(patch.errors.is_empty(), "{:?}", patch.errors);
+        for path in ["parent", "parent/nested"] {
+            let row = patch.rows.iter().find(|row| row.path == path).unwrap();
+            assert_eq!(row.left_dir_modified, millis(modified(&b.join(path))));
+            assert_eq!(row.right_dir_modified, millis(modified(&a.join(path))));
+        }
+        assert_ne!(modified(&b.join("parent/nested")), old);
+        assert_eq!(modified(&a.join("parent/nested")) != old, moving);
+    }
+}
+
+#[test]
 fn move_batch_preserves_skipped_and_failed_sources_and_works_in_reverse() {
     let (_tmp, a, b) = pair();
     fs::create_dir_all(a.join("sub/deep")).unwrap();

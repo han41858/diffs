@@ -10,6 +10,8 @@ type Info = { size: number; modified: number };
 export type Row = {
   left_dir?: boolean;
   right_dir?: boolean;
+  left_dir_modified?: number;
+  right_dir_modified?: number;
   path: string;
   left?: Info;
   right?: Info;

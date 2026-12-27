@@ -1,6 +1,6 @@
 use super::{record_row, Copies, Side};
 use crate::copy::{actual, directory_revision, id, revision, validate, Dir};
-use crate::{file_info, row_status, same_bytes, Info, Row};
+use crate::{directory_modified, file_info, row_status, same_bytes, Info, Row};
 use serde::Serialize;
 use std::{
     fs::File,
@@ -82,10 +82,18 @@ fn read_row(
     if matches!((&left, &right), (Entry::Missing, Entry::Missing)) {
         return Ok(None);
     }
+    let [left_dir_modified, right_dir_modified] = [&left, &right].map(|entry| {
+        let Entry::Folder(dir) = entry else {
+            return None;
+        };
+        directory_modified(&dir.0.metadata().ok()?)
+    });
     let mut row = Row {
         path: key.into(),
         left_dir: matches!(left, Entry::Folder(_)),
         right_dir: matches!(right, Entry::Folder(_)),
+        left_dir_modified,
+        right_dir_modified,
         directory_revisions: [&left, &right].map(|entry| match entry {
             Entry::Folder(dir) => directory_revision(dir).ok(),
             _ => None,

@@ -944,8 +944,26 @@ export async function testFolderRefresh(browser) {
         );
         await page.setViewportSize(viewport);
 
-        await respond([file('src/m.ts'), file('src/z.ts', 'right')]);
+        const parentStamp = await page.evaluate(() =>
+          new Date(2024, 0, 2, 3, 4, 5).getTime(),
+        );
+        const parentTimes = () =>
+          row('src').locator('[id$="-modified"]').allTextContents();
+        const movedParent = {
+          ...dir('src'),
+          left_dir_modified: parentStamp,
+          right_dir_modified: parentStamp + 1000,
+        };
+        await respond([
+          movedParent,
+          file('src/m.ts'),
+          file('src/z.ts', 'right'),
+        ]);
         await assertRowStatus(row('src/z.ts'), '왼쪽에만');
+        assert.deepEqual(await parentTimes(), [
+          '2024-01-02 03:04:06',
+          '2024-01-02 03:04:05',
+        ]);
         assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
         assert.equal(await focusPath(), 'src/m.ts');
         await assertListEnd();
@@ -1024,7 +1042,14 @@ export async function testFolderRefresh(browser) {
         assert.deepEqual(await toolbarLayout(), beforeTransfer);
         assert.equal(await focusPath(), 'src/m.ts');
         await assertListEnd();
-        await respond([file('src/m.ts', 'same')]);
+        await respond([
+          { ...movedParent, right_dir_modified: parentStamp + 2000 },
+          file('src/m.ts', 'same'),
+        ]);
+        assert.deepEqual(await parentTimes(), [
+          '2024-01-02 03:04:07',
+          '2024-01-02 03:04:05',
+        ]);
         assert.deepEqual(await calls(), [roots, roots]);
         await page.mouse.move(0, 0);
         await success.waitFor({ state: 'hidden' });

@@ -1,5 +1,7 @@
 //! Bounded discovery of the two comparison roots.
-use crate::{comparison::ComparisonPhase, copy, directory, reparse, PROGRESS_BATCH};
+use crate::{
+    comparison::ComparisonPhase, copy, directory, directory_modified, reparse, PROGRESS_BATCH,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
@@ -14,7 +16,13 @@ const INTERRUPTED: &str = "폴더 탐색 작업이 중단되었습니다.";
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(super) struct Inventory {
     pub(super) files: BTreeSet<String>,
-    pub(super) dirs: BTreeMap<String, Option<String>>,
+    pub(super) dirs: BTreeMap<String, DirectoryInfo>,
+}
+
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+pub(super) struct DirectoryInfo {
+    pub(super) revision: Option<String>,
+    pub(super) modified: Option<i64>,
 }
 
 struct ScanControl<'a, C> {
@@ -160,9 +168,13 @@ fn scan(
         if entry.file_type().map_err(fail)?.is_dir() {
             let metadata = entry.metadata().map_err(fail)?;
             if metadata.is_dir() && !reparse(&metadata) {
-                inventory
-                    .dirs
-                    .insert(key, copy::compared_directory_revision(&path, &metadata));
+                inventory.dirs.insert(
+                    key,
+                    DirectoryInfo {
+                        revision: copy::compared_directory_revision(&path, &metadata),
+                        modified: directory_modified(&metadata),
+                    },
+                );
                 scan(root, &path, inventory, checkpoint, report_files)?;
                 continue;
             }
