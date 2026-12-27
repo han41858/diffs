@@ -78,6 +78,20 @@ impl Dir {
         let flags = (FLAGS - OFlags::RDONLY) | OFlags::WRONLY;
         Ok(fs::openat(&self.0, name, flags, Mode::empty())?.into())
     }
+    pub(super) fn check_create_access(&self, _: bool) -> io::Result<()> {
+        rustix::fs::accessat(
+            &self.0,
+            ".",
+            rustix::fs::Access::WRITE_OK | rustix::fs::Access::EXEC_OK,
+            AtFlags::EACCESS,
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn check_remove_access(&self, _: &str, _: bool) -> io::Result<()> {
+        self.check_create_access(false)
+    }
+
     pub fn has_name(&self, name: &str) -> io::Result<bool> {
         // Unlike opening a path, reading directory entries checks the stored spelling.
         for entry in fs::Dir::read_from(&self.0)? {

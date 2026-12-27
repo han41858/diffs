@@ -339,17 +339,67 @@ impl Dir {
     pub fn remove_dir(&self, name: &str, expected: &str) -> io::Result<()> {
         self.remove(name, expected, true)
     }
-    fn remove(&self, name: &str, expected: &str, directory: bool) -> io::Result<()> {
+    pub(super) fn check_create_access(&self, directory: bool) -> io::Result<()> {
+        use std::os::windows::io::FromRawHandle;
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+
+        let access = if directory {
+            FILE_ADD_SUBDIRECTORY
+        } else {
+            FILE_ADD_FILE
+        };
+        // Local directories are already pinned from the volume down. Request
+        // just the needed permission on the physical path and verify that we
+        // got the same directory. Do not create a probe file or follow links.
+        if self.3.is_none() {
+            let directory = OpenOptions::new()
+                .access_mode(access | FILE_READ_ATTRIBUTES)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&self.1)?;
+            if id(&directory)? != id(&self.0)? {
+                return Err(super::changed_error());
+            }
+            return Ok(());
+        }
+        // Shared directories must be checked by handle, never via a drive
+        // mapping that could have changed since the comparison.
+        // SAFETY: the directory handle stays alive until the call returns.
+        let handle = unsafe {
+            ReOpenFile(
+                self.0.as_raw_handle(),
+                access,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: ReOpenFile returned a new owned handle.
+        drop(unsafe { File::from_raw_handle(handle) });
+        Ok(())
+    }
+
+    pub(super) fn check_remove_access(&self, name: &str, directory: bool) -> io::Result<()> {
+        self.remove_handle(name, directory).map(drop)
+    }
+
+    fn remove_handle(&self, name: &str, directory: bool) -> io::Result<File> {
         const DELETE_ACCESS: u32 = 0x0001_0000;
-        let file = if self.3.is_some() {
-            self.relative(name, directory, Access::Remove)?
+        if self.3.is_some() {
+            self.relative(name, directory, Access::Remove)
         } else {
             OpenOptions::new()
                 .access_mode(DELETE_ACCESS | FILE_READ_ATTRIBUTES)
                 .share_mode(FILE_SHARE_READ)
                 .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-                .open(self.1.join(name))?
-        };
+                .open(self.1.join(name))
+        }
+    }
+
+    fn remove(&self, name: &str, expected: &str, directory: bool) -> io::Result<()> {
+        let file = self.remove_handle(name, directory)?;
         let metadata = file.metadata()?;
         if metadata.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE) != 0
             || (if directory {

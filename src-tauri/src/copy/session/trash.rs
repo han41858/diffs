@@ -68,6 +68,7 @@ impl Copies {
         other: &Path,
         paths: Vec<String>,
     ) -> Result<TrashPlan, String> {
+        self.reviews.require_reviewed_patch()?;
         let pair = self.pair.as_ref().ok_or("폴더 비교가 필요합니다.")?;
         let source = pair
             .iter()
@@ -91,7 +92,7 @@ impl Copies {
             }
             items.push(TrashEntry { path, directory });
         }
-        self.reset_comparison();
+        self.reset_comparison()?;
         self.trash = Some(Approval {
             source,
             items: items.clone(),
@@ -277,7 +278,9 @@ mod tests {
         let mut copies = Copies::default();
         copies.compare(&a, &b).unwrap();
         let share = |copies: &mut Copies, value| {
-            copies.pair.as_mut().unwrap()[0].read.simulated_share = value;
+            std::sync::Arc::make_mut(copies.pair.as_mut().unwrap())[0]
+                .read
+                .simulated_share = value;
         };
         let prepare = |copies: &mut Copies| copies.prepare_trash(&a, &b, vec!["item".into()]);
         share(&mut copies, Some(Default::default()));

@@ -147,16 +147,15 @@ impl Copies {
             return Err(stale.into());
         };
         let keys = std::mem::take(&mut self.affected);
-        self.refresh_paths(first, keys, false)
-    }
-
-    pub(super) fn refresh_paths(
-        &mut self,
-        first: usize,
-        keys: std::collections::BTreeSet<String>,
-        rename: bool,
-    ) -> Result<Patch, String> {
-        self.refresh_paths_checked(first, keys, rename, |_, _| Ok(()))
+        let result = self.refresh_paths_checked(first, keys, false, |_, _| Ok(()));
+        // Even a cancel before the first write needs a valid pair and a completed patch.
+        let reliable = result.is_ok()
+            && self
+                .pair
+                .as_deref()
+                .is_some_and(|pair| super::review::checked_roots(pair).is_ok());
+        self.reviews.finish(serial, reliable);
+        result
     }
 
     pub(super) fn refresh_paths_checked(
@@ -166,7 +165,7 @@ impl Copies {
         rename: bool,
         verify: impl FnOnce(&[Side; 2], &Patch) -> Result<(), String>,
     ) -> Result<Patch, String> {
-        let pair = self.pair.as_mut().ok_or("폴더 비교 결과가 없습니다.")?;
+        let pair = self.pair.as_deref().ok_or("폴더 비교 결과가 없습니다.")?;
         for path in keys.clone() {
             keys.extend(path.match_indices('/').map(|(i, _)| path[..i].to_owned()));
         }
@@ -192,13 +191,31 @@ impl Copies {
             }
         }
         verify(pair, &patch)?;
-        for row in &patch.rows {
-            record_row(pair, first, &row.path, Some(row));
+        patch.comparison_id = self.comparisons.finish_patch(keys.iter().cloned())?;
+        if !patch.rows.is_empty() || !patch.removed.is_empty() {
+            let pair = std::sync::Arc::make_mut(self.pair.as_mut().unwrap());
+            for row in &patch.rows {
+                record_row(pair, first, &row.path, Some(row));
+            }
+            for path in &patch.removed {
+                record_row(pair, first, path, None);
+            }
         }
-        for path in &patch.removed {
-            record_row(pair, first, path, None);
-        }
-        patch.comparison_id = self.comparisons.finish_patch(keys)?;
+        let reliable = patch.errors.is_empty()
+            && patch.rows.iter().all(|row| {
+                row.error.is_none()
+                    && [row.left_dir, row.right_dir]
+                        .into_iter()
+                        .zip(&row.directory_revisions)
+                        .all(|(directory, revision)| !directory || revision.is_some())
+                    && [&row.left, &row.right]
+                        .into_iter()
+                        .flatten()
+                        .all(|info| info.revision.is_some())
+            });
+        self.reviews
+            .invalidate_paths(keys.iter().map(String::as_str), reliable);
+        self.publish_snapshot();
         Ok(patch)
     }
 }
