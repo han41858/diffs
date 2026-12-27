@@ -915,7 +915,7 @@ async function testFolderCommandKeys(page, list, roots, platform) {
     : { ctrlKey: true, key: 'Delete' };
   assert.equal(await dispatchFolderKey(page, wrongDelete), true);
   await page.keyboard.press(mac ? 'Meta+Backspace' : 'Delete');
-  await dialog.getByText('파일 1개', { exact: true }).waitFor();
+  await dialog.getByText('파일 1개 · 폴더 0개', { exact: true }).waitFor();
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'hidden' });
   const commands = await page.evaluate(() => window.folderRefreshMock.commands);
