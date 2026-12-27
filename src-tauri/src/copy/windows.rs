@@ -273,7 +273,11 @@ impl Dir {
         directory: bool,
         expected: &str,
     ) -> io::Result<File> {
-        let file = checked(&self.1.join(name), directory, false)?;
+        let file = if self.3.is_some() {
+            self.relative(name, directory, Access::Read)?
+        } else {
+            checked(&self.1.join(name), directory, false)?
+        };
         Self::check_rename_handle(&file, name, directory, expected)?;
         Ok(file)
     }
@@ -290,6 +294,12 @@ impl Dir {
             os::windows::ffi::OsStrExt,
             ptr,
         };
+        if self.3.is_some() {
+            let file = self.relative(name, directory, Access::Remove)?;
+            Self::check_rename_handle(&file, name, directory, expected)?;
+            return rename_sibling(&file, new_name, false);
+        }
+
         const DELETE_ACCESS: u32 = 0x0001_0000;
         let file = OpenOptions::new()
             .access_mode(DELETE_ACCESS | FILE_READ_ATTRIBUTES)
@@ -622,6 +632,21 @@ fn relative_staging_never_clobbers_an_unapproved_target() {
     rename_sibling(&file, "item.txt", true).unwrap();
     drop(file);
     assert_eq!(fs::read(&target).unwrap(), b"new");
-    let child = parent.child("nested", false).unwrap();
+    drop(dir);
+    let dir = open_relative(
+        Some(&parent.0),
+        "nested",
+        true,
+        false,
+        false,
+        Access::Remove,
+    )
+    .unwrap();
+    let before = id(&dir).unwrap();
+    rename_sibling(&dir, "renamed", false).unwrap();
+    drop(dir);
+    assert!(!tmp.path().join("nested").exists());
+    let child = parent.child("renamed", false).unwrap();
+    assert_eq!(id(&child.0).unwrap(), before);
     assert!(check_disjoint(&[parent, child]).is_err());
 }

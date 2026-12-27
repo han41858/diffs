@@ -97,7 +97,7 @@ fn pin_transfer(pair: &[Side; 2]) -> Result<Option<[super::Dir; 2]>, String> {
 
 fn require_local(pair: &[Side; 2]) -> Result<(), String> {
     if pair.iter().any(|side| side.read.is_share()) {
-        Err("네트워크 공유에서는 복사와 이동만 지원합니다.".into())
+        Err("네트워크 공유가 포함된 비교에서는 이 작업을 지원하지 않습니다.".into())
     } else {
         Ok(())
     }

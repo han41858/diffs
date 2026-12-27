@@ -1143,11 +1143,13 @@ function Listing({
             onChange={(exclude) => saveSettings({ ...settings, exclude })}
           />
         </div>
-        {native && sharedFolder && <span>공유 폴더 · 복사·이동만 지원</span>}
+        {native && sharedFolder && (
+          <span>공유 폴더 · 복구 가능한 휴지통 이동을 보장할 수 없습니다.</span>
+        )}
         {native && (
           <RenameTools
             target={renameTarget}
-            disabled={commandsBlocked || sharedFolder}
+            disabled={commandsBlocked}
             rename={rename}
             onPrepareChange={onPrepareChange}
             restoreFocus={restoreListFocus}
@@ -1156,7 +1158,7 @@ function Listing({
               <CopyTools
                 selection={selection}
                 renameCommand={renameCommand}
-                transferOnly={sharedFolder}
+                trashUnavailable={sharedFolder}
                 targets={targets}
                 recursive={recursive}
                 filtering={filtering}
