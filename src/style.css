@@ -252,7 +252,7 @@ button:not(.row, .zone-trigger, [data-source]):hover {
   display: grid;
   grid-template-columns: 1fr 76px 150px;
   gap: 10px;
-  padding: 7px 14px;
+  padding: var(--row-padding-block, 7px) 14px;
   min-width: 0;
   grid-row: 1;
 }
@@ -261,10 +261,12 @@ button:not(.row, .zone-trigger, [data-source]):hover {
   text-overflow: ellipsis;
   overflow: hidden;
 }
-.row > :is(div, button) > span:not(:first-child) {
-  font:
-    12px/18px ui-monospace,
-    monospace;
+.row .row-metadata {
+  font-family:
+    ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
   text-align: right;
   color: var(--muted);
 }
@@ -420,37 +422,57 @@ button.row:hover {
 }
 .folder-tools {
   flex: none;
-  flex-wrap: nowrap;
-  overflow: auto;
-  scroll-padding-inline: 6px;
+  gap: 4px;
+  padding: 4px 6px;
 }
 .folder-tools:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: -2px;
 }
-.folder-tools > :is(button, .folder-count),
 .folder-filters,
-.folder-actions {
+.folder-actions,
+.copy-bar {
   flex: none;
-  white-space: nowrap;
+  flex-wrap: wrap;
+  max-inline-size: 100%;
 }
 .folder-filters,
-.folder-actions {
+.folder-actions,
+.copy-bar,
+.folder-summary {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 4px;
 }
 .folder-actions[data-empty] {
   visibility: hidden;
 }
+.folder-actions > button,
+.copy-bar > button,
+.folder-summary > button,
 .glob-filter > button,
 .status-filter > button {
-  height: 36px;
+  flex: none;
+  min-block-size: 28px;
+  gap: 4px;
+  padding: 3px 6px;
+  white-space: nowrap;
+}
+.folder-summary {
+  /* Reserve two counts, the partial-list label and refresh on the same line. */
+  flex: 1 0 min(100%, calc(20ch + 15em));
+  justify-content: flex-end;
+  min-inline-size: 0;
+  font-variant-numeric: tabular-nums;
+}
+.folder-count {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
 }
 .status-filter > button {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr) 14px;
-  inline-size: 126px;
+  inline-size: 120px;
   text-align: start;
 }
 .status-menu,
@@ -487,6 +509,7 @@ button.row:hover {
 .status-menu button {
   justify-content: start;
   border-color: transparent;
+  padding-inline: 6px;
   white-space: nowrap;
 }
 .status-menu button[aria-checked='true'] {
@@ -611,10 +634,6 @@ button.row:hover {
 .row > button[data-source][aria-disabled='true'] {
   cursor: wait;
 }
-.row .entry .lucide-check {
-  stroke-width: 3;
-  color: var(--ink);
-}
 .row > button.left[data-picked] {
   background: #dceaff;
   box-shadow: inset 3px 0 var(--blue);
@@ -653,13 +672,15 @@ button.row:hover {
 }
 
 .copy-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   font-variant-numeric: tabular-nums;
 }
+.folder-selection-count {
+  /* A selection cannot exceed the length of the rows array (ten digits). */
+  inline-size: calc(10ch + 3.5em);
+  white-space: nowrap;
+}
 .copy-bar button.copy-action {
-  inline-size: 6em;
+  inline-size: 5em;
   color: var(--ink);
   background: var(--wash);
 }
@@ -905,15 +926,14 @@ button.row:hover {
   color: #ad392a;
 }
 @media (max-width: 560px), (max-height: 600px) {
-  .paths:has(.folder-path),
-  .folder > .tools {
+  .paths:has(.folder-path) {
     padding: 4px 6px;
     gap: 4px;
   }
   .folder-path {
     font-size: 12px;
   }
-  .folder > .tools button {
+  .status-menu button {
     padding: 4px 6px;
   }
 }
@@ -940,6 +960,20 @@ button.row:hover {
   width: 100%;
 }
 .row-controls {
-  height: calc(15px + max(18px, 1.2857em));
+  --row-padding-block: 4px;
+  --row-line-height: max(18px, 1.2857em);
+  height: calc(var(--row-line-height) + 2 * var(--row-padding-block) + 1px);
   grid-template-rows: minmax(0, 1fr);
+}
+@supports (line-height: round(up, 18px, 1px)) {
+  .row-controls {
+    /* Keep measured row offsets aligned with integer scroll dimensions. */
+    --row-line-height: round(up, max(18px, 1.2857em), 1px);
+  }
+}
+.row-controls > .row > :is(div, button) {
+  align-items: center;
+}
+.row-controls .entry {
+  line-height: var(--row-line-height);
 }

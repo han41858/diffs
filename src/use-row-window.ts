@@ -12,7 +12,8 @@ import type { VisibleGroup } from './visible-folder-rows';
 const margin = 8;
 // Keep small lists mounted so native tabbing and in-page search remain intact.
 const smallList = 64;
-const initial = { height: 33, first: 0, count: 20 };
+// Default .row-controls height: 18px line + 8px padding + 1px border.
+const initial = { height: 27, first: 0, count: 20 };
 type Focus = { index: number; source?: string; reveal: boolean };
 
 export function useRowWindow(

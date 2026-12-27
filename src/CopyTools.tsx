@@ -47,7 +47,6 @@ const conflict = (item: Choice) => item.exists && !item.directory;
 
 export default function CopyTools({
   selection,
-  rowCount,
   renameCommand,
   targets,
   recursive,
@@ -65,7 +64,6 @@ export default function CopyTools({
   renderMenu,
 }: {
   selection: Selection;
-  rowCount: number;
   renameCommand: MenuCommand;
   targets: string[];
   recursive: boolean;
@@ -307,11 +305,7 @@ export default function CopyTools({
                     </button>
                   );
                 })}
-                <span
-                  style={{
-                    inlineSize: `calc(${String(rowCount).length}ch + 3.5em)`,
-                  }}
-                >
+                <span className="folder-selection-count">
                   {selectedCount}개 선택
                 </span>
                 <button
