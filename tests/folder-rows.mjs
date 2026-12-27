@@ -28,8 +28,9 @@ export async function testFolderRowIdentity(browser) {
   };
   const rows = [
     { ...stable, path: 'a-first.ts' },
-    { path: 'dir', left_dir: true, right_dir: true, status: 'same' },
+    { ...stable, path: 'dir', left_dir: true, right_dir: true },
     { ...stable, path: 'dir/child.ts' },
+    { path: 'empty', left_dir: true, right_dir: true, status: 'same' },
     stable,
     { ...stable, path: similar },
     pending,
@@ -177,7 +178,90 @@ export async function testFolderRowIdentity(browser) {
     const left = anchor.getByRole('button', {
       name: `왼쪽 전송 선택: ${path}`,
     });
+    const cell = (target, side) => target.locator(`button.${side}`);
+    const folderLeft = cell(folder, 'left');
+    const empty = row('empty');
+    const emptyLeft = cell(empty, 'left');
+    async function assertCell(target, side, picked, metadataCount) {
+      const state = await target.evaluate((el) => {
+        const style = getComputedStyle(el);
+        const bounds = el.getBoundingClientRect();
+        const entry = el.querySelector('.entry');
+        const fields = [
+          ...el.querySelectorAll('[id$="-size"], [id$="-modified"]'),
+        ];
+        const icon = entry.children[1];
+        const name = entry.lastElementChild;
+        return {
+          background: style.backgroundColor,
+          shadow: style.boxShadow,
+          height: el.closest('.row-controls').getBoundingClientRect().height,
+          pressed: el.getAttribute('aria-pressed'),
+          nameFont: getComputedStyle(name).fontFamily,
+          fields: fields.map((field) => {
+            const computed = getComputedStyle(field);
+            return {
+              family: computed.fontFamily,
+              numbers: computed.fontVariantNumeric,
+              align: computed.textAlign,
+              fits: field.scrollWidth <= field.clientWidth,
+            };
+          }),
+          layout: [icon, name, ...fields].map((node) => {
+            const rect = node.getBoundingClientRect();
+            return [
+              rect.x - bounds.x,
+              rect.y - bounds.y,
+              rect.width,
+              rect.height,
+            ];
+          }),
+        };
+      });
+      assert.equal(state.height, 27);
+      assert.equal(state.pressed, String(picked));
+      assert.equal(
+        state.background,
+        picked
+          ? side === 'left'
+            ? 'rgb(220, 234, 255)'
+            : 'rgb(255, 233, 212)'
+          : await target.evaluate((el) =>
+              el.matches(':hover')
+                ? getComputedStyle(el).getPropertyValue('--wash').trim() ===
+                  '#edf4ff'
+                  ? 'rgb(237, 244, 255)'
+                  : 'rgb(255, 243, 230)'
+                : 'rgba(0, 0, 0, 0)',
+            ),
+      );
+      assert.equal(state.shadow.includes('inset'), picked);
+      assert.equal(state.fields.length, metadataCount);
+      assert.doesNotMatch(state.nameFont, /monospace/);
+      for (const field of state.fields) {
+        assert.match(
+          field.family,
+          /^ui-monospace,.*Menlo,.*Consolas,.*monospace$/,
+        );
+        assert.equal(field.numbers, 'tabular-nums');
+        assert.equal(field.align, 'right');
+        assert.ok(field.fits);
+      }
+      assert.ok(state.layout[0][3] >= 15);
+      for (const [, y, , height] of state.layout) {
+        assert.ok(y >= 4 && y + height <= state.height - 5);
+      }
+      assert.equal(await list.locator('.entry .lucide-check').count(), 0);
+      return state.layout;
+    }
+    const fileLayout = await assertCell(left, 'left', false, 2);
+    const folderLayout = await assertCell(folderLeft, 'left', false, 2);
+    const emptyLayout = await assertCell(emptyLeft, 'left', false, 1);
+    assert.equal(await emptyLeft.locator('[id$="-size"]').textContent(), '0 B');
+    assert.equal(await empty.getAttribute('aria-expanded'), null);
+
     await left.click();
+    assert.deepEqual(await assertCell(left, 'left', true, 2), fileLayout);
     await assertStable();
     const pendingRow = row(pending.path);
     await assertRowStatus(pendingRow, '정밀 비교 대기');
@@ -194,6 +278,29 @@ export async function testFolderRowIdentity(browser) {
     await assertStable();
     assert.equal(await left.getAttribute('aria-pressed'), 'true');
     assert.ok(await left.evaluate((el) => el === document.activeElement));
+
+    await folderLeft.click({ modifiers: ['Control'] });
+    assert.deepEqual(
+      await assertCell(folderLeft, 'left', true, 2),
+      folderLayout,
+    );
+    await folderLeft.locator('[data-folder-toggle]').click();
+    await row('dir/child.ts').waitFor();
+    assert.equal(await folder.getAttribute('aria-expanded'), 'true');
+    assert.deepEqual(
+      await assertCell(folderLeft, 'left', true, 2),
+      folderLayout,
+    );
+    await folderLeft.press('ArrowLeft');
+    await row('dir/child.ts').waitFor({ state: 'detached' });
+    assert.equal(await folder.getAttribute('aria-expanded'), 'false');
+    await emptyLeft.press('Space');
+    assert.deepEqual(await assertCell(emptyLeft, 'left', true, 1), emptyLayout);
+    assert.ok(await emptyLeft.evaluate((el) => el === document.activeElement));
+    assert.equal(
+      await list.locator('button.left[aria-pressed="true"]').count(),
+      3,
+    );
 
     const descriptions = (side) =>
       anchor.locator(`button.${side}`).evaluate((cell) =>
@@ -216,9 +323,19 @@ export async function testFolderRowIdentity(browser) {
     assert.deepEqual(await descriptions('left'), beforeSwap[1]);
     assert.deepEqual(await descriptions('right'), beforeSwap[0]);
     assert.equal(
-      await anchor.locator('button.right').getAttribute('aria-pressed'),
-      'true',
+      await list.locator('button.left[aria-pressed="true"]').count(),
+      0,
     );
+    for (const [target, layout, count] of [
+      [anchor, fileLayout, 2],
+      [folder, folderLayout, 2],
+      [empty, emptyLayout, 1],
+    ]) {
+      assert.deepEqual(
+        await assertCell(cell(target, 'right'), 'right', true, count),
+        layout,
+      );
+    }
     await assertStable();
     await assertReferences();
 
@@ -683,14 +800,33 @@ export async function testComparisonRowWork(browser) {
       await page.waitForFunction(
         () => {
           const el = document.querySelector('.folder .list');
-          const top = el
-            .querySelector('.heading')
-            .getBoundingClientRect().bottom;
+          const heading = el.querySelector('.heading').getBoundingClientRect();
+          const top = heading.bottom;
           const bottom = el.getBoundingClientRect().top + el.clientHeight;
-          const rows = [...el.querySelectorAll('.row-controls')]
-            .map((row) => row.getBoundingClientRect())
-            .filter((rect) => rect.bottom > top && rect.top < bottom);
+          const virtual = el
+            .querySelector('.virtual-rows')
+            .getBoundingClientRect();
+          const mounted = [...el.querySelectorAll('.row-controls')];
+          const height = mounted[0].getBoundingClientRect().height;
+          const total = Number(
+            mounted[0].parentElement.getAttribute('aria-setsize'),
+          );
+          const rects = mounted.map((row) => row.getBoundingClientRect());
+          const rows = rects.filter(
+            (rect) => rect.bottom > top && rect.top < bottom,
+          );
           return (
+            Math.abs(el.scrollHeight - (heading.height + total * height)) <=
+              1 &&
+            rects.every((rect, i) => {
+              const position = Number(
+                mounted[i].parentElement.getAttribute('aria-posinset'),
+              );
+              return (
+                rect.height === height &&
+                Math.abs(rect.top - virtual.top - (position - 1) * height) < 1
+              );
+            }) &&
             rows.length &&
             rows[0].top <= top + 1 &&
             rows.at(-1).bottom >= bottom - 1 &&
@@ -745,6 +881,15 @@ export async function testComparisonRowWork(browser) {
         .evaluate((el) => document.activeElement === el),
     );
     await jump(0);
+    const nameSort = page.getByRole('button', { name: /^왼쪽 이름 정렬/ });
+    await nameSort.click();
+    await nameSort.click();
+    await setGlob(page, 'Exclude', 'row-9*.txt');
+    assert.equal(await rowAt(1).getAttribute('aria-setsize'), '8890');
+    for (const f of [0.5, 1, 0]) await jump(f);
+    await setGlob(page, 'Exclude', '');
+    await nameSort.click();
+    await jump(0);
     await selected.focus();
     await page.evaluate(() => (window.rowWork.refresh = true));
     await page.keyboard.press('F5');
@@ -770,7 +915,7 @@ export async function testComparisonRowWork(browser) {
         const height = el
           .querySelector('.row-controls')
           .getBoundingClientRect().height;
-        return height > 33 && Math.abs(el.scrollTop / height - anchor) < 1;
+        return height > 27 && Math.abs(el.scrollTop / height - anchor) < 1;
       },
       anchor,
       { timeout: 4000 },

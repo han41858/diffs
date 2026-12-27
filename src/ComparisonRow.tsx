@@ -1,12 +1,6 @@
 import { FileTypeIcon } from './file-type-icons';
 import { memo, type RefObject } from 'react';
-import {
-  Check,
-  ChevronDown,
-  ChevronRight,
-  Folder,
-  FolderOpen,
-} from 'lucide-react';
+import { ChevronDown, ChevronRight, Folder, FolderOpen } from 'lucide-react';
 import { native, type Row } from './files';
 import StatusIcon, { statusLabels } from './StatusIcon';
 import { capacity } from './TransferProgress';
@@ -254,10 +248,8 @@ export default memo(function ComparisonRow({
                   source ? (event) => event.stopPropagation() : undefined
                 }
               />
-            ) : picked ? (
-              <Check size={15} aria-hidden="true" />
             ) : (
-              <i />
+              <i aria-hidden="true" />
             )}
             {directory ? (
               <FolderIcon size={16} />
@@ -268,7 +260,7 @@ export default memo(function ComparisonRow({
           </span>
         )}
         {bytes !== undefined && (
-          <span id={`${metadataId}-size`}>
+          <span className="row-metadata" id={`${metadataId}-size`}>
             {bytes === null ? (
               <abbr
                 title={partial ? '폴더 크기 집계 대기' : '폴더 크기 확인 불가'}
@@ -281,7 +273,9 @@ export default memo(function ComparisonRow({
           </span>
         )}
         {modified !== undefined && (
-          <span id={`${metadataId}-modified`}>{date(modified)}</span>
+          <span className="row-metadata" id={`${metadataId}-modified`}>
+            {date(modified)}
+          </span>
         )}
       </Cell>
     );
