@@ -378,6 +378,18 @@ export async function testCopy(browser, url) {
     await item('오른쪽으로 복사').waitFor();
     await page.keyboard.press('Enter');
     await dialog.getByText('복사할 파일 없음').waitFor();
+    await dialog
+      .getByText('파일을 오른쪽 경로로 복사합니다.', { exact: true })
+      .waitFor();
+    assert.equal(await dialog.locator('.copy-paths[open]').count(), 0);
+    await dialog.getByText('경로 및 선택 범위').click();
+    assert.deepEqual(
+      await dialog
+        .locator('.copy-paths bdi')
+        .allTextContents()
+        .then((values) => values.slice(0, 2)),
+      ['/right', '/left'],
+    );
     await space('대상 여유 공간 확인 중…').waitFor();
     await page.waitForFunction(() => window.copyMock.resolveSpace);
     assert.equal(await button('복사').isDisabled(), true);
@@ -706,6 +718,9 @@ export async function testCopy(browser, url) {
         },
       );
       await dialog.getByText('이동할 파일 1개 · 1 KiB').waitFor();
+      await dialog
+        .getByText('파일을 오른쪽 경로로 옮깁니다.', { exact: true })
+        .waitFor();
       await sizeColor(red);
       assert.equal(await button('이동').isEnabled(), true);
       await button('취소').click();
@@ -959,6 +974,9 @@ export async function testCopy(browser, url) {
     assert.equal(await row('src').getAttribute('aria-expanded'), 'false');
     await folder.press('Control+r');
     await dialog.getByText('복사할 파일 1개 · 폴더 1개 · 1 KiB').waitFor();
+    await dialog
+      .getByText('선택한 항목을 오른쪽 경로로 복사합니다.', { exact: true })
+      .waitFor();
     assert.deepEqual(await page.evaluate(() => window.copyMock.calls.at(-1)), {
       from: '/other-left',
       to: '/other-right',
@@ -967,6 +985,21 @@ export async function testCopy(browser, url) {
     assert.equal(await dialog.getByRole('checkbox').count(), 1);
     await overwrite.check();
     await dialog.getByText('복사할 파일 2개 · 폴더 1개 · 2 KiB').waitFor();
+    await button('취소').click();
+
+    await folder.press('Control+Shift+r');
+    await dialog
+      .getByText('선택한 항목을 오른쪽 경로로 옮깁니다.', { exact: true })
+      .waitFor();
+    await dialog.getByText('현재 필터에 해당하는 항목만 포함합니다.').waitFor();
+    assert.equal(await dialog.locator('.copy-paths[open]').count(), 0);
+    assert.equal(await overwrite.isChecked(), false);
+    assert.deepEqual(await page.evaluate(() => window.copyMock.calls.at(-1)), {
+      from: '/other-left',
+      to: '/other-right',
+      paths: ['src', 'src/a', 'src/b'],
+      moving: true,
+    });
     await button('취소').click();
 
     await folder.press('Shift+F10');
@@ -1000,6 +1033,9 @@ export async function testCopy(browser, url) {
     await cell('오른쪽', 'other').click();
     await left.click();
     await dialog.getByText('복사할 파일 0개 · 폴더 1개 · 0 B').waitFor();
+    await dialog
+      .getByText('선택한 항목을 왼쪽 경로로 복사합니다.', { exact: true })
+      .waitFor();
     assert.equal(await dialog.getByRole('checkbox').count(), 0);
     assert.deepEqual(await page.evaluate(() => window.copyMock.calls.at(-1)), {
       from: '/other-right',

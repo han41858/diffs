@@ -136,6 +136,7 @@ export async function testVisibleSelectAll(page, list, platform) {
         exact: true,
       })
       .waitFor();
+    await dialog.getByText('현재 필터에 해당하는 항목만 포함합니다.').waitFor();
     const plan = await page.evaluate(() =>
       window.folderRefreshMock.plans.at(-1),
     );
@@ -279,6 +280,19 @@ export async function testFolderCommandKeys(page, list, roots, platform) {
     await dialog
       .getByRole('heading', { name: moving ? /이동 확인/ : /복사 확인/ })
       .waitFor();
+    const subject = paths.includes('docs') ? '선택한 항목을' : '파일을';
+    const destination = key === 'r' ? '오른쪽' : '왼쪽';
+    const verb = moving ? '옮깁니다.' : '복사합니다.';
+    await dialog
+      .getByText(`${subject} ${destination} 경로로 ${verb}`, { exact: true })
+      .waitFor();
+    const details = dialog.locator('.copy-paths');
+    assert.equal(await details.getAttribute('open'), null);
+    await details.getByText('경로 및 선택 범위').click();
+    assert.deepEqual(
+      (await details.locator('bdi').allTextContents()).slice(0, 2),
+      [roots[from], roots[1 - from]],
+    );
     await assertFolderReloadBlocked(page, mac);
     await dispatchFolderKey(page, {
       ...primary,
@@ -312,6 +326,7 @@ export async function testFolderCommandKeys(page, list, roots, platform) {
   await swap.click();
   await right.click();
   await transfer('l', 1, ['src/m.ts'], false);
+  await transfer('l', 1, ['src/m.ts'], true);
 
   await page.keyboard.press('F2');
   await page

@@ -720,6 +720,15 @@ button.row:hover {
 .copy-dialog bdi {
   color: #1d2940;
 }
+.copy-paths {
+  max-height: 22vh;
+  overflow: auto;
+  margin-bottom: 8px;
+}
+.copy-paths summary {
+  cursor: pointer;
+  color: var(--muted);
+}
 .copy-paths p,
 .copy-overwrite-hint {
   text-align: left;
