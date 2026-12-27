@@ -943,6 +943,12 @@ button.row:hover {
   height: calc(var(--row-line-height) + 2 * var(--row-padding-block) + 1px);
   grid-template-rows: minmax(0, 1fr);
 }
+@supports (line-height: round(up, 18px, 1px)) {
+  .row-controls {
+    /* Keep measured row offsets aligned with integer scroll dimensions. */
+    --row-line-height: round(up, max(18px, 1.2857em), 1px);
+  }
+}
 .row-controls > .row > :is(div, button) {
   align-items: center;
 }

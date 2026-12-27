@@ -915,7 +915,7 @@ export async function testComparisonRowWork(browser) {
         const height = el
           .querySelector('.row-controls')
           .getBoundingClientRect().height;
-        return height > 27 && Math.abs(el.scrollTop / height - anchor) < 1;
+        return height === 33 && Math.abs(el.scrollTop / height - anchor) < 1;
       },
       anchor,
       { timeout: 4000 },
