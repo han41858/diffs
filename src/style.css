@@ -252,7 +252,7 @@ button:not(.row, .zone-trigger, [data-source]):hover {
   display: grid;
   grid-template-columns: 1fr 76px 150px;
   gap: 10px;
-  padding: 7px 14px;
+  padding: var(--row-padding-block, 7px) 14px;
   min-width: 0;
   grid-row: 1;
 }
@@ -261,10 +261,12 @@ button:not(.row, .zone-trigger, [data-source]):hover {
   text-overflow: ellipsis;
   overflow: hidden;
 }
-.row > :is(div, button) > span:not(:first-child) {
-  font:
-    12px/18px ui-monospace,
-    monospace;
+.row .row-metadata {
+  font-family:
+    ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
   text-align: right;
   color: var(--muted);
 }
@@ -632,10 +634,6 @@ button.row:hover {
 .row > button[data-source][aria-disabled='true'] {
   cursor: wait;
 }
-.row .entry .lucide-check {
-  stroke-width: 3;
-  color: var(--ink);
-}
 .row > button.left[data-picked] {
   background: #dceaff;
   box-shadow: inset 3px 0 var(--blue);
@@ -962,6 +960,20 @@ button.row:hover {
   width: 100%;
 }
 .row-controls {
-  height: calc(15px + max(18px, 1.2857em));
+  --row-padding-block: 4px;
+  --row-line-height: max(18px, 1.2857em);
+  height: calc(var(--row-line-height) + 2 * var(--row-padding-block) + 1px);
   grid-template-rows: minmax(0, 1fr);
+}
+@supports (line-height: round(up, 18px, 1px)) {
+  .row-controls {
+    /* Keep measured row offsets aligned with integer scroll dimensions. */
+    --row-line-height: round(up, max(18px, 1.2857em), 1px);
+  }
+}
+.row-controls > .row > :is(div, button) {
+  align-items: center;
+}
+.row-controls .entry {
+  line-height: var(--row-line-height);
 }
