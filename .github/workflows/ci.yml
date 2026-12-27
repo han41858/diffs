@@ -143,6 +143,9 @@ jobs:
       - name: 비교 엔진과 파일 읽기 검증
         working-directory: src-tauri
         run: cargo test --locked --no-default-features
+      - name: Tauri 명령과 Windows 연동 코드 검사
+        working-directory: src-tauri
+        run: cargo check --locked
 
   preview_plan:
     continue-on-error: ${{ github.event_name == 'pull_request' }}
