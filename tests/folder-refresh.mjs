@@ -62,6 +62,11 @@ export async function testFolderRefresh(browser) {
     file('src/z.ts', 'left'),
   ];
   const added = [...unchanged, file('src/a.ts'), file('src/b.md')];
+  const selectAllRows = [
+    ...initial,
+    dir('src/empty'),
+    file('src/only-right.ts', 'right'),
+  ];
   for (const platform of ['MacIntel', 'Win32']) {
     const refreshKey =
       platform === 'MacIntel'
@@ -86,6 +91,7 @@ export async function testFolderRefresh(browser) {
           };
           window.folderRefreshMock = mock;
           const paths = [...roots, ...nextRoots];
+          const directories = new Set(['src', 'docs', 'src/empty']);
           window.isTauri = true;
           window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
           window.__TAURI_INTERNALS__ = {
@@ -155,7 +161,7 @@ export async function testFolderRefresh(browser) {
                     id: 77,
                     items: args.paths.map((path) => ({
                       path,
-                      directory: false,
+                      directory: directories.has(path),
                     })),
                   };
                 case 'cancel_trash':
@@ -165,6 +171,15 @@ export async function testFolderRefresh(browser) {
                   return {
                     id: mock.plans.length,
                     files: args.paths.map((path) => {
+                      if (directories.has(path)) {
+                        return {
+                          path,
+                          target: path,
+                          size: 0,
+                          exists: true,
+                          directory: true,
+                        };
+                      }
                       const choice = {
                         path,
                         target: path,
@@ -468,13 +483,13 @@ export async function testFolderRefresh(browser) {
       });
       const folderCell = row('src').locator('button.left');
       await folderCell.focus();
-      await respond(initial);
+      await respond(selectAllRows);
       assert.equal(await focusPath(), 'src');
       assert.equal(await row('src').locator('abbr').count(), 0);
       assert.equal(await row('src').count(), 1);
       assert.equal(
         await toolbar.locator('.folder-count').textContent(),
-        `4 / ${initial.length}개`,
+        `4 / ${selectAllRows.length}개`,
       );
       await assertSpace('여유 공간: 1 GiB', '여유 공간: 1 GiB');
       assert.equal(await progress.count(), 0);
@@ -1125,7 +1140,7 @@ export async function testFolderRefresh(browser) {
         reversed,
         reversed,
       ]);
-      await testFolderSorting(page, respond, shortcut);
+      await testFolderSorting(page, respond, shortcut, platform);
       await testFilterPublication(page, respond, file, dir, platform);
 
       // Hold both old volume responses until a different comparison is visible.

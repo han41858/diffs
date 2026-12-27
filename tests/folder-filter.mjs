@@ -90,6 +90,18 @@ export async function testFilterPublication(
   }
   assert.deepEqual(await commands(), beforeToggles);
 
+  await gallery.press('ArrowRight');
+  assert.equal(await row(galleryChildren.at(-1)).count(), 0);
+  const selectAll = platform === 'MacIntel' ? 'Meta+a' : 'Control+a';
+  await gallery.locator('button.left').press(selectAll);
+  assert.equal(
+    await page.locator('.folder-capacity').getByRole('status').textContent(),
+    `선택 ${expandedPaths.length}개 · 7.04 KiB`,
+  );
+  await gallery.press('ArrowLeft');
+  await page.getByRole('button', { name: '복사 선택 해제' }).click();
+  await row('old-same.ts').locator('button.left').click();
+
   await page.evaluate(() => {
     const request = window.requestAnimationFrame.bind(window);
     const cancel = window.cancelAnimationFrame.bind(window);
@@ -136,6 +148,8 @@ export async function testFilterPublication(
     assert.equal(await copy.isDisabled(), true);
     await assertFolderReloadBlocked(page, platform === 'MacIntel');
     assert.deepEqual(await commands(), beforeToggles);
+    await row('old-change.ts').locator('button.left').press(selectAll);
+    assert.equal(await list.locator('[data-picked]').count(), 1);
     await row('opened').press('ArrowLeft');
     assert.equal(await row('opened/first.ts').count(), 0);
     assert.equal(await list.getAttribute('aria-busy'), 'true');
@@ -310,7 +324,12 @@ export async function testStructureFilter(page, respond, file, dir, roots) {
   await page.keyboard.press('Escape');
 }
 
-export async function testFolderSorting(page, respond, refreshWithShortcut) {
+export async function testFolderSorting(
+  page,
+  respond,
+  refreshWithShortcut,
+  platform,
+) {
   const list = page.locator('.folder .list');
   const heading = list.locator('.heading');
   const visibleRows = list.locator('[data-row-path]');
@@ -515,4 +534,8 @@ export async function testFolderSorting(page, respond, refreshWithShortcut) {
   await row('alpha').locator('[data-folder-toggle]').first().click();
   await pick('alpha/z.ts', true);
   assert.deepEqual(await selected(), ['alpha/z.ts', 'e.ts']);
+  const selectAll = platform === 'MacIntel' ? 'Meta+a' : 'Control+a';
+  await row('d.ts').locator('button.left').press(selectAll);
+  assert.deepEqual(await selected(), ['zulu', ...alpha, ...names('eabc')]);
+  assert.equal(await row('zulu').getAttribute('aria-expanded'), 'false');
 }

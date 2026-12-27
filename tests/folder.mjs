@@ -545,6 +545,8 @@ export async function testFolder(browser, dir) {
   await row.press('Shift+F10');
   assert.equal(await page.getByRole('menu', { name: /항목 작업/ }).count(), 0);
   for (const event of [
+    { key: 'a', ctrlKey: true },
+    { key: 'a', metaKey: true },
     { key: 'r', ctrlKey: true },
     { key: 'r', metaKey: true },
     { key: '®', code: 'KeyR', metaKey: true, altKey: true },
