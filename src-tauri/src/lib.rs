@@ -236,26 +236,21 @@ pub fn compare(left: &Path, right: &Path) -> Result<Vec<Row>, String> {
 }
 
 fn metadata_rows(
-    left: &Path,
-    right: &Path,
+    roots: &[scan::ReadRoot; 2],
     checkpoint: &(impl Fn() -> io::Result<()> + Sync),
     mut progress: impl FnMut(comparison::ComparisonPhase, &[Row]),
 ) -> Result<Vec<Row>, String> {
     use comparison::ComparisonPhase::Metadata;
-    use scan::Inventory;
 
-    let [left_scan, right_scan] =
-        scan::scan_roots([left, right], checkpoint, |phase| progress(phase, &[]))?;
-    let Inventory {
-        files: a,
-        dirs: left_dirs,
-    } = left_scan;
-    let Inventory {
-        files: b,
-        dirs: right_dirs,
-    } = right_scan;
+    let scans = scan::scan_prepared(roots, checkpoint, |phase| progress(phase, &[]))?;
+    let [left, right] = scans.each_ref().map(|(inventory, _)| inventory);
     let mut paths = BTreeSet::new();
-    for key in a.union(&b).chain(left_dirs.keys()).chain(right_dirs.keys()) {
+    for key in left
+        .files
+        .union(&right.files)
+        .chain(left.dirs.keys())
+        .chain(right.dirs.keys())
+    {
         checkpoint().map_err(|e| e.to_string())?;
         paths.insert(key);
     }
@@ -275,10 +270,8 @@ fn metadata_rows(
         .enumerate()
         .try_for_each(|(index, key)| -> Result<(), String> {
             checkpoint().map_err(|e| e.to_string())?;
-            let x = left.join(key);
-            let y = right.join(key);
-            let left_dir = left_dirs.get(key);
-            let right_dir = right_dirs.get(key);
+            let left_dir = left.dirs.get(key);
+            let right_dir = right.dirs.get(key);
             let mut row = Row {
                 path: key.clone(),
                 left_dir: left_dir.is_some(),
@@ -296,8 +289,17 @@ fn metadata_rows(
                 error: None,
             };
             let result = (|| -> Result<&'static str, String> {
-                let left_info = info(&x, a.contains(key));
-                let right_info = info(&y, b.contains(key));
+                let side_info = |side: usize| {
+                    if roots[side].is_share() {
+                        Ok(scans[side].1.get(key).cloned())
+                    } else {
+                        info(
+                            &roots[side].path.join(key),
+                            scans[side].0.files.contains(key),
+                        )
+                    }
+                };
+                let (left_info, right_info) = (side_info(0), side_info(1));
                 row.metadata_incomplete = [left_info.is_err(), right_info.is_err()];
                 row.left = left_info.as_ref().ok().cloned().flatten();
                 row.right = right_info.as_ref().ok().cloned().flatten();
@@ -326,6 +328,10 @@ fn metadata_rows(
             }
             Ok(())
         })?;
+    for root in roots {
+        checkpoint().map_err(|e| e.to_string())?;
+        root.verify()?;
+    }
     checkpoint().map_err(|e| e.to_string())?;
     Ok(rows)
 }

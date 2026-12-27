@@ -3,7 +3,213 @@ import { url } from './browser-helpers.mjs';
 import { nativeFolderPaths } from './folder-path.mjs';
 import { testSelectedLines } from './text.mjs';
 
+async function testShareFolders(browser, images) {
+  const page = await browser.newPage();
+  const mapped = 'Z:\\sample';
+  const unc = '\\\\server\\share';
+  const local = 'C:\\sample';
+  try {
+    await page.addInitScript(
+      ({ mapped, unc, local, image }) => {
+        Object.defineProperty(navigator, 'platform', { value: 'Win32' });
+        const callbacks = new Map();
+        const listeners = new Map();
+        const picked = [local, mapped];
+        const mock = (window.shareFolderMock = {
+          next: 0,
+          starts: [],
+          cancelled: [],
+          writes: [],
+        });
+        window.isTauri = true;
+        window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+        const info = { size: 3, modified: 1700000000000 };
+        const text = {
+          path: 'note.txt',
+          status: 'pending',
+          left: info,
+          right: info,
+        };
+        const directory = (path) => ({
+          path,
+          status: 'same',
+          left_dir: true,
+          right_dir: true,
+          left_dir_modified: info.modified,
+          right_dir_modified: info.modified,
+        });
+        window.__TAURI_INTERNALS__ = {
+          metadata: {
+            currentWindow: { label: 'main' },
+            currentWebview: { label: 'main' },
+          },
+          transformCallback(callback) {
+            callbacks.set(++mock.next, callback);
+            return mock.next;
+          },
+          unregisterCallback(id) {
+            callbacks.delete(id);
+          },
+          async invoke(command, args) {
+            if (command === 'plugin:event|listen') {
+              listeners.set(args.event, args.handler);
+              return args.handler;
+            }
+            if (command === 'plugin:event|unlisten') {
+              listeners.delete(args.event);
+              return;
+            }
+            switch (command) {
+              case 'choose_source':
+              case 'plugin:dialog|open':
+                return picked.shift();
+              case 'directory':
+                return args.path === local ? true : { folder: true };
+              case 'start_comparison': {
+                const id = String(mock.starts.length + 1);
+                mock.starts.push({
+                  id,
+                  left: args.left,
+                  right: args.right,
+                  refresh: args.refresh,
+                });
+                const rows = [
+                  directory('empty'),
+                  directory('nested'),
+                  directory('nested/empty'),
+                  text,
+                  {
+                    path: 'pixel.png',
+                    status: 'changed',
+                    left: info,
+                    right: info,
+                  },
+                ];
+                if (!args.refresh) return { id, rows };
+                return new Promise((resolve, reject) => {
+                  mock.finish = (failure) => {
+                    delete mock.finish;
+                    if (failure) reject(Error('네트워크 공유 연결 끊김'));
+                    else
+                      resolve({ id, rows: [...rows, directory('new-empty')] });
+                  };
+                });
+              }
+              case 'resolve_comparison':
+                return { id: args.id, row: { ...text, status: 'same' } };
+              case 'cancel_comparison':
+                mock.cancelled.push(args.id);
+                return;
+              case 'read_text':
+                if (args.key !== 'note.txt') throw Error('비교 키 누락');
+                return args.root === local
+                  ? { value: 'local', parent: local, revision: 'local' }
+                  : { value: 'share', parent: '', revision: null };
+              case 'read_image':
+                if (args.key !== 'pixel.png') throw Error('비교 키 누락');
+                return Uint8Array.from(image).buffer;
+              case 'available_space':
+                return 4096;
+              case 'file_type_icon':
+                return new ArrayBuffer(0);
+              case 'double_click_interval':
+                return 500;
+              default:
+                if (/^(prepare_|rename_|save_)/.test(command))
+                  mock.writes.push(command);
+                throw Error(`예상하지 않은 요청: ${command}`);
+            }
+          },
+        };
+        mock.hasDrop = () => listeners.has('tauri://drag-leave');
+        mock.drop = () => {
+          const event = 'tauri://drag-drop';
+          const id = listeners.get(event);
+          const rect = document.querySelector('.zone').getBoundingClientRect();
+          callbacks.get(id)({
+            event,
+            id,
+            payload: {
+              paths: [mapped, unc],
+              position: { x: rect.left + 8, y: rect.top + 8 },
+            },
+          });
+        };
+      },
+      { mapped, unc, local, image: images['/sample/z.png'] },
+    );
+    await page.goto(url);
+    const button = (name) => page.getByRole('button', { name, exact: true });
+    const row = (path) => page.locator(`[data-row-path="${path}"]`);
+    const side = (path) => row(path).locator('[data-source="left"]').first();
+    for (const name of ['왼쪽', '오른쪽']) {
+      await button(`${name} 비교 항목 선택`).click();
+    }
+    await row('empty').waitFor();
+    assert.deepEqual(await nativeFolderPaths(page), [local, mapped]);
+    await side('note.txt').press('Enter');
+    await page.getByText('공유 파일 · 읽기 전용').waitFor();
+    assert.equal(await button('오른쪽 저장').isDisabled(), true);
+    await button('뒤로 가기').click();
+    await side('pixel.png').press('Enter');
+    await page
+      .getByRole('region', { name: '이미지 비교' })
+      .locator('input:enabled')
+      .waitFor();
+    await button('뒤로 가기').click();
+    await button('뒤로 가기').click();
+
+    await page.waitForFunction(() => window.shareFolderMock.hasDrop());
+    await page.evaluate(() => window.shareFolderMock.drop());
+    await page.getByText('공유 폴더 · 읽기 전용 (파일 작업 불가)').waitFor();
+    assert.deepEqual(await nativeFolderPaths(page), [mapped, unc]);
+    await side('note.txt').click();
+    await page.keyboard.press('F2');
+    await page.keyboard.press('Delete');
+    await page.keyboard.press('Control+r');
+    assert.deepEqual(
+      await page.evaluate(() => window.shareFolderMock.writes),
+      [],
+    );
+    assert.equal(await page.locator('dialog[open]').count(), 0);
+
+    await button('좌우 바꾸기').click();
+    await button('새로 고침').click();
+    await page.waitForFunction(() => window.shareFolderMock.finish);
+    assert.deepEqual(
+      await page.evaluate(() => {
+        const { left, right, refresh } = window.shareFolderMock.starts.at(-1);
+        return [left, right, refresh];
+      }),
+      [unc, mapped, true],
+    );
+    await row('empty').waitFor();
+    await button('새로 고침 취소').click();
+    await page.evaluate(() => window.shareFolderMock.finish(false));
+    await page.waitForFunction(() => {
+      const { starts, cancelled } = window.shareFolderMock;
+      return cancelled.includes(starts.at(-1).id);
+    });
+    assert.equal(await row('new-empty').count(), 0);
+    await button('새로 고침').click();
+    await page.waitForFunction(() => window.shareFolderMock.finish);
+    await page.evaluate(() => window.shareFolderMock.finish(true));
+    await page
+      .getByRole('alert')
+      .filter({ hasText: '공유 연결 끊김' })
+      .waitFor();
+    await row('empty').waitFor();
+    await button('새로 고침').click();
+    await page.waitForFunction(() => window.shareFolderMock.finish);
+    await page.evaluate(() => window.shareFolderMock.finish(false));
+    await row('new-empty').waitFor();
+  } finally {
+    await page.close();
+  }
+}
+
 export async function testNativeDropPairs(browser, images) {
+  await testShareFolders(browser, images);
   const page = await browser.newPage({ deviceScaleFactor: 2 });
   try {
     page.setDefaultTimeout(12000);

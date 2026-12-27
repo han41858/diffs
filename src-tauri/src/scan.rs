@@ -17,7 +17,7 @@ pub(super) struct Inventory {
     pub(super) dirs: BTreeMap<String, DirectoryInfo>,
 }
 
-#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct DirectoryInfo {
     pub(super) revision: Option<String>,
     pub(super) modified: Option<i64>,
@@ -47,14 +47,99 @@ impl Drop for StopOnUnwind<'_> {
     }
 }
 
-pub(super) fn scan_roots(
+#[derive(Clone)]
+pub(crate) struct ReadRoot {
+    pub(crate) path: std::path::PathBuf,
+    #[cfg(windows)]
+    share: Option<crate::selected_file::folder::ShareFolder>,
+}
+
+impl ReadRoot {
+    pub(crate) fn discover(path: &Path) -> Result<Self, String> {
+        Ok(Self {
+            path: path.into(),
+            #[cfg(windows)]
+            share: crate::selected_file::folder::ShareFolder::discover(path)?,
+        })
+    }
+
+    pub(crate) fn is_share(&self) -> bool {
+        #[cfg(windows)]
+        return self.share.is_some();
+        #[cfg(not(windows))]
+        false
+    }
+
+    pub(crate) fn recheck(self) -> Result<Self, String> {
+        if self.is_share() {
+            self.verify()?;
+            return Ok(self);
+        }
+        let current = Self::discover(&self.path)?;
+        if current.is_share() {
+            return Err("비교 폴더가 공유 드라이브로 변경되었습니다. 다시 선택하세요.".into());
+        }
+        Ok(current)
+    }
+
+    pub(crate) fn verify(&self) -> Result<(), String> {
+        #[cfg(windows)]
+        if let Some(share) = &self.share {
+            share.verify()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn open_share_file(&self, _key: &str) -> Result<Option<fs::File>, String> {
+        #[cfg(windows)]
+        if let Some(share) = &self.share {
+            return share.open_file(_key).map(Some);
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn read_error(&self, error: io::Error) -> io::Error {
+        #[cfg(windows)]
+        if self.is_share() && error.raw_os_error().is_some() {
+            return io::Error::other(crate::selected_file::network_error(error));
+        }
+        error
+    }
+}
+
+pub(super) type Scanned = (Inventory, BTreeMap<String, crate::Info>);
+
+pub(super) fn scan_prepared(
+    roots: &[ReadRoot; 2],
+    checkpoint: &(impl Fn() -> io::Result<()> + Sync),
+    progress: impl FnMut(ComparisonPhase),
+) -> Result<[Scanned; 2], String> {
+    scan_pair(checkpoint, progress, |side, control, report| {
+        let root = &roots[side];
+        let checkpoint = || control.checkpoint();
+        #[cfg(windows)]
+        if let Some(share) = &root.share {
+            let inventory = share.scan(&checkpoint, report)?;
+            return Ok((
+                Inventory {
+                    files: inventory.files.keys().cloned().collect(),
+                    dirs: inventory.dirs,
+                },
+                inventory.files,
+            ));
+        }
+        scan_root(&root.path, &checkpoint, report).map(|listing| (listing, BTreeMap::new()))
+    })
+}
+
+#[cfg(test)]
+fn scan_roots(
     roots: [&Path; 2],
     checkpoint: &(impl Fn() -> io::Result<()> + Sync),
     progress: impl FnMut(ComparisonPhase),
 ) -> Result<[Inventory; 2], String> {
-    scan_pair(checkpoint, progress, |side, control, report| {
-        scan_root(roots[side], &|| control.checkpoint(), report)
-    })
+    let roots = [ReadRoot::discover(roots[0])?, ReadRoot::discover(roots[1])?];
+    Ok(scan_prepared(&roots, checkpoint, progress)?.map(|(listing, _)| listing))
 }
 
 fn scan_pair<T: Send, C: Fn() -> io::Result<()> + Sync>(

@@ -25,6 +25,7 @@ pub struct TrashResult {
 }
 
 fn check_roots(pair: &[Side; 2]) -> io::Result<()> {
+    super::require_local(pair).map_err(io::Error::other)?;
     for i in 0..2 {
         let source = &pair[i];
         if Some(id(&Dir::root(&source.root)?.0)?) != source.identity {

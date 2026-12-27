@@ -4,6 +4,8 @@ use serde::Serialize;
 use std::path::Path;
 
 #[cfg(any(windows, test))]
+pub(crate) mod folder;
+#[cfg(any(windows, test))]
 pub(crate) mod path;
 #[cfg(windows)]
 mod windows;
@@ -21,6 +23,7 @@ use std::{
 pub enum Selection {
     Local(bool),
     Share { pin: String },
+    ShareFolder { folder: bool },
 }
 
 #[derive(Default)]
@@ -30,6 +33,11 @@ pub struct Selections {
 }
 
 const RESELECT: &str = "선택한 공유 파일을 확인할 수 없습니다. 파일을 다시 선택하세요.";
+
+#[cfg(windows)]
+pub(crate) fn network_error(error: std::io::Error) -> &'static str {
+    path::Error::from_io(error).message()
+}
 
 #[cfg(windows)]
 #[derive(Default)]
@@ -52,10 +60,27 @@ impl Selections {
             let raw = source
                 .to_str()
                 .ok_or_else(|| path::Error::Invalid.message())?;
-            if let Some(share) =
-                path::SharePath::classify(raw, windows::query).map_err(path::Error::message)?
+            if let Some(share) = path::SharePath::classify_folder(raw, windows::query)
+                .map_err(path::Error::message)?
             {
-                let file = windows::pin(&share).map_err(path::Error::message)?;
+                // A trailing separator is allowed for a directory, never for a file.
+                let file = match if raw.ends_with(['\\', '/']) {
+                    Err(path::Error::Invalid)
+                } else {
+                    windows::pin(&share)
+                } {
+                    Ok(file) => file,
+                    Err(file_error) => match windows::pin_folder(&share, false) {
+                        Ok(_) => return Ok(Selection::ShareFolder { folder: true }),
+                        Err(folder_error) => {
+                            return Err(if folder_error == path::Error::Invalid {
+                                file_error.message().into()
+                            } else {
+                                folder_error.message().into()
+                            });
+                        }
+                    },
+                };
                 let entry = Arc::new(Pinned {
                     source: source.to_owned(),
                     share,

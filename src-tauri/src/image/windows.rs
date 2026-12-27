@@ -116,6 +116,16 @@ pub(crate) fn open_at(
     directory: bool,
     allow_delete: bool,
 ) -> io::Result<File> {
+    open_at_with_listing(parent, name, directory, allow_delete, false)
+}
+
+pub(crate) fn open_at_with_listing(
+    parent: Option<&File>,
+    name: &str,
+    directory: bool,
+    allow_delete: bool,
+    list: bool,
+) -> io::Result<File> {
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     let mut wide: Vec<u16> = name.encode_utf16().collect();
     let length = u16::try_from(wide.len() * size_of::<u16>()).map_err(|_| invalid())?;
@@ -135,7 +145,8 @@ pub(crate) fn open_at(
     let mut handle = ptr::null_mut();
     let mut io_status = MaybeUninit::<IoStatusBlock>::uninit();
     let access = if directory {
-        FILE_TRAVERSE
+        // FILE_LIST_DIRECTORY and FILE_READ_DATA share the same access bit.
+        FILE_TRAVERSE | if list { FILE_READ_DATA } else { 0 }
     } else {
         FILE_READ_DATA
     };
