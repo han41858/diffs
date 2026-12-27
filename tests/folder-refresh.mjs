@@ -90,7 +90,7 @@ export async function testFolderRefresh(browser) {
             commands: [],
           };
           window.folderRefreshMock = mock;
-          const paths = [...roots, ...nextRoots];
+          mock.paths = [...roots, ...nextRoots];
           const directories = new Set(['src', 'docs', 'src/empty']);
           window.isTauri = true;
           window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
@@ -110,9 +110,11 @@ export async function testFolderRefresh(browser) {
                   return;
                 case 'choose_source':
                 case 'plugin:dialog|open':
-                  return paths.shift();
+                  return mock.paths.shift();
                 case 'directory':
-                  return true;
+                  return mock.shareRoots?.includes(args.path)
+                    ? { folder: true }
+                    : true;
                 case 'available_space': {
                   const gib = 1024 ** 3;
                   const nextIndex = nextRoots.indexOf(args.path);
@@ -365,23 +367,92 @@ export async function testFolderRefresh(browser) {
         return mock.calls.length === 2 && mock.cancelled.includes('1');
       });
       await report({ phase: 'scanning', left: 0, right: 0 });
+      assert.equal(await list.count(), 0);
+      const entry = (side, path, directory = false) => ({
+        side,
+        path,
+        directory,
+      });
       await report({
         phase: 'scanning',
-        left: 12,
-        right: 8,
-        entries: [{ side: 'left', path: 'src', directory: true }],
+        left: 1,
+        right: 0,
+        entries: [entry('left', 'src/m.ts'), entry('left', 'empty', true)],
       });
-      await statusText(/^폴더 탐색 중 · 발견한 파일 20개$/).waitFor();
-      assert.equal(await list.count(), 0);
-      assert.equal(await progress.getAttribute('value'), null);
-      await report({ phase: 'metadata', completed: 3, total: 8 });
-      await statusText(/^파일 정보 비교 · 3 \/ 8 · 37%$/).waitFor();
-      assert.equal(await progress.getAttribute('value'), '3');
-      assert.equal(await progress.getAttribute('max'), '8');
+      await statusText(/^폴더 탐색 중 · 발견한 파일 1개$/).waitFor();
+      await assertRowStatus(row('empty'), '파일 정보 확인 대기');
+      assert.equal(await row('src').getAttribute('aria-expanded'), 'false');
       assert.equal(
         await cancelScan.evaluate((el) => el === document.activeElement),
         true,
       );
+      const initialFilter = page.getByRole('button', { name: /^상태:/ });
+      async function filterStatus(name) {
+        await initialFilter.click();
+        await page.getByRole('menuitemradio', { name }).click();
+        await waitForFilter(page);
+      }
+      await filterStatus(/차이만/);
+      await row('src').locator('.left [data-folder-toggle]').click();
+      const early = row('src/m.ts');
+      await assertRowStatus(early, '파일 정보 확인 대기');
+      assert.equal(await early.locator('.row-metadata').count(), 0);
+      await early.locator('button.left').focus();
+      const primary =
+        platform === 'MacIntel' ? { metaKey: true } : { ctrlKey: true };
+      for (const key of [
+        { ...primary, key: 'r' },
+        { ...primary, key: 'R', shiftKey: true },
+        { key: 'F2' },
+        platform === 'MacIntel'
+          ? { ...primary, key: 'Backspace' }
+          : { key: 'Delete' },
+      ]) {
+        await dispatchFolderKey(page, key);
+      }
+      for (const name of [
+        '오른쪽으로 복사',
+        '오른쪽으로 이동',
+        '이름 변경',
+        '휴지통으로 이동',
+      ]) {
+        assert.equal(
+          await page.getByRole('button', { name, exact: true }).isDisabled(),
+          true,
+        );
+      }
+      assert.equal(await page.locator('dialog[open]').count(), 0);
+      await report({
+        phase: 'scanning',
+        left: 12,
+        right: 8,
+        entries: [
+          entry('left', 'src', true),
+          entry('right', 'src/m.ts'),
+          entry('left', 'overlap'),
+          entry('right', 'overlap', true),
+        ],
+      });
+      await statusText(/^폴더 탐색 중 · 발견한 파일 20개$/).waitFor();
+      assert.equal(await early.count(), 1);
+      assert.equal(await early.locator('.right .entry').textContent(), 'm.ts');
+      assert.equal(await early.locator('.row-metadata').count(), 0);
+      await assertRowStatus(early, '파일 정보 확인 대기');
+      const overlap = row('overlap');
+      await assertRowStatus(overlap, '파일 정보 확인 대기');
+      assert.equal(await overlap.count(), 1);
+      assert.equal(await overlap.locator('.entry').count(), 2);
+      await row('src').locator('.left [data-folder-toggle]').click();
+      await filterStatus(/전체/);
+      assert.equal(await progress.getAttribute('value'), null);
+      await report({
+        phase: 'metadata',
+        completed: 0,
+        total: initial.length + 3,
+      });
+      await statusText(/^파일 정보 비교 · 0 \//).waitFor();
+      await assertRowStatus(overlap, '파일 정보 확인 대기');
+      assert.equal(await progress.getAttribute('value'), '0');
       await page.evaluate((rows) => {
         const { stale } = window.folderRefreshMock;
         stale.report({
@@ -392,26 +463,34 @@ export async function testFolderRefresh(browser) {
         });
         stale.resolve(rows);
       }, initial);
-      const received = initial.filter(
-        ({ path }) => path !== 'src/unreadable.ts',
-      );
+      const received = [
+        ...initial.filter(({ path }) => path !== 'src/unreadable.ts'),
+        { path: 'empty', left_dir: true, status: 'left' },
+        {
+          path: 'overlap',
+          left: info,
+          right_dir: true,
+          status: 'error',
+          error: '파일과 폴더의 경로가 겹칩니다.',
+        },
+      ];
+      const metadataTotal = received.length + 2;
       await report({
         phase: 'metadata',
         completed: received.length,
-        total: initial.length + 1,
+        total: metadataTotal,
         rows: received,
       });
-      await row('src').waitFor();
+      await assertRowStatus(overlap, '파일과 폴더의 경로가 겹칩니다.');
+      assert.equal(await overlap.count(), 1);
+      await assertRowStatus(row('empty'), '왼쪽에만');
       assert.equal(await row('stale').count(), 0);
       await assertRowStatus(row('src'), '구성 및 내용 다름');
       assert.equal(
         await row('src').locator('abbr[title="폴더 크기 집계 대기"]').count(),
         2,
       );
-      const initialFilter = page.getByRole('button', { name: /^상태:/ });
-      await initialFilter.click();
-      await page.getByRole('menuitemradio', { name: /구성 다름/ }).click();
-      await waitForFilter(page);
+      await filterStatus(/구성 다름/);
       assert.equal(await row('src').getAttribute('aria-expanded'), 'false');
       assert.equal(await row('docs').count(), 0);
       await row('src').locator('.left [data-folder-toggle]').click();
@@ -444,8 +523,8 @@ export async function testFolderRefresh(browser) {
       );
       await report({
         phase: 'metadata',
-        completed: initial.length + 1,
-        total: initial.length + 1,
+        completed: metadataTotal,
+        total: metadataTotal,
         rows: [
           file('src/a.ts'),
           initial.find(({ path }) => path === 'src/unreadable.ts'),
@@ -459,8 +538,22 @@ export async function testFolderRefresh(browser) {
       assert.equal(await row('src/n.md').count(), 0);
       await setGlob(page, 'Include', '**/*.missing');
       assert.equal(await list.getByText('표시할 파일이 없습니다.').count(), 0);
-      await cancelScan.click();
+      await cancelScan.evaluate((button) => {
+        const { report } = window.folderRefreshMock.pending;
+        const late = {
+          phase: 'metadata',
+          completed: 1,
+          total: 1,
+          rows: [{ path: 'queued.missing', left_dir: true, status: 'left' }],
+        };
+        report(late);
+        button.click();
+        report(late);
+      });
       await statusText('폴더 비교를 취소했습니다.').waitFor();
+      await page.evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(resolve)),
+      );
       assert.equal(await list.count(), 0);
       await page.getByRole('button', { name: '뒤로 가기' }).click();
       await page.waitForFunction(() =>
@@ -1275,6 +1368,104 @@ export async function testFolderRefresh(browser) {
       await assertSpace('여유 공간: 4 GiB', '여유 공간: 5 GiB');
       await page.evaluate(() => (window.folderRefreshMock.delaySpace = false));
       await testStructureFilter(page, respond, file, dir, nextRoots);
+
+      if (platform === 'Win32') {
+        // Synthetic UNC selection and channel responses, not a live SMB mount.
+        await page.reload();
+        await page.evaluate(() => {
+          const mock = window.folderRefreshMock;
+          mock.shareRoots = [
+            String.raw`\\server\share\left`,
+            String.raw`\\server\share\right`,
+          ];
+          mock.paths = mock.shareRoots.slice();
+        });
+        await chooseFolders();
+        await page.waitForFunction(() => window.folderRefreshMock.pending);
+        const children = Array.from({ length: 96 }, (_, index) =>
+          file(`src/m${String(index).padStart(2, '0')}.ts`, 'left'),
+        );
+        const scanLeft = (files) =>
+          files.map(({ path }) => entry('left', path));
+        await report({
+          phase: 'scanning',
+          left: children.length,
+          right: 0,
+          entries: scanLeft(children),
+        });
+        await statusText(/폴더 탐색 중/).waitFor();
+        await row('src').locator('.left [data-folder-toggle]').click();
+        assert.ok(
+          (await list.locator('[role="listitem"]').count()) < children.length,
+        );
+        const targetPath = children[48].path;
+        const targetCell = row(targetPath).locator('button.left');
+        await row(children[0].path).locator('button.left').focus();
+        for (let i = 0; i < 48; i++) await page.keyboard.press('ArrowDown');
+        assert.equal(await focusPath(), targetPath);
+        assert.ok(await list.evaluate((el) => el.scrollTop > 0));
+        const y = (await targetCell.boundingBox()).y;
+        const first = file('src/a-scan.ts', 'left');
+        await report({
+          phase: 'scanning',
+          left: children.length + 1,
+          right: 1,
+          entries: [...scanLeft([first]), entry('right', targetPath)],
+        });
+        await row(targetPath).locator('.right .entry').waitFor();
+        assert.equal(await row(targetPath).count(), 1);
+        await assertRowStatus(row(targetPath), '파일 정보 확인 대기');
+        assert.ok(Math.abs((await targetCell.boundingBox()).y - y) < 1);
+
+        const second = file('src/a-metadata.ts', 'right');
+        const confirmed = file(targetPath);
+        const rest = children.filter(({ path }) => path !== targetPath);
+        const final = [
+          dir('src'),
+          first,
+          second,
+          confirmed,
+          ...rest,
+          file('src/a-final.ts', 'left'),
+        ];
+        await report({
+          phase: 'metadata',
+          completed: 2,
+          total: final.length,
+          rows: [second, confirmed],
+        });
+        await assertRowStatus(row(targetPath), '내용 다름');
+        await assertRowStatus(row('src'), '파일 정보 확인 대기');
+        assert.ok(Math.abs((await targetCell.boundingBox()).y - y) < 1);
+        await respond(final);
+        assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
+        assert.equal(await row(targetPath).count(), 1);
+        assert.equal(await focusPath(), targetPath);
+        assert.ok(Math.abs((await targetCell.boundingBox()).y - y) < 1);
+        await page
+          .getByRole('status')
+          .filter({ hasText: `차이 ${final.length - 1}개` })
+          .waitFor();
+
+        await refresh.click();
+        await page.waitForFunction(() => window.folderRefreshMock.pending);
+        await report({
+          phase: 'scanning',
+          left: 1,
+          right: 0,
+          entries: [entry('left', 'refresh-only.ts')],
+        });
+        await page
+          .getByRole('status')
+          .filter({ hasText: '새로 고침 중 · 발견한 파일 1개' })
+          .waitFor();
+        assert.equal(await row('refresh-only.ts').count(), 0);
+        await assertRowStatus(row(targetPath), '내용 다름');
+        await page.getByRole('button', { name: '새로 고침 취소' }).click();
+        await settleScan([]);
+        assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
+        await assertRowStatus(row(targetPath), '내용 다름');
+      }
     } finally {
       await page.close();
     }

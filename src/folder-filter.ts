@@ -24,8 +24,8 @@ function matchesStatus(
   mode: FolderFilter['mode'],
   partial: boolean,
 ) {
-  if (partial && row.folder) return false;
   if (mode === 'all') return true;
+  if (partial && row.folder && !row.scan) return false;
   if (mode === 'diff')
     return ['left', 'right', 'changed', 'pending'].includes(row.status);
   if (mode === 'changed') return !row.folder && row.contentChanged;
