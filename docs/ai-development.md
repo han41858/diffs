@@ -128,7 +128,7 @@ Diffs는 `dependencies.githubCompletion`을 사용합니다. 서명된 중단 �
 - `src-tauri/tests/` 바로 아래에는 Rust 테스트를 추가할 수 있습니다. `tests/`에서는 [정책의 `edits.extraFiles`](../.github/ai-development.json)에 열거한 기존 기능별 시나리오만 수정합니다. 새 파일과 삭제·이름 변경은 차단합니다.
 - 보호 파일 중 `tests/tree.test.mjs`만 독립 리뷰 모델이 후보 HEAD에서 요청해 읽을 수 있습니다. 개발 모델의 직접 조회와 두 모델의 편집은 차단합니다.
 
-워크플로, 정책·검증 파일, 의존성, Tauri 권한과 빌드 설정은 별도 PR로 검토합니다. 게시 전 네트워크가 차단된 Node 24 컨테이너에서 변경된 `src/`의 TypeScript·TSX·CSS와 허용된 테스트 모듈에 [후보 포맷 스크립트](../.github/scripts/format-candidate.mjs)로 Prettier를 적용합니다. Rust와 README, 개발 명세에는 누락된 마지막 줄바꿈만 추가합니다. 공통 엔진은 변경 범위를 다시 확인하고 모든 `tests/*.mjs` 구문 검사와 외부 의존성이 필요 없는 트리·경로 분류·초안·문서·프리뷰 단위 검사를 통과한 결과를 커밋합니다. 필수 검사에서 `npm run format:check`와 `src-tauri`의 `cargo fmt --all --check`로 포맷 위반을 차단합니다. 전체 웹 빌드·브라우저 테스트·Windows 및 macOS Rust 테스트·macOS 컴파일 검사는 PR CI가 담당합니다.
+워크플로, 정책·검증 파일, 의존성, Tauri 권한과 빌드 설정은 별도 PR로 검토합니다. 게시 전 네트워크가 차단된 Node 24 컨테이너에서 변경된 `src/`의 TypeScript·TSX·CSS와 허용된 테스트 모듈에 [후보 포맷 스크립트](../.github/scripts/format-candidate.mjs)로 Prettier를 적용합니다. 변경된 Rust 소스와 테스트는 격리 이미지의 rustfmt로 교정합니다. README와 개발 명세에는 누락된 마지막 줄바꿈만 추가합니다. 공통 엔진은 변경 범위를 다시 확인하고 모든 `tests/*.mjs` 구문 검사와 외부 의존성이 필요 없는 트리·경로 분류·초안·문서·프리뷰 단위 검사를 통과한 결과를 커밋합니다. 필수 검사에서 `npm run format:check`와 `src-tauri`의 `cargo fmt --all --check`로 포맷 위반을 차단합니다. 전체 웹 빌드·브라우저 테스트·Windows 및 macOS Rust 테스트·macOS 컴파일 검사는 PR CI가 담당합니다.
 
 새 단위 테스트는 `unit` 명령에 추가합니다. 설치된 npm 패키지가 필요하면 [CI 정책 검사](../tests/ci.mjs)의 `installedOnly`에 의존성을 명시합니다. CI는 `tests/`와 `.github/scripts/` 바로 아래의 `*.test.mjs`가 두 목록 중 한 곳에만 있는지 확인합니다.
 
@@ -163,7 +163,7 @@ git archive HEAD | docker run --rm -i --network none --read-only --cap-drop=ALL 
     grep -Fx "fn other(){}" src-tauri/src/untouched.rs'
 ```
 
-포매터는 전달된 Rust 파일만 표준 입력으로 처리합니다. 구문 오류나 도구 누락 시 게시 전에 실패합니다. CLI 옵션이 없는 기존 Node 정책에서는 Rust 코드의 마지막 줄바꿈만 보정합니다. 실제 전환은 다음 순서를 따릅니다.
+포매터는 전달된 Rust 파일만 표준 입력으로 처리합니다. 구문 오류나 도구 누락 시 게시 전에 실패합니다. 검사 이미지를 교체할 때는 다음 순서를 따릅니다.
 
 1. 승인된 이미지 게시 후 레지스트리에서 익명으로 내려받을 수 있는 다이제스트를 확인합니다. 로컬 이미지 ID는 사용하지 않습니다.
 2. 신규 승인을 멈추고 진행·대기 중인 이슈를 완료하거나 인계합니다. 이전 정책 해시로 승인된 이슈를 새 정책으로 재개할 수 없습니다.
@@ -172,7 +172,7 @@ git archive HEAD | docker run --rm -i --network none --read-only --cap-drop=ALL 
 
 ### 브라우저 검사 이미지
 
-`browser` 대상은 로컬 실험용입니다. 활성 정책은 Node 이미지를 유지합니다. 신뢰하는 커밋에서 Linux x64 Docker로 아래 명령을 실행합니다. 빌드는 네트워크를 사용하며 두 패키지 명세만 이미지에 복사합니다. 검사는 원본을 읽기 전용으로 마운트하고 임시 복사본에서 실행합니다.
+`browser` 대상은 로컬 실험용입니다. 활성 정책은 브라우저를 포함하지 않는 `format` 이미지를 사용합니다. 신뢰하는 커밋에서 Linux x64 Docker로 아래 명령을 실행합니다. 빌드는 네트워크를 사용하며 두 패키지 명세만 이미지에 복사합니다. 검사는 원본을 읽기 전용으로 마운트하고 임시 복사본에서 실행합니다.
 
 ```sh
 docker build -f .github/check-image/Dockerfile -t diffs-check:local .
@@ -225,7 +225,7 @@ npm run format:check
 
 ### 필수 포맷 검사 실패 시
 
-격리 환경에서 Prettier를 불러오거나 포맷하는 데 실패하면 게시 전에 중단합니다. 기본 Node 이미지에서는 rustfmt를 CI에서만 실행합니다. Rust 후보 포맷을 활성화한 뒤에도 CI에서 전체 크레이트를 다시 검사합니다. UI는 npm 의존성 설치 직후 Prettier를 실행하고 Rust는 의존성 다운로드 전에 rustfmt를 실행합니다. 포맷 오류가 발생한 Job에서는 이후 빌드와 테스트를 생략합니다. 포맷만 실패해도 필수 검사는 실패하고 프리뷰 빌드는 생략합니다.
+격리 환경에서 Prettier를 불러오거나 포맷하는 데 실패하면 게시 전에 중단합니다. rustfmt도 게시 전 변경된 Rust 파일에 적용하고 CI에서 전체 크레이트를 다시 검사합니다. UI는 npm 의존성 설치 직후 Prettier를 실행하고 Rust는 의존성 다운로드 전에 rustfmt를 실행합니다. 포맷 오류가 발생한 Job에서는 이후 빌드와 테스트를 생략합니다. 포맷만 실패해도 필수 검사는 실패하고 프리뷰 빌드는 생략합니다.
 
 v3는 [판정 규칙](https://github.com/han41858/ai-dev-workflows/blob/9d24da7be8d4797828752fe535963f8dd1e7d4f4f474e8517fe946d0dd3ead00/docs/v3-decision.md)에 따라 기준 변경과 보류 상태를 먼저 확인합니다. 실패한 검사와 현재 HEAD, 최신 기준이 일치할 때만 해당 실패에 대한 보완을 요청합니다.
 
