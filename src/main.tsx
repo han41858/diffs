@@ -69,7 +69,14 @@ import {
   scheduleFolderFilter,
   type FilterInput,
 } from './folder-filter';
-import { buildTree, visibleRows, type Entry, type TreeSort } from './tree';
+import {
+  snapshot,
+  applyVerdicts,
+  treeBuilder,
+  visibleRows,
+  type Entry,
+  type TreeSort,
+} from './tree';
 import { FolderProjection } from './visible-folder-rows';
 import {
   defaultSettings,
@@ -456,10 +463,13 @@ function Listing({
   }, [selection]);
   useEffect(() => {
     setSelection((prev) => {
+      if (!prev.paths.size) return prev;
+      const { positions } = snapshot(rows);
       const paths = new Set(
-        rows
-          .filter((r) => prev.paths.has(r.path) && canSelect(r, prev.side))
-          .map((r) => r.path),
+        [...prev.paths].filter((path) => {
+          const i = positions.get(path);
+          return i !== undefined && canSelect(rows[i], prev.side);
+        }),
       );
       return paths.size === prev.paths.size ? prev : { ...prev, paths };
     });
@@ -632,7 +642,13 @@ function Listing({
         const shift = anchor
           ? (rows.indexOf(anchor.path) - anchor.index) * viewport.height
           : 0;
-        element.scrollTo({ ...position, top: position.top + shift });
+        // A transition can finish after a newer wheel or keyboard input.
+        if (
+          !refinement ||
+          (element.scrollTop === position.top &&
+            element.scrollLeft === position.left)
+        )
+          element.scrollTo({ ...position, top: position.top + shift });
         if (path === undefined) return;
         if (refinement && document.activeElement !== document.body) return;
         const match = rows.indexOf(path);
@@ -705,11 +721,13 @@ function Listing({
     saveSettings({ ...settings, mode: swapped ? opposite(next) : next });
   }
   const sortDirection = sort?.descending ? '내림차순' : '오름차순';
-  const tree = useMemo(() => {
+  const build = useMemo(() => {
     const inputSort =
       sort && swapped ? { ...sort, side: opposite(sort.side) } : sort;
-    return buildTree(rows, inputSort, failedPaths, partial);
-  }, [rows, sort, swapped, failedPaths, partial]);
+    return treeBuilder(inputSort, failedPaths, partial);
+  }, [sort, swapped, failedPaths, partial]);
+  const tree = useMemo(() => build(rows), [build, rows]);
+  const { positions, counts } = snapshot(rows);
   const selectedRow = useRef<HTMLElement>(null);
   const setSelectedRow = useCallback((element: HTMLElement | null) => {
     selectedRow.current = element;
@@ -724,6 +742,7 @@ function Listing({
     [filterMode, include, exclude],
   );
   const filtering = hasFilter(criteria);
+  // Precision resolves paired files already occupying both sides.
   const empty = useMemo(() => {
     const paths = { left: new Set<string>(), right: new Set<string>() };
     if (partial) return paths;
@@ -741,7 +760,7 @@ function Listing({
       }
     }
     return paths;
-  }, [tree, partial]);
+  }, [positions, partial]);
   const filterInput = useMemo(
     () => ({ criteria, tree, empty, partial }),
     [criteria, tree, empty, partial],
@@ -767,7 +786,9 @@ function Listing({
       if (!restoreRefreshPosition.current) capturePosition(true);
       startTransition(() => setCompletion({ input: filterInput, result }));
     });
-  }, [filterPending, filterInput, capturePosition]);
+    // Finish a filter even during continuous verdicts. The render above
+    // rechecks against the latest tree if the input advanced during the job.
+  }, [filterPending, criteria, positions, build, capturePosition]);
 
   const { targets, recursive, selectedBytes } = useMemo(() => {
     const { side, paths } = selection;
@@ -795,10 +816,12 @@ function Listing({
     targets.push(...eligible);
     let selectedBytes = 0;
     let recursive = false;
-    for (const row of rows) {
-      if (paths.has(row.path) && sourceFolder(row, side)) recursive = true;
-      if (paths.has(row.path) || eligible.has(row.path))
-        selectedBytes += row[side]?.size ?? 0;
+    for (const path of [...paths, ...eligible]) {
+      const index = positions.get(path);
+      if (index === undefined) continue;
+      const row = rows[index];
+      if (paths.has(path) && sourceFolder(row, side)) recursive = true;
+      selectedBytes += row[side]?.size ?? 0;
     }
     return { targets, recursive, selectedBytes };
   }, [empty, filtered, rows, selection]);
@@ -1072,17 +1095,7 @@ function Listing({
     select(path);
     setSelection({ side: target.side, paths: new Set([path]) });
   }
-  const { remaining, errors, differences } = useMemo(() => {
-    let remaining = 0;
-    let errors = 0;
-    let differences = 0;
-    for (const { status } of rows) {
-      if (status === 'pending') remaining++;
-      else if (status === 'error') errors++;
-      else if (status !== 'same') differences++;
-    }
-    return { remaining, errors, differences };
-  }, [rows]);
+  const { remaining, errors, differences } = counts;
   const { startedAt } = precisionProgress;
   const [elapsed, setElapsed] = useState<{
     startedAt: number;
@@ -1924,18 +1937,10 @@ function App() {
             () => precisionView.current?.priority() ?? [],
             (verdicts) => {
               precisionView.current?.beforeBatch();
-              setRows(
-                (current) =>
-                  current?.map((previous) => {
-                    const verdict = verdicts.get(previous.path);
-                    return verdict?.previous === previous
-                      ? {
-                          ...previous,
-                          status: verdict.row.status,
-                          error: verdict.row.error,
-                        }
-                      : previous;
-                  }) ?? null,
+              startTransition(() =>
+                setRows(
+                  (current) => current && applyVerdicts(current, verdicts),
+                ),
               );
             },
             () => {

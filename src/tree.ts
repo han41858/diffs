@@ -165,8 +165,9 @@ export function filterTree(
   nodes: Entry[],
   matches: (row: Entry) => boolean,
   canMatchOnItsOwn?: (node: Entry) => boolean,
+  cache?: WeakMap<Entry[], Entry[]>,
 ): Entry[] {
-  const work = filterTreeSteps(nodes, matches, canMatchOnItsOwn);
+  const work = filterTreeSteps(nodes, matches, canMatchOnItsOwn, cache);
   for (let step = work.next(); ; step = work.next()) {
     if (step.done) return step.value;
   }
@@ -176,21 +177,56 @@ export function* filterTreeSteps(
   nodes: Entry[],
   matches: (row: Entry) => boolean,
   canMatchOnItsOwn: (node: Entry) => boolean = () => false,
+  cache?: WeakMap<Entry[], Entry[]>,
 ): Generator<void, Entry[]> {
   let operations = 0;
+  function* project(node: Entry): Generator<void, Entry | undefined> {
+    const children = node.children.length
+      ? yield* visit(node.children)
+      : node.children;
+    if (
+      children.length ||
+      ((!node.children.length || node.error || canMatchOnItsOwn(node)) &&
+        matches(node))
+    )
+      return children === node.children ? node : { ...node, children };
+  }
   function* visit(group: Entry[]): Generator<void, Entry[]> {
+    const cached = cache?.get(group);
+    if (cached) return cached;
+    const delta = deltas.get(group);
+    const previous = delta?.previous.deref();
+    const base = previous && cache?.get(previous);
+    if (base && delta) {
+      let result = base;
+      for (const index of delta.indices) {
+        const node = group[index];
+        const value = yield* project(node);
+        let lo = 0,
+          hi = result.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (delta.order.get(result[mid].path)! < index) lo = mid + 1;
+          else hi = mid;
+        }
+        const present = result[lo]?.path === node.path;
+        if (!present && !value) continue;
+        if (result === base) result = base.slice();
+        if (value && present) result[lo] = value;
+        else if (value) result.splice(lo, 0, value);
+        else result.splice(lo, 1);
+      }
+      cache!.set(group, result);
+      return result;
+    }
     const result: Entry[] = [];
     for (const node of group) {
       if (++operations % 256 === 0) yield;
-      const children = yield* visit(node.children);
+      const value = yield* project(node);
+      if (value) result.push(value);
       if (++operations % 256 === 0) yield;
-      if (
-        children.length ||
-        ((!node.children.length || node.error || canMatchOnItsOwn(node)) &&
-          matches(node))
-      )
-        result.push({ ...node, children });
     }
+    cache?.set(group, result);
     return result;
   }
   return yield* visit(nodes);
@@ -209,4 +245,161 @@ export function visibleRows(
   }
   visit(nodes);
   return result;
+}
+
+type Counts = { remaining: number; errors: number; differences: number };
+type Snapshot = {
+  positions: ReadonlyMap<string, number>;
+  counts: Counts;
+  previous?: WeakRef<Row[]>;
+  changes?: Row[];
+};
+const snapshots = new WeakMap<Row[], Snapshot>();
+
+function count(counts: Counts, row: Row, delta: number) {
+  if (row.status === 'pending') counts.remaining += delta;
+  else if (row.status === 'error') counts.errors += delta;
+  else if (row.status !== 'same') counts.differences += delta;
+}
+
+export function snapshot(rows: Row[]): Snapshot {
+  const cached = snapshots.get(rows);
+  if (cached) return cached;
+  const positions = new Map<string, number>();
+  const counts = { remaining: 0, errors: 0, differences: 0 };
+  rows.forEach((row, i) => {
+    positions.set(row.path, i);
+    count(counts, row, 1);
+  });
+  const value = { positions, counts };
+  snapshots.set(rows, value);
+  return value;
+}
+
+// Verdicts only resolve pending pairs. Metadata patches always start a new snapshot.
+export function applyVerdicts(
+  rows: Row[],
+  verdicts: ReadonlyMap<string, { previous: Row; row: Row }>,
+) {
+  const { positions, counts } = snapshot(rows);
+  const nextCounts = { ...counts };
+  const changes: Row[] = [];
+  let next = rows;
+  for (const [path, { previous, row }] of verdicts) {
+    const index = positions.get(path);
+    if (
+      index === undefined ||
+      rows[index] !== previous ||
+      previous.status !== 'pending' ||
+      row.status === 'pending' ||
+      row.path !== path
+    )
+      continue;
+    if (next === rows) next = rows.slice();
+    const updated = { ...previous, status: row.status, error: row.error };
+    next[index] = updated;
+    changes.push(updated);
+    count(nextCounts, previous, -1);
+    count(nextCounts, updated, 1);
+  }
+  if (next !== rows)
+    snapshots.set(next, {
+      positions,
+      counts: nextCounts,
+      previous: new WeakRef(rows),
+      changes,
+    });
+  return next;
+}
+
+type Delta = {
+  previous: WeakRef<Entry[]>;
+  indices: number[];
+  order: Map<string, number>;
+};
+const deltas = new WeakMap<Entry[], Delta>();
+
+// Store paths as sibling indices so a batch copies each affected group once.
+function indexTree(tree: Entry[]) {
+  const routes = new Map<string, number[]>();
+  function visit(group: Entry[], prefix: number[]) {
+    group.forEach((node, i) => {
+      const route = [...prefix, i];
+      routes.set(node.path, route);
+      if (node.children.length) visit(node.children, route);
+    });
+  }
+  visit(tree, []);
+  return routes;
+}
+
+function updateGroup(
+  group: Entry[],
+  updates: { route: number[]; row: Row }[],
+  depth = 0,
+): Entry[] {
+  const buckets = new Map<number, typeof updates>();
+  for (const update of updates) {
+    const i = update.route[depth];
+    const bucket = buckets.get(i);
+    if (bucket) bucket.push(update);
+    else buckets.set(i, [update]);
+  }
+  const next = group.slice();
+  for (const [i, bucket] of buckets) {
+    const node = group[i];
+    const { row, route } = bucket[0];
+    if (route.length === depth + 1) {
+      next[i] = { ...node, status: row.status, error: row.error, waiting: 0 };
+      continue;
+    }
+    const children = updateGroup(node.children, bucket, depth + 1);
+    // Pending -> terminal is monotonic until a new metadata scan.
+    const waiting = node.waiting - bucket.length;
+    let status = node.status;
+    if (bucket.some((u) => u.row.status === 'error')) status = 'error';
+    else if (status === 'pending') {
+      if (bucket.some((u) => u.row.status !== 'same')) status = 'changed';
+      else if (!waiting) status = 'same';
+    }
+    next[i] = { ...node, children, waiting, status };
+  }
+  const order =
+    deltas.get(group)?.order ?? new Map(group.map((node, i) => [node.path, i]));
+  deltas.set(next, {
+    previous: new WeakRef(group),
+    indices: [...buckets.keys()],
+    order,
+  });
+  return next;
+}
+
+export function treeBuilder(
+  sort: TreeSort | undefined,
+  failed: ReadonlySet<string>,
+  partial: boolean,
+) {
+  const cache = new WeakMap<
+    Row[],
+    { tree: Entry[]; routes: Map<string, number[]> }
+  >();
+  return (rows: Row[]) => {
+    const cached = cache.get(rows);
+    if (cached) return cached.tree;
+    const info = snapshots.get(rows);
+    const previous = info?.previous?.deref();
+    const base = previous && cache.get(previous);
+    if (base && info?.changes) {
+      const updates = info.changes.map((row) => ({
+        row,
+        route: base.routes.get(row.path)!,
+      }));
+      const tree = updateGroup(base.tree, updates);
+      cache.set(rows, { tree, routes: base.routes });
+      return tree;
+    }
+    const tree = buildTree(rows, sort, failed, partial);
+    if (!partial) cache.set(rows, { tree, routes: indexTree(tree) });
+    return tree;
+  };
 }

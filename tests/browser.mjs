@@ -4042,6 +4042,101 @@ async function testComparisonRowWork(browser) {
 }
 
 await testProjectionWork();
+async function testVerdictWork() {
+  const { applyVerdicts, buildTree, filterTree, snapshot, treeBuilder } =
+    await loadTreeModule('tree');
+  const meta = { size: 10, modified: 8 };
+  const folder = (path) => ({
+    path,
+    status: 'same',
+    left_dir: true,
+    right_dir: true,
+  });
+  let rows = Array.from({ length: 100 }, (_, i) => [
+    folder('d' + i),
+    folder('d' + i + '/sub'),
+    ...Array.from({ length: 100 }, (_, j) => ({
+      path: 'd' + i + '/sub/' + j,
+      left: meta,
+      right: meta,
+      status: 'pending',
+    })),
+  ]).flat();
+  const order = { side: 'left', column: 'size', descending: true };
+  const build = treeBuilder(order, new Set(), false);
+  let tree = build(rows);
+  const modes = [
+    'same',
+    'changed',
+    'error',
+    'pending',
+    'diff',
+    'structure',
+  ].map((mode) => {
+    const cache = new WeakMap();
+    let calls = 0;
+    const match = (node) =>
+      mode === 'structure'
+        ? node.structureChanged
+        : mode === 'diff'
+          ? ['pending', 'changed'].includes(node.status)
+          : mode === node.status;
+    const select = (group) =>
+      filterTree(
+        group,
+        (node) => {
+          calls++;
+          return match(node);
+        },
+        undefined,
+        cache,
+      );
+    const initial = select(tree);
+    return (expected) => {
+      calls = 0;
+      const actual = select(tree);
+      assert.ok(calls <= 3);
+      if (mode === 'structure') assert.equal(actual, initial);
+      assert.deepEqual(actual, filterTree(expected, match));
+    };
+  });
+  for (const batch of [[2], [3, 4, 5], [6, 7]]) {
+    const verdicts = new Map(
+      batch.map((i, k) => {
+        const previous = rows[i];
+        return [
+          previous.path,
+          {
+            previous,
+            row: {
+              ...previous,
+              status: ['same', 'changed', 'error'][k],
+              error: k === 2 ? 'read' : undefined,
+            },
+          },
+        ];
+      }),
+    );
+    const old = tree;
+    const before = rows;
+    rows = applyVerdicts(rows, verdicts);
+    tree = build(rows);
+    assert.equal(applyVerdicts(rows, verdicts), rows);
+    assert.equal(build(rows), tree);
+    assert.equal(rows[5000], before[5000]);
+    assert.equal(tree[1], old[1]);
+    assert.equal(tree[0].folderBytes, old[0].folderBytes);
+    assert.equal(
+      tree[0].children[0].children[99],
+      old[0].children[0].children[99],
+    );
+    assert.deepEqual(snapshot(rows).counts, snapshot(rows.slice()).counts);
+    const expected = buildTree(rows, order);
+    assert.deepEqual(tree, expected);
+    for (const check of modes) check(expected);
+  }
+}
+await testVerdictWork();
 
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
