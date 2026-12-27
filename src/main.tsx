@@ -370,6 +370,7 @@ function folderRowId(listId: string, path: string) {
 
 function Listing({
   roots,
+  comparisonBaseline,
   rows,
   partial,
   failedPaths,
@@ -395,6 +396,7 @@ function Listing({
   sharedFolder,
 }: {
   roots: [string, string];
+  comparisonBaseline: string | null;
   rows: Row[];
   sharedFolder: boolean;
   partial: boolean;
@@ -413,7 +415,7 @@ function Listing({
   precisionView: RefObject<PrecisionView | null>;
   precisionProgress: PrecisionProgress;
   cancelPrecision: () => void;
-  refresh: (beforeReplace: () => void, transferId?: number) => void;
+  refresh: (beforeReplace: () => void, transferId?: number) => Promise<boolean>;
   rename: RenameEntry;
   preparing: boolean;
   inspectEntry: (target: RenameTarget, action: EntryAction) => Promise<string>;
@@ -691,12 +693,17 @@ function Listing({
   }, [active, capturePosition, precisionView]);
 
   const requestRefresh = useCallback(
-    (transferId?: number) => {
-      if (busy || (transferring && transferId === undefined)) return;
+    async (transferId?: number) => {
+      if (transferId === undefined && (busy || transferring || preparing))
+        return false;
+      const refreshed = await refresh(
+        () => capturePosition(false, transferId),
+        transferId,
+      );
       setSpaceRevision((value) => value + 1);
-      refresh(() => capturePosition(false, transferId), transferId);
+      return refreshed;
     },
-    [busy, capturePosition, refresh, transferring],
+    [busy, capturePosition, preparing, refresh, transferring],
   );
 
   useLayoutEffect(() => {
@@ -896,7 +903,6 @@ function Listing({
       busy ||
       filterPending ||
       preparing ||
-      transferring ||
       event.defaultPrevented ||
       !matchesFolderShortcut(event.nativeEvent, 'selectAll') ||
       ignoreFolderShortcut(event.nativeEvent)
@@ -940,8 +946,7 @@ function Listing({
     error?: true;
   }>();
   const entryRequest = useRef(0);
-  const commandsBlocked =
-    !active || busy || preparing || transferring || filterPending;
+  const commandsBlocked = !active || busy || preparing || filterPending;
   function menuEligible(row: Row, side: Selection['side']) {
     return native && !partial && !row.error && canSelect(row, side);
   }
@@ -1028,12 +1033,14 @@ function Listing({
       label: string,
       command: MenuCommand,
       shortcut: FolderShortcut,
+      showDisabled = false,
     ) {
-      if (!command.disabled)
+      if (!command.disabled || showDisabled)
         items.push({
           label,
           run: command.run,
           shortcut: folderShortcutLabel(shortcut),
+          disabled: command.disabled,
         });
     }
     add(
@@ -1046,13 +1053,20 @@ function Listing({
       commands.move,
       commands.moveShortcut,
     );
-    add('이름 변경', rename, 'rename');
-    if (mac || windows) add('휴지통으로 이동', commands.trash, 'trash');
+    add('이름 변경', rename, 'rename', transferring && !!renameTarget);
+    if ((mac || windows) && !sharedFolder)
+      add(
+        '휴지통으로 이동',
+        commands.trash,
+        'trash',
+        transferring && !!targets.length,
+      );
     if (!sharedFolder && selection.paths.size === 1) {
       if (mac || windows) {
         if (!sourceFolder(contextRow, target.side))
           items.push({
             label: '기본 프로그램으로 열기',
+            disabled: transferring,
             run: () => void runEntryAction(target, 'open'),
           });
         items.push({
@@ -1158,7 +1172,7 @@ function Listing({
         {native && (
           <RenameTools
             target={renameTarget}
-            disabled={commandsBlocked}
+            disabled={commandsBlocked || transferring}
             rename={rename}
             onPrepareChange={onPrepareChange}
             restoreFocus={restoreListFocus}
@@ -1174,7 +1188,8 @@ function Listing({
                 roots={roots}
                 swapped={swapped}
                 busy={busy}
-                disabled={commandsBlocked}
+                comparisonBaseline={comparisonBaseline}
+                disabled={commandsBlocked || !comparisonBaseline}
                 clear={() => {
                   anchor.current = null;
                   setSelection({ ...selection, paths: new Set() });
@@ -1196,8 +1211,8 @@ function Listing({
                         rename: renameCommand,
                         trash: commands.trash,
                         refresh: {
-                          disabled: commandsBlocked,
-                          run: requestRefresh,
+                          disabled: commandsBlocked || transferring,
+                          run: () => void requestRefresh(),
                         },
                       }}
                     />
@@ -1213,11 +1228,11 @@ function Listing({
             <button
               type="button"
               ref={refreshButton}
-              aria-disabled={busy || transferring}
+              aria-disabled={busy || preparing || transferring}
               title={folderCommandTitle(
                 '새로 고침',
                 'refresh',
-                commandsBlocked,
+                commandsBlocked || transferring,
               )}
               onClick={() => requestRefresh()}
             >
@@ -1556,10 +1571,16 @@ function App() {
   const scanningFolders = initialFolders && pending === 'compare';
   const home = !rows && !detail && !initialFolders;
   const requestLeave = useCallback((action: () => void) => {
+    if (transferLock.current) {
+      fail(
+        '전송 중이거나 대기 작업이 남아 있습니다. 전송을 마치고 대기열을 비운 뒤 나가세요.',
+      );
+      return;
+    }
     if (
       saveLock.current ||
       pathLock.current ||
-      transferLock.current ||
+      patchLock.current !== null ||
       prepareLock.current ||
       leaveDialog.current?.open
     )
@@ -1763,7 +1784,9 @@ function App() {
       !baseline.current ||
       detail ||
       busy ||
-      mutationLocked() ||
+      prepareLock.current ||
+      patchLock.current !== null ||
+      (action === 'open' && transferLock.current) ||
       pathLock.current ||
       saveLock.current
     )
@@ -1858,9 +1881,9 @@ function App() {
             left: a.path,
             right: b.path,
           });
-          if (id !== generation.current) return;
+          if (id !== generation.current) return false;
           applyFolderPatch(patch, refresh.beforeReplace);
-          return;
+          return !patch.errors.length && !patch.rows.some((row) => row.error);
         }
         const reverse = !!refresh?.swapped;
         const [left, right] = reverse ? [b, a] : [a, b];
@@ -2241,7 +2264,12 @@ function App() {
             type="button"
             aria-label="뒤로 가기"
             title="뒤로 가기"
-            disabled={transferring || savingText || pathChanging}
+            disabled={
+              transferring ||
+              savingText ||
+              pathChanging ||
+              patchLock.current !== null
+            }
             onClick={back}
           >
             <ArrowLeft size={15} aria-hidden="true" />
@@ -2254,10 +2282,15 @@ function App() {
             <button
               type="button"
               disabled={
-                transferring || savingText || pathChanging || scanningFolders
+                transferring ||
+                preparing ||
+                savingText ||
+                pathChanging ||
+                scanningFolders ||
+                patchLock.current !== null
               }
               onClick={() => {
-                if (!pathLock.current && !saveLock.current)
+                if (!mutationLocked() && !pathLock.current && !saveLock.current)
                   setSwapped((value) => !value);
               }}
             >
@@ -2474,6 +2507,7 @@ function App() {
           <Listing
             key={listingRevision}
             roots={[pair[0]!.path, pair[1]!.path]}
+            comparisonBaseline={baseline.current}
             sharedFolder={Boolean(pair[0]?.share || pair[1]?.share)}
             rows={listingRows}
             partial={!rows}
@@ -2495,12 +2529,12 @@ function App() {
             preparing={preparing}
             inspectEntry={inspectEntry}
             feedback={rows ? feedback : null}
-            refresh={(beforeReplace, transferId) =>
-              void run(pair[0]!, pair[1]!, '', {
+            refresh={async (beforeReplace, transferId) =>
+              (await run(pair[0]!, pair[1]!, '', {
                 swapped,
                 beforeReplace,
                 transferId,
-              })
+              })) === true
             }
             show={(r) => {
               if (
