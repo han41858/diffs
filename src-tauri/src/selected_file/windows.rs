@@ -1,5 +1,5 @@
 use super::path::{verify_physical, Error, SharePath};
-use crate::image::platform::{dos_target, nt_error, open_at};
+use crate::image::platform::{dos_target, nt_error, open_at_with_listing};
 use std::{
     fs::File,
     io,
@@ -48,7 +48,7 @@ pub(super) fn query(drive: u8) -> Result<String, Error> {
     }
 }
 
-fn physical_name(file: &File) -> Result<String, Error> {
+pub(super) fn physical_name(file: &File) -> Result<String, Error> {
     // FileNetworkPhysicalNameInformation reports the SMB redirector's actual
     // server/share, including a DFS referral's destination. A provider that
     // cannot report a physical name is not accepted.
@@ -87,12 +87,30 @@ fn physical_name(file: &File) -> Result<String, Error> {
     String::from_utf16(units).map_err(|_| Error::Invalid)
 }
 
+pub(super) fn open_checked(
+    parent: Option<&File>,
+    name: &str,
+    directory: bool,
+    expected: &str,
+    list: bool,
+    allow_delete: bool,
+) -> Result<File, Error> {
+    let file = open_at_with_listing(parent, name, directory, allow_delete, list)
+        .map_err(Error::from_io)?;
+    verify_physical(&physical_name(&file)?, expected, directory)?;
+    Ok(file)
+}
+
 pub(super) fn pin(path: &SharePath) -> Result<File, Error> {
     path.pin(query, |parent, name, directory, expected| {
         // Ancestors disallow delete sharing during traversal. The pinned leaf
         // itself can be renamed or removed without redirecting the open handle.
-        let file = open_at(parent, name, directory, !directory).map_err(Error::from_io)?;
-        verify_physical(&physical_name(&file)?, expected, directory)?;
-        Ok(file)
+        open_checked(parent, name, directory, expected, false, !directory)
+    })
+}
+
+pub(super) fn pin_folder(path: &SharePath, list: bool) -> Result<Vec<File>, Error> {
+    path.pin_chain(true, query, |parent, name, directory, expected, leaf| {
+        open_checked(parent, name, directory, expected, list && leaf, false)
     })
 }

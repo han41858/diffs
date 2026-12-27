@@ -22,7 +22,7 @@ fn below(key: &str, root: &str) -> bool {
 }
 
 fn open_root(side: &Side) -> io::Result<Dir> {
-    let dir = Dir::root(&side.root)?;
+    let dir = side.read.transfer_dir()?;
     if Some(&id(&dir.0)?) != side.identity.as_ref() {
         return Err(changed_error());
     }
@@ -45,13 +45,18 @@ fn check_distinct(pair: &[Side; 2]) -> io::Result<()> {
 
 fn parent(side: &Side, key: &str) -> io::Result<Dir> {
     validate(&side.root, key)?;
+    walk_parent(side, key, true)
+}
+
+fn walk_parent(side: &Side, key: &str, check_revision: bool) -> io::Result<Dir> {
     let mut dir = open_root(side)?;
     for (index, _) in key.match_indices('/') {
         let part = key[..index].rsplit('/').next().unwrap();
         let child = dir.child(part, false)?;
         if actual(&child.0, part)? != part
-            || side.directories.get(&key[..index]).and_then(Option::as_ref)
-                != Some(&directory_revision(&child)?)
+            || (check_revision
+                && side.directories.get(&key[..index]).and_then(Option::as_ref)
+                    != Some(&directory_revision(&child)?))
         {
             return Err(changed_error());
         }
@@ -102,6 +107,7 @@ impl Copies {
         action: impl FnOnce(&Path) -> Result<T, String>,
     ) -> Result<T, String> {
         let (pair, first) = self.entry_pair(baseline, roots)?;
+        super::require_local(pair)?;
         if side > 1 {
             return Err(STALE.into());
         }
@@ -171,12 +177,25 @@ impl Copies {
         key: &str,
         new_name: &str,
     ) -> Result<Renamed, String> {
-        let stale = STALE;
+        self.rename_with(baseline, roots, side, key, new_name, Dir::rename_entry)
+    }
+
+    fn rename_with(
+        &mut self,
+        baseline: &str,
+        roots: [&Path; 2],
+        side: usize,
+        key: &str,
+        new_name: &str,
+        apply: impl FnOnce(&Dir, &str, &str, bool, &str) -> io::Result<()>,
+    ) -> Result<Renamed, String> {
         let (pair, first) = self.entry_pair(baseline, roots)?;
         if side > 1 {
-            return Err(stale.into());
+            return Err(STALE.into());
         }
         let source = &pair[first ^ side];
+        let shared = pair.iter().any(|side| side.read.is_share());
+        validate(&source.root, key).map_err(describe_error)?;
         let (prefix, name) = key.rsplit_once('/').unwrap_or(("", key));
         if new_name.trim().is_empty() || new_name.contains(['/', '\\', '\0']) || new_name == name {
             return Err("같은 폴더 안에서 사용할 다른 이름을 입력하세요.".into());
@@ -192,12 +211,14 @@ impl Copies {
         .and_then(Option::as_deref)
         .ok_or("비교에서 확인한 파일이나 폴더만 이름을 변경할 수 있습니다.")?;
 
-        check_distinct(pair).map_err(describe_error)?;
+        if !shared {
+            check_distinct(pair).map_err(describe_error)?;
+        }
         if directory {
             // A deep edit need not alter the selected directory's own revision.
             for (entries, is_dir) in [(&source.entries, false), (&source.directories, true)] {
                 for (child, expected) in entries.iter().filter(|(child, _)| below(child, key)) {
-                    let expected = expected.as_deref().ok_or(stale)?;
+                    let expected = expected.as_deref().ok_or(STALE)?;
                     let dir = parent(source, child).map_err(describe_error)?;
                     let name = child.rsplit('/').next().unwrap();
                     dir.check_rename_source(name, is_dir, expected)
@@ -205,16 +226,48 @@ impl Copies {
                 }
             }
         }
+        // Recheck the mapping and pin both roots after a potentially long subtree check.
+        let _pins = super::pin_transfer(pair)?;
         let dir = parent(source, key).map_err(describe_error)?;
-        dir.rename_entry(name, new_name, directory, expected)
-            .map_err(describe_error)?;
-        let stored = (if directory {
-            dir.child(new_name, false).map(|dir| dir.0)
+        let identities = if shared {
+            let file = dir
+                .check_rename_source(name, directory, expected)
+                .map_err(describe_error)?;
+            Some((
+                id(&dir.0).map_err(describe_error)?,
+                id(&file).map_err(describe_error)?,
+            ))
         } else {
-            dir.file(new_name)
-        })
-        .and_then(|file| actual(&file, new_name))
-        .unwrap_or_else(|_| new_name.into());
+            None
+        };
+        if let Err(error) = apply(&dir, name, new_name, directory, expected) {
+            let reason = match (shared, error.kind()) {
+                (true, io::ErrorKind::AlreadyExists) => {
+                    return Err("이미 사용 중인 이름입니다.".into())
+                }
+                (true, io::ErrorKind::PermissionDenied) => {
+                    return Err("공유 폴더에서 이름을 변경할 권한이 없습니다.".into());
+                }
+                _ => describe_error(error),
+            };
+            return Err(if shared {
+                self.unconfirmed_rename(reason)
+            } else {
+                reason
+            });
+        }
+        let stored = if shared {
+            // No fallback spelling on a share: the published patch must confirm this name.
+            new_name.into()
+        } else {
+            (if directory {
+                dir.child(new_name, false).map(|dir| dir.0)
+            } else {
+                dir.file(new_name)
+            })
+            .and_then(|file| actual(&file, new_name))
+            .unwrap_or_else(|_| new_name.into())
+        };
         if stored == name {
             return Err("이 파일시스템에서는 요청한 이름으로 변경할 수 없습니다.".into());
         }
@@ -236,12 +289,162 @@ impl Copies {
         }
         // Invalidate old confirmations and retire only the precision generation,
         // retaining the compared pair for subsequent file operations.
-        self.comparisons.interrupt_for_transfer()?;
-        self.serial = self.serial.wrapping_add(1);
-        self.pending = None;
-        self.affected.clear();
-        self.published.clear();
-        let patch = self.refresh_paths(first, keys, true)?;
-        Ok(Renamed { path, patch })
+        let patch = (|| {
+            self.comparisons.interrupt_for_transfer()?;
+            self.serial = self.serial.wrapping_add(1);
+            self.pending = None;
+            self.trash = None;
+            self.affected.clear();
+            self.published.clear();
+            self.refresh_paths_checked(first, keys, true, |pair, patch| {
+                let Some((parent_id, source_id)) = &identities else {
+                    return Ok(());
+                };
+                if !patch.errors.is_empty() || patch.rows.iter().any(|row| row.error.is_some()) {
+                    return Err("변경된 공유 목록을 읽을 수 없습니다.".into());
+                }
+                let _pins = super::pin_transfer(pair)?;
+                let row = patch
+                    .rows
+                    .iter()
+                    .find(|row| row.path == path)
+                    .ok_or(STALE)?;
+                let expected = if directory {
+                    row.directory_revisions[side].as_deref()
+                } else {
+                    [&row.left, &row.right][side]
+                        .as_ref()
+                        .and_then(|info| info.revision.as_deref())
+                }
+                .ok_or(STALE)?;
+                let current =
+                    walk_parent(&pair[first ^ side], &path, false).map_err(describe_error)?;
+                let file = current
+                    .check_rename_source(new_name, directory, expected)
+                    .map_err(describe_error)?;
+                if id(&current.0).map_err(describe_error)? != *parent_id
+                    || id(&file).map_err(describe_error)? != *source_id
+                {
+                    return Err(STALE.into());
+                }
+                Ok(())
+            })
+        })();
+        match patch {
+            Ok(patch) => Ok(Renamed { path, patch }),
+            Err(reason) if shared => Err(self.unconfirmed_rename(reason)),
+            Err(reason) => Err(reason),
+        }
+    }
+
+    fn unconfirmed_rename(&mut self, reason: String) -> String {
+        // Retain the pinned roots for refresh, but require a new comparison before another rename.
+        self.reset_comparison();
+        let _ = self.comparisons.invalidate();
+        format!("공유 이름 변경 결과를 확인할 수 없습니다. 다시 시도하기 전에 새로 고침하세요. · {reason}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        sync::{Arc, Mutex},
+    };
+
+    #[test]
+    fn share_rename_verifies_the_result_and_never_repeats_an_uncertain_call() {
+        for scenario in [
+            "file",
+            "folder",
+            "collision",
+            "denied",
+            "remapped",
+            "lost",
+            "lost_after",
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().canonicalize().unwrap();
+            let (a, b) = (root.join("a"), root.join("b"));
+            fs::create_dir_all(a.join("parent/old-dir")).unwrap();
+            fs::create_dir(&b).unwrap();
+            fs::write(a.join("parent/old-dir/child"), b"child").unwrap();
+            fs::write(a.join("parent/old"), b"source").unwrap();
+            if scenario == "collision" {
+                fs::write(a.join("parent/new"), b"keep").unwrap();
+            }
+            let mut copies = Copies::default();
+            copies.compare(&a, &b).unwrap();
+            copies.baseline_id = Some("baseline".into());
+            let state = Arc::new(Mutex::new(None));
+            copies.pair.as_mut().unwrap()[0].read.simulated_share = Some(state.clone());
+            let roots = [b.as_path(), a.as_path()];
+            let key = if scenario == "folder" {
+                "parent/old-dir"
+            } else {
+                "parent/old"
+            };
+            if scenario == "remapped" {
+                *state.lock().unwrap() = Some(io::ErrorKind::InvalidData);
+            }
+            let mut calls = 0;
+            let result = copies.rename_with(
+                "baseline",
+                roots,
+                1,
+                key,
+                "new",
+                |dir, old, new, folder, rev| {
+                    calls += 1;
+                    match scenario {
+                        "denied" => return Err(io::ErrorKind::PermissionDenied.into()),
+                        "lost" => return Err(io::ErrorKind::ConnectionReset.into()),
+                        _ => dir.rename_entry(old, new, folder, rev)?,
+                    }
+                    if scenario == "lost_after" {
+                        *state.lock().unwrap() = Some(io::ErrorKind::ConnectionReset);
+                    }
+                    Ok(())
+                },
+            );
+            assert_eq!(calls, usize::from(scenario != "remapped"));
+            match scenario {
+                "file" | "folder" => {
+                    let renamed = result.unwrap();
+                    assert_eq!(renamed.path, "parent/new");
+                    assert!(renamed.patch.removed.iter().any(|path| path == key));
+                    assert!(renamed
+                        .patch
+                        .rows
+                        .iter()
+                        .any(|row| row.path == "parent" && row.right_dir_modified.is_some()));
+                    if scenario == "folder" {
+                        assert!(renamed
+                            .patch
+                            .rows
+                            .iter()
+                            .any(|row| row.path == "parent/new/child"));
+                    }
+                }
+                "lost" | "lost_after" => {
+                    assert!(result.err().unwrap().contains("결과를 확인할 수 없습니다"));
+                    *state.lock().unwrap() = None;
+                    assert!(copies
+                        .rename_with("baseline", roots, 1, key, "new", |_, _, _, _, _| {
+                            panic!("unexpected retry without a new comparison")
+                        })
+                        .is_err());
+                    assert_eq!(a.join("parent/new").exists(), scenario == "lost_after");
+                }
+                _ => {
+                    assert!(result.is_err());
+                    assert_eq!(fs::read(a.join(key)).unwrap(), b"source");
+                    if scenario == "collision" {
+                        assert_eq!(fs::read(a.join("parent/new")).unwrap(), b"keep");
+                    }
+                }
+            }
+        }
     }
 }

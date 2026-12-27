@@ -5,6 +5,7 @@ export type Source = {
   path: string;
   folder: boolean;
   pin?: string;
+  share?: boolean;
   files?: Map<string, File>;
 };
 type Info = { size: number; modified: number };
@@ -23,12 +24,13 @@ export type Row = {
 export const native = isTauri();
 
 export async function fromPath(path: string): Promise<Source> {
-  const selection = await invoke<boolean | { pin: string }>('directory', {
-    path,
-  });
-  return typeof selection === 'boolean'
-    ? { path, folder: selection }
-    : { path, folder: false, pin: selection.pin };
+  const selection = await invoke<boolean | { pin: string } | { folder: true }>(
+    'directory',
+    { path },
+  );
+  if (typeof selection === 'boolean') return { path, folder: selection };
+  if ('folder' in selection) return { path, folder: true, share: true };
+  return { path, folder: false, pin: selection.pin };
 }
 
 export function fromFiles(files: File[], folder: boolean): Source {
@@ -243,9 +245,14 @@ export async function startComparison(
   right: Source,
   replacementSide?: 0 | 1,
   initial?: InitialComparison,
+  refresh = false,
 ): Promise<ComparisonResult> {
   if (!left.files || !right.files) {
-    const roots = { left: left.path, right: right.path };
+    const roots = {
+      left: left.path,
+      right: right.path,
+      ...(refresh ? { refresh } : {}),
+    };
     if (replacementSide !== undefined)
       return invoke('replace_comparison', {
         ...roots,

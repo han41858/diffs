@@ -48,6 +48,7 @@ const conflict = (item: Choice) => item.exists && !item.directory;
 export default function CopyTools({
   selection,
   renameCommand,
+  trashUnavailable,
   targets,
   recursive,
   filtering,
@@ -65,6 +66,7 @@ export default function CopyTools({
 }: {
   selection: Selection;
   renameCommand: MenuCommand;
+  trashUnavailable: boolean;
   targets: string[];
   recursive: boolean;
   filtering: boolean;
@@ -270,7 +272,7 @@ export default function CopyTools({
         targets={targets}
         selected={selectedCount}
         filtering={filtering}
-        disabled={blocked || !folderShortcutPlatform}
+        disabled={blocked || trashUnavailable || !folderShortcutPlatform}
         lock={onPrepareChange}
         clear={clear}
         refresh={refresh}
@@ -332,18 +334,20 @@ export default function CopyTools({
               >
                 이름 변경
               </button>
-              <button
-                type="button"
-                disabled={!selectedCount || trash.disabled}
-                title={folderCommandTitle(
-                  '휴지통으로 이동',
-                  'trash',
-                  !selectedCount || trash.disabled,
-                )}
-                onClick={trash.run}
-              >
-                휴지통으로 이동
-              </button>
+              {!trashUnavailable && (
+                <button
+                  type="button"
+                  disabled={!selectedCount || trash.disabled}
+                  title={folderCommandTitle(
+                    '휴지통으로 이동',
+                    'trash',
+                    !selectedCount || trash.disabled,
+                  )}
+                  onClick={trash.run}
+                >
+                  휴지통으로 이동
+                </button>
+              )}
             </div>
             {renderMenu({
               copy: { disabled: cannotTransfer, run: () => start('복사') },

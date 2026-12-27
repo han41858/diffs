@@ -1,10 +1,8 @@
 //! Plan directories independently of file overwrite approval. Only planned paths
 //! are created, and source cleanup uses a non-recursive remove on a checked entry.
 use super::{actual, changed_error, directory_revision, id, metadata::Created, validate, Dir};
-use std::{
-    io::{self, ErrorKind},
-    path::Path,
-};
+use crate::scan::ReadRoot;
+use std::io::{self, ErrorKind};
 
 pub(super) struct Folder {
     pub path: String,
@@ -21,8 +19,8 @@ fn split(key: &str) -> (&str, &str) {
 
 // Open each component without following links. Keep the final parent pinned
 // for mkdir/rmdir and compare the complete chain, not just the leaf identity.
-fn open(root: &Path, key: &str) -> io::Result<(Dir, Vec<String>)> {
-    let mut dir = Dir::root(root)?;
+fn open(root: &ReadRoot, key: &str) -> io::Result<(Dir, Vec<String>)> {
+    let mut dir = root.transfer_dir()?;
     let mut ids = vec![id(&dir.0)?];
     for part in key.split('/').filter(|part| !part.is_empty()) {
         dir = dir.child(part, false)?;
@@ -35,11 +33,11 @@ fn open(root: &Path, key: &str) -> io::Result<(Dir, Vec<String>)> {
 }
 
 impl Folder {
-    pub fn inspect(from: &Path, to: &Path, key: &str) -> io::Result<Self> {
-        validate(from, key)?;
-        validate(to, key)?;
+    pub fn inspect(from: &ReadRoot, to: &ReadRoot, key: &str) -> io::Result<Self> {
+        validate(&from.path, key)?;
+        validate(&to.path, key)?;
         let (source, source_ids) = open(from, key)?;
-        let mut dest = Some(Dir::root(to)?);
+        let mut dest = Some(to.transfer_dir()?);
         let mut target_ids = vec![id(&dest.as_ref().unwrap().0)?];
         let mut target = Vec::new();
         for part in key.split('/') {
@@ -74,7 +72,7 @@ impl Folder {
         })
     }
 
-    fn target_parent<'a>(&'a self, to: &Path, created: &Created) -> io::Result<(Dir, &'a str)> {
+    fn target_parent<'a>(&'a self, to: &ReadRoot, created: &Created) -> io::Result<(Dir, &'a str)> {
         let (key, name) = split(&self.target);
         let (dir, ids) = open(to, key)?;
         for (index, identity) in ids.iter().enumerate() {
@@ -92,7 +90,7 @@ impl Folder {
         Ok((dir, name))
     }
 
-    fn verify_target(&self, parent: &Dir, name: &str, created: &Created) -> io::Result<()> {
+    fn verify_target(&self, parent: &Dir, name: &str, created: &Created) -> io::Result<Dir> {
         let dir = parent.child(name, false)?;
         let identity = id(&dir.0)?;
         let valid = if self.target_revision.is_some() {
@@ -103,20 +101,20 @@ impl Folder {
         if !valid || actual(&dir.0, name)? != name {
             return Err(changed_error());
         }
-        Ok(())
+        Ok(dir)
     }
 
-    pub fn apply(&self, from: &Path, to: &Path, created: &mut Created) -> io::Result<bool> {
+    pub fn apply(&self, from: &ReadRoot, to: &ReadRoot, created: &mut Created) -> io::Result<bool> {
         let (source, ids) = open(from, &self.path)?;
         if ids != self.source_ids || directory_revision(&source)? != self.source_revision {
             return Err(changed_error());
         }
         // Create missing ancestors as well (e.g. a nested empty folder selected alone).
-        let mut dest = Dir::root(to)?;
+        let mut dest = to.transfer_dir()?;
         if Some(&id(&dest.0)?) != self.target_ids.first() {
             return Err(changed_error());
         }
-        let mut src = Dir::root(from)?;
+        let mut src = from.transfer_dir()?;
         if Some(&id(&src.0)?) != self.source_ids.first() {
             return Err(changed_error());
         }
@@ -171,9 +169,14 @@ impl Folder {
         Ok(new_leaf)
     }
 
-    pub fn remove_source(&self, from: &Path, to: &Path, created: &Created) -> io::Result<()> {
+    pub fn remove_source(
+        &self,
+        from: &ReadRoot,
+        to: &ReadRoot,
+        created: &Created,
+    ) -> io::Result<()> {
         let (dest, name) = self.target_parent(to, created)?;
-        self.verify_target(&dest, name, created)?;
+        let _pinned_target = self.verify_target(&dest, name, created)?;
         let (parent, name) = split(&self.path);
         let (source, ids) = open(from, parent)?;
         if ids != self.source_ids[..self.source_ids.len() - 1] {
