@@ -2429,6 +2429,7 @@ async function testFolderRowIdentity(browser) {
       ({ rows, replacement, stable, pending }) => {
         const roots = ['/left', '/right'];
         const mock = (window.rowIdMock = {});
+        Object.defineProperty(navigator, 'platform', { value: 'Win32' });
         window.isTauri = true;
         window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
         window.__TAURI_INTERNALS__ = {
