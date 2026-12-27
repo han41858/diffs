@@ -6,6 +6,8 @@ export type Entry = Row & {
   folder: boolean;
   waiting: number;
   structureChanged: boolean;
+  descendantStructureChanged: boolean;
+  contentChanged: boolean;
   folderBytes?: Partial<Record<TreeSort['side'], number | null>>;
   children: Entry[];
 };
@@ -40,6 +42,42 @@ function hasStructureChange(row: Row) {
   return left ? row.status === 'left' : row.status === 'right';
 }
 
+export function isCommonFolder(row: Row) {
+  return Boolean(row.left_dir && row.right_dir);
+}
+
+function hasContentChange(row: Row) {
+  return (
+    row.status === 'changed' &&
+    !row.left_dir &&
+    !row.right_dir &&
+    !!row.left &&
+    !!row.right &&
+    !row.metadata_incomplete?.some(Boolean)
+  );
+}
+
+function summarizeFolder(node: Entry, partial = false) {
+  let childError = false;
+  let childDifference = false;
+  for (const child of node.children) {
+    node.waiting += child.waiting;
+    node.descendantStructureChanged ||=
+      child.structureChanged || child.descendantStructureChanged;
+    node.contentChanged ||= child.contentChanged;
+    childError ||= child.status === 'error';
+    childDifference ||= child.status !== 'same' && child.status !== 'pending';
+  }
+  if (childError) node.status = 'error';
+  else if (partial) {
+    if (node.status !== 'error' && !node.structureChanged)
+      node.status = 'pending';
+  } else if (node.status === 'same') {
+    if (childDifference) node.status = 'changed';
+    else if (node.waiting) node.status = 'pending';
+  }
+}
+
 export function buildTree(
   rows: Row[],
   sort?: TreeSort,
@@ -57,6 +95,8 @@ export function buildTree(
       folder: !!(row.left_dir || row.right_dir),
       waiting: row.status === 'pending' ? 1 : 0,
       structureChanged: !failedPaths.has(row.path) && hasStructureChange(row),
+      descendantStructureChanged: false,
+      contentChanged: !failedPaths.has(row.path) && hasContentChange(row),
       children: [],
     });
   }
@@ -108,7 +148,7 @@ export function buildTree(
     for (const node of group) {
       const children = summarize(node.children);
       if (partial) {
-        if (node.folder) node.status = 'pending';
+        if (node.folder) summarizeFolder(node, true);
         continue;
       }
       for (const side of sides) {
@@ -137,22 +177,7 @@ export function buildTree(
           totals[index] = Number.isSafeInteger(sum) ? sum : null;
         }
       }
-      if (!node.folder) continue;
-      node.waiting += node.children.reduce(
-        (sum, child) => sum + child.waiting,
-        0,
-      );
-      if (node.children.some((child) => child.status === 'error')) {
-        node.status = 'error';
-      } else if (node.status === 'same') {
-        if (
-          node.children.some(
-            ({ status }) => status !== 'same' && status !== 'pending',
-          )
-        )
-          node.status = 'changed';
-        else if (node.waiting) node.status = 'pending';
-      }
+      if (node.folder) summarizeFolder(node);
     }
     group.sort(compareSiblings);
     return totals;
@@ -166,8 +191,15 @@ export function filterTree(
   matches: (row: Entry) => boolean,
   canMatchOnItsOwn?: (node: Entry) => boolean,
   cache?: WeakMap<Entry[], Entry[]>,
+  opensScope?: (node: Entry) => boolean,
 ): Entry[] {
-  const work = filterTreeSteps(nodes, matches, canMatchOnItsOwn, cache);
+  const work = filterTreeSteps(
+    nodes,
+    matches,
+    canMatchOnItsOwn,
+    cache,
+    opensScope,
+  );
   for (let step = work.next(); ; step = work.next()) {
     if (step.done) return step.value;
   }
@@ -178,20 +210,26 @@ export function* filterTreeSteps(
   matches: (row: Entry) => boolean,
   canMatchOnItsOwn: (node: Entry) => boolean = () => false,
   cache?: WeakMap<Entry[], Entry[]>,
+  opensScope?: (node: Entry) => boolean,
 ): Generator<void, Entry[]> {
   let operations = 0;
-  function* project(node: Entry): Generator<void, Entry | undefined> {
+  function* project(
+    node: Entry,
+    inScope: boolean,
+  ): Generator<void, Entry | undefined> {
     const children = node.children.length
-      ? yield* visit(node.children)
+      ? yield* visit(node.children, inScope || !!opensScope?.(node))
       : node.children;
     if (
       children.length ||
-      ((!node.children.length || node.error || canMatchOnItsOwn(node)) &&
+      (inScope &&
+        (!node.children.length || node.error || canMatchOnItsOwn(node)) &&
         matches(node))
     )
       return children === node.children ? node : { ...node, children };
   }
-  function* visit(group: Entry[]): Generator<void, Entry[]> {
+  function* visit(group: Entry[], inScope: boolean): Generator<void, Entry[]> {
+    // Scope depends on ancestor metadata, which verdict deltas do not change.
     const cached = cache?.get(group);
     if (cached) return cached;
     const delta = deltas.get(group);
@@ -201,7 +239,7 @@ export function* filterTreeSteps(
       let result = base;
       for (const index of delta.indices) {
         const node = group[index];
-        const value = yield* project(node);
+        const value = yield* project(node, inScope);
         let lo = 0,
           hi = result.length;
         while (lo < hi) {
@@ -222,14 +260,14 @@ export function* filterTreeSteps(
     const result: Entry[] = [];
     for (const node of group) {
       if (++operations % 256 === 0) yield;
-      const value = yield* project(node);
+      const value = yield* project(node, inScope);
       if (value) result.push(value);
       if (++operations % 256 === 0) yield;
     }
     cache?.set(group, result);
     return result;
   }
-  return yield* visit(nodes);
+  return yield* visit(nodes, !opensScope);
 }
 
 export function visibleRows(
@@ -350,7 +388,13 @@ function updateGroup(
     const node = group[i];
     const { row, route } = bucket[0];
     if (route.length === depth + 1) {
-      next[i] = { ...node, status: row.status, error: row.error, waiting: 0 };
+      next[i] = {
+        ...node,
+        status: row.status,
+        error: row.error,
+        waiting: 0,
+        contentChanged: hasContentChange(row),
+      };
       continue;
     }
     const children = updateGroup(node.children, bucket, depth + 1);
@@ -362,7 +406,9 @@ function updateGroup(
       if (bucket.some((u) => u.row.status !== 'same')) status = 'changed';
       else if (!waiting) status = 'same';
     }
-    next[i] = { ...node, children, waiting, status };
+    const contentChanged =
+      node.contentChanged || bucket.some(({ row }) => hasContentChange(row));
+    next[i] = { ...node, children, waiting, status, contentChanged };
   }
   const order =
     deltas.get(group)?.order ?? new Map(group.map((node, i) => [node.path, i]));

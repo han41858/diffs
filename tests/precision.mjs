@@ -345,9 +345,12 @@ export async function testProgressiveComparison(browser) {
     await assertRowStatus(row('one.txt'), '왼쪽에만');
     assert.deepEqual(await sizes(), ['3 B', '5 B']);
     await filter(/구성 다름/);
+    await assertRowStatus(row('group'), '구성 다름 · 하위 정밀 비교 대기 1개');
     assert.equal(await row('group/scanned.txt').count(), 1);
     assert.equal(await row('group/nested.txt').count(), 0);
     assert.equal(await row('a00.txt').count(), 0);
+    assert.equal(await row('one.txt').count(), 0);
+    await filter(/왼쪽에만/);
     await row('one.txt').locator('button.left').click();
     await page.getByRole('button', { name: '오른쪽으로 복사' }).click();
     await page.waitForFunction(() => window.precisionMock.preparing);
@@ -398,6 +401,8 @@ export async function testProgressiveComparison(browser) {
       .filter({ hasText: /정밀 비교 완료 · 차이 \d+개 · \d+\.\d초 소요/ })
       .waitFor();
     await assertStatusLayout();
+    await filter(/구성 다름/);
+    await assertRowStatus(row('group'), '구성 및 내용 다름');
     assert.equal(await row('one.txt').count(), 0);
     assert.equal(await row('group/scanned.txt').count(), 1);
     assert.equal(await row('group/copied.txt').count(), 0);
@@ -463,8 +468,14 @@ export async function testProgressiveComparison(browser) {
 }
 
 export async function testVerdictWork() {
-  const { applyVerdicts, buildTree, filterTree, snapshot, treeBuilder } =
-    await loadTreeModule('tree');
+  const {
+    applyVerdicts,
+    buildTree,
+    filterTree,
+    isCommonFolder,
+    snapshot,
+    treeBuilder,
+  } = await loadTreeModule('tree');
   const meta = { size: 10, modified: 8 };
   const folder = (path) => ({
     path,
@@ -482,6 +493,8 @@ export async function testVerdictWork() {
       status: 'pending',
     })),
   ]).flat();
+  rows.push({ path: 'd0/sub/only', left: meta, status: 'left' });
+  rows.push({ path: 'outside', left: meta, status: 'left' });
   const order = { side: 'left', column: 'size', descending: true };
   const build = treeBuilder(order, new Set(), false);
   let tree = build(rows);
@@ -501,6 +514,9 @@ export async function testVerdictWork() {
         : mode === 'diff'
           ? ['pending', 'changed'].includes(node.status)
           : mode === node.status;
+    const structure = mode === 'structure';
+    const canMatchOnItsOwn = structure ? () => true : undefined;
+    const scope = structure ? isCommonFolder : undefined;
     const select = (group) =>
       filterTree(
         group,
@@ -508,16 +524,39 @@ export async function testVerdictWork() {
           calls++;
           return match(node);
         },
-        undefined,
+        canMatchOnItsOwn,
         cache,
+        scope,
       );
     const initial = select(tree);
+    if (structure) {
+      assert.deepEqual(
+        initial.map(({ path }) => path),
+        ['d0'],
+      );
+      const [sub] = initial[0].children;
+      assert.equal(sub.path, 'd0/sub');
+      assert.deepEqual(
+        sub.children.map(({ path }) => path),
+        ['d0/sub/only'],
+      );
+      assert.equal(initial[0].descendantStructureChanged, true);
+      assert.equal(initial[0].contentChanged, false);
+    }
     return (expected) => {
       calls = 0;
       const actual = select(tree);
       assert.ok(calls <= 3);
-      if (mode === 'structure') assert.equal(actual, initial);
-      assert.deepEqual(actual, filterTree(expected, match));
+      if (structure) {
+        assert.equal(
+          actual[0].children[0].children,
+          initial[0].children[0].children,
+        );
+      }
+      assert.deepEqual(
+        actual,
+        filterTree(expected, match, canMatchOnItsOwn, undefined, scope),
+      );
     };
   });
   for (const batch of [[2], [3, 4, 5], [6, 7]]) {

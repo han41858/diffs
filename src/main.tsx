@@ -58,7 +58,7 @@ import RenameTools, {
 } from './RenameTools';
 import FolderPath from './FolderPath';
 import ComparisonRow from './ComparisonRow';
-import StatusIcon, { statusLabels } from './StatusIcon';
+import StatusIcon, { comparisonStatus, statusLabels } from './StatusIcon';
 import { PrecisionQueue, viewportRows, type PrecisionView } from './precision';
 import { capacity, spaceLabel } from './TransferProgress';
 import ImageView from './ImageView';
@@ -1273,6 +1273,7 @@ function Listing({
           >
             {indices.map((index) => {
               const row = visible.at(index)!;
+              const displayStatus = comparisonStatus(row, partial);
               const opened = currentProjection.expanded(row.path);
               const left = swapped ? 'right' : 'left';
               const right = swapped ? 'left' : 'right';
@@ -1299,7 +1300,7 @@ function Listing({
                     depth={row.depth}
                     folder={row.folder}
                     expanded={row.children.length ? opened : undefined}
-                    status={swapped ? opposite(row.status) : row.status}
+                    status={swapped ? opposite(displayStatus) : displayStatus}
                     error={row.error}
                     waiting={row.waiting}
                     partial={partial && (row.folder || selectable)}

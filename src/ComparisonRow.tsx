@@ -1,8 +1,11 @@
 import { FileTypeIcon } from './file-type-icons';
 import { memo, type RefObject } from 'react';
 import { ChevronDown, ChevronRight, Folder, FolderOpen } from 'lucide-react';
-import { native, type Row } from './files';
-import StatusIcon, { statusLabels } from './StatusIcon';
+import { native } from './files';
+import StatusIcon, {
+  comparisonStatusLabel,
+  type ComparisonStatus,
+} from './StatusIcon';
 import { capacity } from './TransferProgress';
 
 type Side = 'left' | 'right';
@@ -33,7 +36,7 @@ type Props = {
   depth: number;
   folder: boolean;
   expanded: boolean | undefined;
-  status: Row['status'];
+  status: ComparisonStatus;
   error: string | undefined;
   waiting: number;
   partial: boolean;
@@ -103,11 +106,11 @@ export default memo(function ComparisonRow({
     : '정밀 비교 대기';
   const statusId = `${id}-status`;
   const statusLabel =
-    partial && folder
-      ? '폴더 상태 집계 대기'
-      : status === 'pending'
-        ? (!waiting && error) || pendingLabel
-        : `${error || statusLabels[status]}${waiting ? ` · ${pendingLabel}` : ''}`;
+    status === 'pending'
+      ? partial && folder
+        ? '폴더 상태 집계 대기'
+        : (!waiting && error) || pendingLabel
+      : `${error || comparisonStatusLabel(status)}${waiting ? ` · ${pendingLabel}` : ''}`;
 
   function renderCell(
     side: Side,

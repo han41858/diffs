@@ -385,15 +385,18 @@ export async function testFolderRefresh(browser) {
         });
         stale.resolve(rows);
       }, initial);
+      const received = initial.filter(
+        ({ path }) => path !== 'src/unreadable.ts',
+      );
       await report({
         phase: 'metadata',
-        completed: initial.length,
+        completed: received.length,
         total: initial.length + 1,
-        rows: initial,
+        rows: received,
       });
       await row('src').waitFor();
       assert.equal(await row('stale').count(), 0);
-      await assertRowStatus(row('src'), '폴더 상태 집계 대기');
+      await assertRowStatus(row('src'), '구성 및 내용 다름');
       assert.equal(
         await row('src').locator('abbr[title="폴더 크기 집계 대기"]').count(),
         2,
@@ -436,10 +439,14 @@ export async function testFolderRefresh(browser) {
         phase: 'metadata',
         completed: initial.length + 1,
         total: initial.length + 1,
-        rows: [file('src/a.ts')],
+        rows: [
+          file('src/a.ts'),
+          initial.find(({ path }) => path === 'src/unreadable.ts'),
+        ],
       });
       await statusText(/100%$/).waitFor();
       await row('src/a.ts').waitFor({ state: 'attached' });
+      await assertRowStatus(row('src'), '오류');
       assert.ok(Math.abs((await sample.boundingBox()).y - sampleY) < 1);
       assert.equal(await focusPath(), 'src/filler-20.ts');
       assert.equal(await row('src/n.md').count(), 0);

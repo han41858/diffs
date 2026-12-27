@@ -292,6 +292,8 @@ button:not(.row, .zone-trigger, [data-source]):hover {
 .row.right > .comparison-status {
   color: var(--ink);
 }
+.row.structure > .comparison-status,
+.row.structure-and-content > .comparison-status,
 .row.changed > .comparison-status {
   background: #fff3e6;
   color: var(--orange-ink);
