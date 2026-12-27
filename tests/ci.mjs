@@ -102,13 +102,33 @@ assert.deepEqual(policy.edits.extensions, [
   '.rs',
   '.md',
 ]);
-assert.deepEqual(policy.edits.extraFiles, [
-  'tests/browser.mjs',
-  'tests/copy.mjs',
-]);
+const scenarios = [
+  'copy.mjs',
+  'drop-pairs.mjs',
+  'folder.mjs',
+  'folder-filter.mjs',
+  'folder-path.mjs',
+  'folder-refresh.mjs',
+  'folder-rows.mjs',
+  'image.mjs',
+  'precision.mjs',
+  'shortcuts.mjs',
+  'text.mjs',
+];
+assert.deepEqual(
+  policy.edits.extraFiles,
+  scenarios.map((file) => 'tests/' + file),
+);
+assert.equal(policy.limits.turns, 20);
+assert.equal(policy.limits.requests, 55);
+assert.equal(policy.limits.reviewTurns, 10);
+assert.deepEqual(
+  policy.checks.map((check) => check.name),
+  ['syntax', 'unit'],
+);
 assert.deepEqual(policy.edits.existingOnly, ['tests/']);
 assert.deepEqual(policy.edits.patterns, {
-  'tests/': ['browser.mjs', 'copy.mjs'],
+  'tests/': scenarios,
   'src-tauri/tests/': ['*.rs'],
 });
 assert.equal(policy.edits.excludeHidden, true);

@@ -33,6 +33,8 @@ test('확인된 단일 영역에서만 무관한 앱 검사를 생략한다', ()
   for (const [paths, expected] of [
     [['README.md', 'AGENTS.md', 'docs/ci-release.md'], docs],
     [['src/main.tsx', 'src/style.css', 'tests/browser.mjs'], ui],
+    [['tests/folder-filter.mjs', 'tests/precision.mjs', 'tests/copy.mjs'], ui],
+    [['tests/unknown.mjs'], full],
     [['src-tauri/src/lib.rs', 'src-tauri/tests/compare.rs'], rust],
     [['src/tree.ts', 'docs/example.md'], full],
     [['src-tauri/src/removed.rs', 'docs/renamed.md'], full],

@@ -8,47 +8,46 @@
   "dependencies": {
     "body": true,
     "githubCompletion": true,
-    "previousBases": [
-      "main"
-    ]
+    "previousBases": ["main"]
   },
   "edits": {
-    "extensions": [
-      ".ts",
-      ".tsx",
-      ".css",
-      ".rs",
-      ".md"
-    ],
+    "extensions": [".ts", ".tsx", ".css", ".rs", ".md"],
     "extraFiles": [
-      "tests/browser.mjs",
-      "tests/copy.mjs"
+      "tests/copy.mjs",
+      "tests/drop-pairs.mjs",
+      "tests/folder.mjs",
+      "tests/folder-filter.mjs",
+      "tests/folder-path.mjs",
+      "tests/folder-refresh.mjs",
+      "tests/folder-rows.mjs",
+      "tests/image.mjs",
+      "tests/precision.mjs",
+      "tests/shortcuts.mjs",
+      "tests/text.mjs"
     ],
     "patterns": {
       "tests/": [
-        "browser.mjs",
-        "copy.mjs"
+        "copy.mjs",
+        "drop-pairs.mjs",
+        "folder.mjs",
+        "folder-filter.mjs",
+        "folder-path.mjs",
+        "folder-refresh.mjs",
+        "folder-rows.mjs",
+        "image.mjs",
+        "precision.mjs",
+        "shortcuts.mjs",
+        "text.mjs"
       ],
-      "src-tauri/tests/": [
-        "*.rs"
-      ]
+      "src-tauri/tests/": ["*.rs"]
     },
-    "existingOnly": [
-      "tests/"
-    ],
+    "existingOnly": ["tests/"],
     "excludeHidden": true,
-    "excludePatterns": [
-      "*.config",
-      "*.config.*",
-      "tsconfig.*",
-      "jsconfig.*"
-    ],
+    "excludePatterns": ["*.config", "*.config.*", "tsconfig.*", "jsconfig.*"],
     "strictNames": true,
     "maxPathLength": 250
   },
-  "reviewReadOnly": [
-    "tests/tree.test.mjs"
-  ],
+  "reviewReadOnly": ["tests/tree.test.mjs"],
   "allow": [
     "src/",
     "src-tauri/src/",
@@ -87,10 +86,7 @@
   ],
   "ci": {
     "workflow": "ci.yml",
-    "jobs": [
-      "화면 빌드 및 브라우저 테스트",
-      "Rust 테스트 및 macOS 앱 검사"
-    ]
+    "jobs": ["화면 빌드 및 브라우저 테스트", "Rust 테스트 및 macOS 앱 검사"]
   },
   "sequential": true,
   "limits": {

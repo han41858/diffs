@@ -51,7 +51,7 @@ Windows 테스트가 실패하면 프리뷰를 생성하지 않으며 필수 검
 | 변경 범위 | UI 빌드·브라우저 | Rust 포맷·Windows 및 macOS 테스트와 컴파일 |
 | --- | --- | --- |
 | `README.md`, `AGENTS.md`, `docs/` 바로 아래의 일반 Markdown 문서만 | 생략 | 생략 |
-| `src/`의 TypeScript·TSX·CSS 또는 `tests/browser.mjs`만 | 실행 | 생략 |
+| `src/`의 TypeScript·TSX·CSS 또는 브라우저 실행기·공통 도우미·[허용된 시나리오](../.github/ai-development.json)만 | 실행 | 생략 |
 | `src-tauri/src/`와 `src-tauri/tests/`의 Rust 소스만 | 생략 | 실행 |
 | 혼합 변경, 워크플로, 룰셋, 의존성 등 그 밖의 경로 | 실행 | 실행 |
 
