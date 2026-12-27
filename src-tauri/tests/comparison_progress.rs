@@ -1,6 +1,7 @@
-use diffs::comparison::{CompareRequest, ComparisonPhase::*};
+use diffs::comparison::{CompareRequest, ComparisonPhase::*, ScanSide};
 use diffs::copy::Copies;
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -21,11 +22,11 @@ fn begin(copies: &Mutex<Copies>) -> CompareRequest {
 }
 
 #[test]
-fn reports_batched_counts_and_keeps_legacy_rows() {
+fn reports_batched_discoveries_and_keeps_legacy_rows() {
     let temp = tempdir().unwrap();
     let [left, right] = folders(temp.path());
     for root in [&left, &right] {
-        fs::create_dir(root.join("nested")).unwrap();
+        fs::create_dir_all(root.join("nested/empty")).unwrap();
     }
     for index in 0..129 {
         fs::write(left.join(format!("nested/item-{index}")), b"test").unwrap();
@@ -67,32 +68,71 @@ fn reports_batched_counts_and_keeps_legacy_rows() {
         })
         .unwrap();
     assert_eq!(result.id, id);
-    assert_eq!(result.rows.len(), 257);
+    assert_eq!(result.rows.len(), 258);
     assert_eq!(format!("{:?}", streamed), format!("{:?}", result.rows));
     assert_eq!(format!("{:?}", result.rows), format!("{:?}", legacy.rows));
-    assert_eq!(phases[..2], [Started, Scanning { left: 0, right: 0 }]);
+    assert_eq!(
+        phases[..2],
+        [
+            Started,
+            Scanning {
+                left: 0,
+                right: 0,
+                entries: Vec::new(),
+            },
+        ]
+    );
+    let metadata_start = phases
+        .iter()
+        .position(|phase| matches!(phase, Metadata { .. }))
+        .unwrap();
     let mut previous = [0, 0];
-    let mut updates = [Vec::new(), Vec::new()];
-    for phase in &phases[2..5] {
-        let Scanning { left, right } = *phase else {
+    let mut batches = [Vec::new(), Vec::new()];
+    let mut discovered = [BTreeMap::new(), BTreeMap::new()];
+    for phase in &phases[2..metadata_start] {
+        let Scanning {
+            left,
+            right,
+            entries,
+        } = phase
+        else {
             panic!("expected a scanning update, got {phase:?}");
         };
-        let counts = [left, right];
-        assert_ne!(counts, previous);
-        for side in 0..2 {
-            assert!(counts[side] >= previous[side]);
-            if counts[side] != previous[side] {
-                updates[side].push(counts[side]);
-            }
+        let side = entries[0].side;
+        let index = usize::from(side == ScanSide::Right);
+        let counts = [*left, *right];
+        assert_eq!(counts[1 - index], previous[1 - index]);
+        assert_eq!(
+            counts[index],
+            previous[index] + entries.iter().filter(|entry| !entry.directory).count()
+        );
+        batches[index].push(entries.len());
+        for entry in entries {
+            assert_eq!(entry.side, side);
+            assert!(discovered[index]
+                .insert(entry.path.as_str(), entry.directory)
+                .is_none());
         }
         previous = counts;
     }
-    assert_eq!(updates, [vec![128, 129], vec![128]]);
+    assert_eq!(previous, [129, 128]);
+    assert_eq!(batches, [vec![1, 128, 2], vec![1, 128, 1]]);
+    for entries in &discovered {
+        assert!(entries["nested"]);
+        assert!(entries["nested/empty"]);
+        assert!(!entries["nested/item-0"]);
+    }
+    for index in 0..129 {
+        assert!(!discovered[0][format!("nested/item-{index}").as_str()]);
+    }
+    for index in 0..127 {
+        assert!(!discovered[1][format!("right-only-{index}").as_str()]);
+    }
     assert_eq!(
-        phases[5..],
-        [0, 128, 256, 257].map(|completed| Metadata {
+        phases[metadata_start..],
+        [0, 128, 256, 258].map(|completed| Metadata {
             completed,
-            total: 257,
+            total: 258,
         })
     );
 }
@@ -113,7 +153,11 @@ fn empty_roots_report_both_stages() {
         phases,
         [
             Started,
-            Scanning { left: 0, right: 0 },
+            Scanning {
+                left: 0,
+                right: 0,
+                entries: Vec::new(),
+            },
             Metadata {
                 completed: 0,
                 total: 0,
@@ -134,8 +178,9 @@ fn cancellation_stops_initial_work_without_publishing_and_allows_restart() {
     for target in [
         Started,
         Scanning {
-            left: 128,
+            left: 0,
             right: 0,
+            entries: Vec::new(),
         },
         Metadata {
             completed: 128,
@@ -150,18 +195,18 @@ fn cancellation_stops_initial_work_without_publishing_and_allows_restart() {
         let sessions = copies.lock().unwrap().comparisons();
         let request = begin(&copies);
         let old_id = request.id();
-        let reached = |phase| match (target, phase) {
-            (Scanning { left: expected, .. }, Scanning { left, .. }) => left == expected,
-            _ => phase == target,
+        let reached = |phase: &_| match (&target, phase) {
+            (Scanning { .. }, Scanning { entries, .. }) => !entries.is_empty(),
+            _ => phase == &target,
         };
         let mut last = None;
         let cancelled = request.run_with_progress(&copies, &left, &right, true, |event| {
-            last = Some(event.phase);
-            if reached(event.phase) {
+            if reached(&event.phase) {
                 sessions.cancel(&event.id).unwrap();
             }
+            last = Some(event.phase);
         });
-        assert!(last.is_some_and(reached));
+        assert!(last.as_ref().is_some_and(reached));
         assert!(cancelled.is_err());
         assert!(sessions.resolve(&old_id, "item-0").is_err());
         assert!(copies

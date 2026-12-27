@@ -238,11 +238,14 @@ pub fn compare(left: &Path, right: &Path) -> Result<Vec<Row>, String> {
 fn metadata_rows(
     roots: &[scan::ReadRoot; 2],
     checkpoint: &(impl Fn() -> io::Result<()> + Sync),
-    mut progress: impl FnMut(comparison::ComparisonPhase, &[Row]),
+    mut progress: Option<&mut comparison::ProgressReport<'_>>,
 ) -> Result<Vec<Row>, String> {
     use comparison::ComparisonPhase::Metadata;
 
-    let scans = scan::scan_prepared(roots, checkpoint, |phase| progress(phase, &[]))?;
+    let scan_progress = progress
+        .as_mut()
+        .map(|report| move |phase| report(phase, &[]));
+    let scans = scan::scan_prepared(roots, checkpoint, scan_progress)?;
     let [left, right] = scans.each_ref().map(|(inventory, _)| inventory);
     let mut paths = BTreeSet::new();
     for key in left
@@ -256,13 +259,15 @@ fn metadata_rows(
     }
     checkpoint().map_err(|e| e.to_string())?;
     let total = paths.len();
-    progress(
-        Metadata {
-            completed: 0,
-            total,
-        },
-        &[],
-    );
+    if let Some(report) = &mut progress {
+        report(
+            Metadata {
+                completed: 0,
+                total,
+            },
+            &[],
+        );
+    }
     let mut rows = Vec::with_capacity(total);
     let mut batch_start = 0;
     paths
@@ -323,7 +328,9 @@ fn metadata_rows(
             let completed = index + 1;
             if completed % PROGRESS_BATCH == 0 || completed == total {
                 checkpoint().map_err(|e| e.to_string())?;
-                progress(Metadata { completed, total }, &rows[batch_start..]);
+                if let Some(report) = &mut progress {
+                    report(Metadata { completed, total }, &rows[batch_start..]);
+                }
                 batch_start = completed;
             }
             Ok(())

@@ -1,5 +1,8 @@
 //! Read-only share traversal. The walker is independent of the Windows calls.
-use crate::{scan::DirectoryInfo, Info};
+use crate::{
+    scan::{DirectoryInfo, Discovery},
+    Info,
+};
 use std::{collections::BTreeMap, io};
 
 #[derive(Default)]
@@ -29,7 +32,7 @@ fn walk<T: ShareTree>(
     tree: &T,
     root: &T::Handle,
     checkpoint: &impl Fn() -> io::Result<()>,
-    report: &mut dyn FnMut(usize),
+    mut report: Option<&mut Discovery<'_>>,
 ) -> Result<ShareInventory, String> {
     fn recurse<T: ShareTree>(
         tree: &T,
@@ -37,13 +40,19 @@ fn walk<T: ShareTree>(
         prefix: &str,
         inventory: &mut ShareInventory,
         checkpoint: &impl Fn() -> io::Result<()>,
-        report: &mut dyn FnMut(usize),
+        report: &mut Option<&mut Discovery<'_>>,
     ) -> Result<(), String> {
         checkpoint().map_err(|e| e.to_string())?;
         if prefix.bytes().filter(|&byte| byte == b'/').count() >= 256 {
             return Err("공유 폴더의 중첩 깊이가 지원 범위를 넘었습니다.".into());
         }
         let before = tree.directory(dir)?;
+        if !prefix.is_empty() {
+            if let Some(report) = report.as_deref_mut() {
+                report(inventory.files.len(), prefix, Some(true));
+                checkpoint().map_err(|e| e.to_string())?;
+            }
+        }
         tree.list(dir, &mut |name, directory| {
             checkpoint().map_err(|e| e.to_string())?;
             if matches!(name, "." | "..") {
@@ -64,10 +73,11 @@ fn walk<T: ShareTree>(
             if directory {
                 recurse(tree, &child, &key, inventory, checkpoint, report)?;
             } else {
-                inventory.files.insert(key, tree.file(&child)?);
-                if inventory.files.len() % crate::PROGRESS_BATCH == 0 {
-                    report(inventory.files.len());
+                let info = tree.file(&child)?;
+                if let Some(report) = report.as_deref_mut() {
+                    report(inventory.files.len() + 1, &key, Some(false));
                 }
+                inventory.files.insert(key, info);
             }
             Ok(())
         })?;
@@ -83,8 +93,7 @@ fn walk<T: ShareTree>(
     }
 
     let mut inventory = ShareInventory::default();
-    recurse(tree, root, "", &mut inventory, checkpoint, report)?;
-    report(inventory.files.len());
+    recurse(tree, root, "", &mut inventory, checkpoint, &mut report)?;
     Ok(inventory)
 }
 
@@ -165,7 +174,7 @@ mod platform {
         pub(crate) fn scan(
             &self,
             checkpoint: &impl Fn() -> io::Result<()>,
-            report: &mut dyn FnMut(usize),
+            report: Option<&mut Discovery<'_>>,
         ) -> Result<ShareInventory, String> {
             let chain = self.root(true)?;
             let tree = NativeTree(self.share.physical());
@@ -309,6 +318,7 @@ mod tests {
         fail: bool,
         time: i64,
         root_reads: Cell<u8>,
+        nested_listed: Cell<bool>,
         changed: bool,
     }
 
@@ -319,6 +329,7 @@ mod tests {
             match dir.as_str() {
                 "" => visit("nested", true),
                 "nested" => {
+                    self.nested_listed.set(true);
                     visit("empty", true)?;
                     if self.fail {
                         return Err("연결 끊김".into());
@@ -361,25 +372,67 @@ mod tests {
     #[test]
     fn share_walk_keeps_nested_empty_folders_and_rejects_partial_results() {
         let root = String::new();
-        let scan = |time, fail, changed| {
-            walk(
-                &Synthetic {
-                    fail,
-                    time,
-                    root_reads: Cell::new(0),
-                    changed,
-                },
-                &root,
-                &|| Ok(()),
-                &mut |_| {},
-            )
+        let tree = |time, fail, changed| Synthetic {
+            fail,
+            time,
+            root_reads: Cell::new(0),
+            nested_listed: Cell::new(false),
+            changed,
         };
-        let first = scan(1000, false, false).unwrap();
+        let scan = |time, fail, changed| walk(&tree(time, fail, changed), &root, &|| Ok(()), None);
+        let share = tree(1000, false, false);
+        let mut entries = Vec::new();
+        let first = walk(
+            &share,
+            &root,
+            &|| Ok(()),
+            Some(&mut |count, path, directory| {
+                if entries.is_empty() {
+                    assert!(!share.nested_listed.get());
+                }
+                entries.push((count, path.to_owned(), directory));
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            entries,
+            [
+                (0, "nested".into(), Some(true)),
+                (0, "nested/empty".into(), Some(true)),
+                (1, "nested/file.txt".into(), Some(false)),
+            ]
+        );
+        let unreported = scan(1000, false, false).unwrap();
+        assert_eq!(first.dirs, unreported.dirs);
+        assert_eq!(
+            first.files.keys().collect::<Vec<_>>(),
+            unreported.files.keys().collect::<Vec<_>>()
+        );
         assert_eq!(first.dirs["nested/empty"].modified, Some(1000));
         assert_eq!(first.files["nested/file.txt"].size, 3);
         let refreshed = scan(2000, false, false).unwrap();
         assert_eq!(refreshed.dirs["nested/empty"].modified, Some(2000));
         assert_eq!(scan(2000, true, false).err().as_deref(), Some("연결 끊김"));
         assert!(scan(2000, false, true).is_err());
+
+        let share = tree(1000, false, false);
+        let cancelled = Cell::new(false);
+        let result = walk(
+            &share,
+            &root,
+            &|| {
+                if cancelled.get() {
+                    Err(io::Error::other("합성 취소"))
+                } else {
+                    Ok(())
+                }
+            },
+            Some(&mut |count, path, directory| {
+                assert_eq!((count, path, directory), (0, "nested", Some(true)));
+                cancelled.set(true);
+            }),
+        );
+        assert_eq!(result.err().as_deref(), Some("합성 취소"));
+        assert!(!share.nested_listed.get());
     }
 }
