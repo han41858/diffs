@@ -1,7 +1,5 @@
 //! Bounded discovery of the two comparison roots.
-use crate::{
-    comparison::ComparisonPhase, copy, directory, directory_modified, reparse, PROGRESS_BATCH,
-};
+use crate::{comparison::ComparisonPhase, copy, directory, reparse, PROGRESS_BATCH};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
@@ -168,13 +166,9 @@ fn scan(
         if entry.file_type().map_err(fail)?.is_dir() {
             let metadata = entry.metadata().map_err(fail)?;
             if metadata.is_dir() && !reparse(&metadata) {
-                inventory.dirs.insert(
-                    key,
-                    DirectoryInfo {
-                        revision: copy::compared_directory_revision(&path, &metadata),
-                        modified: directory_modified(&metadata),
-                    },
-                );
+                inventory
+                    .dirs
+                    .insert(key, copy::compared_directory(&path, &metadata));
                 scan(root, &path, inventory, checkpoint, report_files)?;
                 continue;
             }
