@@ -151,7 +151,7 @@ export async function testCopy(browser, url) {
                 files: args.paths.map((path) => ({
                   path,
                   target: path === 'src/b' ? 'src/B' : path,
-                  size: 1024,
+                  size: mock.progressSize ?? 1024,
                   ...(mock.defer || (mock.deleted && path === 'src/a')
                     ? { changed: true, error: '외부에서 수정됨' }
                     : mock.deleted && path === 'src/c'
@@ -171,7 +171,9 @@ export async function testCopy(browser, url) {
                   committed: 0,
                   path: 'src/a',
                 });
-              if (mock.executions > 1) mock.startProgress();
+              if (mock.executions > 1 && mock.progressSize === undefined)
+                mock.startProgress();
+              delete mock.progressSize;
               return new Promise((resolve) => {
                 mock.finish = resolve;
               });
@@ -469,12 +471,58 @@ export async function testCopy(browser, url) {
     await dialog.waitFor({ state: 'hidden' });
     const progress = page.getByRole('region', { name: '파일 전송 진행' });
     const transferStatus = progress.getByRole('status');
+    const track = progress.getByRole('progressbar', { name: '전송 진행률' });
+    const toggle = progress.getByRole('button', { name: /^(일시중지|계속)$/ });
+    const cancel = progress.getByRole('button', { name: '취소', exact: true });
+    const amount = progress.locator('.transfer-amount');
+    async function transferLayout() {
+      const boxes = await Promise.all(
+        [track, toggle, cancel, amount].map((element) => element.boundingBox()),
+      );
+      for (const box of boxes) {
+        assert.ok(box && box.width > 0 && box.x >= 0);
+        assert.ok(box.x + box.width <= page.viewportSize().width + 1);
+      }
+      const [, pauseBox, cancelBox, amountBox] = boxes;
+      assert.ok(pauseBox.x + pauseBox.width <= cancelBox.x);
+      for (const control of [pauseBox, cancelBox]) {
+        assert.ok(
+          amountBox.x + amountBox.width <= control.x + 1 ||
+            amountBox.y + amountBox.height <= control.y + 1,
+          'Transfer amount must not overlap the controls',
+        );
+      }
+      assert.equal(
+        await page
+          .locator(
+            '.folder-tools, .transfer, .transfer-info, .transfer-amount, .transfer > footer, .transfer > footer > button',
+          )
+          .evaluateAll((elements) =>
+            elements.every(
+              (element) =>
+                element.scrollWidth <= element.clientWidth &&
+                element.scrollLeft === 0,
+            ),
+          ),
+        true,
+      );
+      return boxes;
+    }
+    async function assertTransferLayout(before) {
+      const after = await transferLayout();
+      for (const [i, box] of after.entries()) {
+        assert.ok(Math.abs(box.x - before[i].x) <= 1);
+        assert.ok(Math.abs(box.width - before[i].width) <= 1);
+      }
+    }
     await transferStatus.filter({ hasText: '준비 중…' }).waitFor();
+    const widePrepared = await transferLayout();
     assert.equal(await button('일시중지').isDisabled(), true);
     assert.equal(await button('취소').isDisabled(), true);
     await page.evaluate(() => window.copyMock.startProgress());
     await progress.getByText(/1 \/ 2번째 파일 · src\/a/).waitFor();
     await progress.getByText(/1 KiB \/ 2 KiB.*50%/).waitFor();
+    await assertTransferLayout(widePrepared);
     assert.deepEqual(await scroll(), beforeTransfer);
     const runningHeight = await listHeight();
     assert.ok(runningHeight < idleHeight && idleHeight - runningHeight < 72);
@@ -495,17 +543,20 @@ export async function testCopy(browser, url) {
     assert.equal(await page.evaluate(() => window.copyMock.executions), 1);
 
     await page.setViewportSize(narrow);
+    const narrowRunning = await transferLayout();
     const longPath = `src/${'long-segment-'.repeat(20)}a.ts`;
     await page.evaluate((path) => {
       window.copyMock.sendProgress({
-        index: 1,
+        index: 2,
         bytes: 1024,
-        committed: 0,
+        committed: 1024,
         path,
       });
     }, longPath);
     const currentFile = progress.locator('.transfer-file');
     await currentFile.getByText(longPath, { exact: true }).waitFor();
+    await progress.getByText(/2 \/ 2번째 파일/).waitFor();
+    await assertTransferLayout(narrowRunning);
     assert.equal(await currentFile.getAttribute('title'), longPath);
     assert.equal(
       await currentFile.evaluate((element) => {
@@ -571,6 +622,7 @@ export async function testCopy(browser, url) {
       }),
     );
     await progress.getByText(/2 \/ 2번째 파일 · src\/b/).waitFor();
+    await assertTransferLayout(widePrepared);
     const scrolled = await scroll();
     await page.evaluate(() =>
       window.copyMock.finish([
@@ -658,22 +710,95 @@ export async function testCopy(browser, url) {
       assert.equal(await button('이동').isEnabled(), true);
       await button('취소').click();
     }
+    const gib = 1024 ** 3;
+    const total = 10 * gib;
+    await page.evaluate((bytes) => {
+      window.copyMock.progressSize = bytes;
+    }, total);
     await right.click();
-    await dialog.getByText('복사할 파일 1개 · 1 KiB').waitFor();
+    await dialog.getByText('복사할 파일 1개 · 10 GiB').waitFor();
     assert.equal(await dialog.locator('.copy-overwrite-hint').count(), 0);
     assert.equal(await dialog.getByRole('columnheader').count(), 1);
     await button('복사').click();
-    await button('일시중지').click();
-    await button('계속').waitFor();
-    await button('취소').click();
-    await progress.getByRole('status').filter({ hasText: '취소 중' }).waitFor();
-    assert.equal(await button('취소').isDisabled(), true);
-    await button('취소').dispatchEvent('click');
+    await transferStatus.filter({ hasText: '준비 중…' }).waitFor();
+    assert.equal(await track.evaluate((element) => element.value), 0);
+    const wideLayout = await transferLayout();
+    // The transfer slot's 50em threshold is 600 CSS px at its 12px font size.
+    await page.setViewportSize({ ...viewport, width: 599 });
+    const belowBreakpoint = await transferLayout();
+    assert.ok(
+      belowBreakpoint[1].y >= belowBreakpoint[0].y + belowBreakpoint[0].height,
+    );
+    const wideEdge = { ...viewport, width: 601 };
+    await page.setViewportSize(wideEdge);
+    const wideEdgeLayout = await transferLayout();
+    assert.ok(
+      wideEdgeLayout[1].y < wideEdgeLayout[0].y + wideEdgeLayout[0].height,
+    );
+    await page.setViewportSize(narrow);
+    const narrowLayout = await transferLayout();
+    assert.ok(wideLayout[1].y < wideLayout[0].y + wideLayout[0].height);
+    assert.ok(narrowLayout[1].y >= narrowLayout[0].y + narrowLayout[0].height);
+
+    const samples = [
+      [999, '999 B', 0],
+      [1536, '1.5 KiB', 0],
+      [1536 * 1024, '1.5 MiB', 0],
+      [960 * 1024 ** 2, '960 MiB', 9],
+      [gib, '1 GiB', 10],
+      [total, '10 GiB', 99],
+      [total, '10 GiB', 100, total],
+    ];
+    async function reportProgress([bytes, amount, percent, committed = 0]) {
+      await page.evaluate((event) => window.copyMock.sendProgress(event), {
+        index: 1,
+        path: 'src/a',
+        bytes,
+        committed,
+      });
+      await progress
+        .getByText(`${amount} / 10 GiB · ${percent}%`, { exact: true })
+        .waitFor();
+      assert.equal(await track.evaluate((element) => element.value), percent);
+      await transferStatus
+        .filter({ hasText: bytes === total ? '확인 중…' : '전송 중…' })
+        .waitFor();
+    }
+    for (const [size, layout] of [
+      [wideEdge, wideEdgeLayout],
+      [viewport, wideLayout],
+      [narrow, narrowLayout],
+    ]) {
+      await page.setViewportSize(size);
+      for (const sample of samples) {
+        await reportProgress(sample);
+        await assertTransferLayout(layout);
+      }
+      if (size === wideEdge) continue;
+      await reportProgress(samples[4]);
+      await toggle.click();
+      await transferStatus.filter({ hasText: '일시중지됨' }).waitFor();
+      await assertTransferLayout(layout);
+      if (size === viewport) {
+        await toggle.click();
+        await transferStatus.filter({ hasText: '전송 중…' }).waitFor();
+        await assertTransferLayout(layout);
+      }
+    }
+    await cancel.click();
+    await transferStatus.filter({ hasText: '취소 중…' }).waitFor();
+    await assertTransferLayout(narrowLayout);
+    assert.equal(await cancel.isDisabled(), true);
+    await cancel.dispatchEvent('click');
     await page.waitForFunction(() => window.copyMock.ackCancel);
     await page.evaluate(() => window.copyMock.ackCancel());
-    assert.equal(await button('취소').isDisabled(), true);
-    await button('취소').dispatchEvent('click');
+    await page.setViewportSize(viewport);
+    await assertTransferLayout(wideLayout);
+    assert.equal(await cancel.isDisabled(), true);
+    await cancel.dispatchEvent('click');
     assert.deepEqual(await page.evaluate(() => window.copyMock.actions), [
+      'pause',
+      'resume',
       'pause',
       'resume',
       'pause',
