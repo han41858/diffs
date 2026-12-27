@@ -912,9 +912,6 @@ function Listing({
   const entryRequest = useRef(0);
   const commandsBlocked =
     !active || busy || preparing || transferring || filterPending;
-  function refreshFromToolbar() {
-    if (!commandsBlocked) requestRefresh();
-  }
   function menuEligible(row: Row, side: Selection['side']) {
     return native && !partial && !row.error && canSelect(row, side);
   }
@@ -1167,6 +1164,7 @@ function Listing({
                 renderMenu={(commands) => (
                   <>
                     <FolderShortcutListener
+                      active={active}
                       blocked={commandsBlocked}
                       beforeRun={cancelCollapse}
                       commands={{
@@ -1176,7 +1174,7 @@ function Listing({
                         trash: commands.trash,
                         refresh: {
                           disabled: commandsBlocked,
-                          run: refreshFromToolbar,
+                          run: requestRefresh,
                         },
                       }}
                     />
@@ -1192,9 +1190,9 @@ function Listing({
           <button
             type="button"
             ref={refreshButton}
-            aria-disabled={commandsBlocked}
+            aria-disabled={busy || transferring}
             title={folderCommandTitle('새로 고침', 'refresh', commandsBlocked)}
-            onClick={refreshFromToolbar}
+            onClick={() => requestRefresh()}
           >
             새로 고침
           </button>

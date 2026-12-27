@@ -94,28 +94,41 @@ export function ignoreFolderShortcut(event: KeyboardEvent) {
 }
 
 export function FolderShortcutListener({
+  active,
   blocked,
   commands,
   beforeRun,
 }: {
+  active: boolean;
   blocked: boolean;
   commands: Partial<Record<Exclude<FolderShortcut, 'selectAll'>, MenuCommand>>;
   beforeRun: () => void;
 }) {
   useLayoutEffect(() => {
-    if (blocked || !folderShortcutPlatform) return;
+    if (!active || !folderShortcutPlatform) return;
     function handleKey(event: KeyboardEvent) {
-      if (ignoreFolderShortcut(event)) return;
+      const skipCommand = blocked || ignoreFolderShortcut(event);
       const shortcut = shortcuts.find((key) =>
         matchesFolderShortcut(event, key),
       );
-      if (!shortcut || shortcut === 'selectAll') return;
+      const reloadF5 =
+        event.key === 'F5' &&
+        !event.altKey &&
+        !event.metaKey &&
+        (!mac || (!event.ctrlKey && !event.shiftKey));
+      // Suppress WebView reload even when a dialog or lock forbids commands.
+      if (
+        shortcut === 'copyRight' ||
+        shortcut === 'moveRight' ||
+        shortcut === 'refresh' ||
+        reloadF5
+      )
+        event.preventDefault();
+      if (skipCommand || !shortcut || shortcut === 'selectAll') return;
       const command = commands[shortcut];
-      // In the idle folder list Ctrl/⌘+R belongs to copy, not WebView reload,
-      // even when the current selection can't be copied to the right.
-      if (shortcut !== 'copyRight' && (!command || command.disabled)) return;
+      if (!command || command.disabled) return;
       event.preventDefault();
-      if (event.repeat || !command || command.disabled) return;
+      if (event.repeat) return;
       // Publish the existing dialog or working-state lock before another keydown.
       flushSync(() => {
         beforeRun();
@@ -124,6 +137,6 @@ export function FolderShortcutListener({
     }
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [blocked, commands, beforeRun]);
+  }, [active, blocked, commands, beforeRun]);
   return null;
 }

@@ -783,6 +783,20 @@ function dispatchFolderKey(page, init) {
   );
 }
 
+async function assertFolderReloadBlocked(page, mac) {
+  const primary = mac ? { metaKey: true } : { ctrlKey: true };
+  for (const event of [
+    { ...primary, key: 'r' },
+    { ...primary, key: 'R', shiftKey: true },
+    { key: 'F5' },
+    mac
+      ? { ...primary, key: '®', code: 'KeyR', altKey: true }
+      : { ...primary, key: 'F5' },
+  ]) {
+    assert.equal(await dispatchFolderKey(page, event), false);
+  }
+}
+
 async function testFolderCommandKeys(page, list, roots, platform) {
   const mac = platform === 'MacIntel';
   const modifier = mac ? 'Meta' : 'Control';
@@ -824,7 +838,8 @@ async function testFolderCommandKeys(page, list, roots, platform) {
   assert.equal(await left.getAttribute('aria-pressed'), 'true');
 
   await page.getByRole('textbox', { name: '왼쪽 경로 입력' }).focus();
-  assert.equal(await dispatchFolderKey(page, { ...primary, key: 'r' }), true);
+  await assertFolderReloadBlocked(page, mac);
+  assert.equal(await dispatchFolderKey(page, { key: 'F2' }), true);
   await globButton(page, 'Include').click();
   assert.equal(await dispatchFolderKey(page, { key: 'F2' }), true);
   await page.keyboard.press('Escape');
@@ -840,7 +855,8 @@ async function testFolderCommandKeys(page, list, roots, platform) {
     assert.equal(await item.textContent(), `${name} · ${keys}`);
     assert.equal(await button(name).getAttribute('title'), `${name} (${keys})`);
   }
-  assert.equal(await dispatchFolderKey(page, { ...primary, key: 'r' }), true);
+  await assertFolderReloadBlocked(page, mac);
+  assert.equal((await plans()).length, oldPlans);
   await page.keyboard.press('Escape');
 
   const dialog = page.locator('dialog[open]');
@@ -853,6 +869,7 @@ async function testFolderCommandKeys(page, list, roots, platform) {
     await dialog
       .getByRole('heading', { name: moving ? /이동 확인/ : /복사 확인/ })
       .waitFor();
+    await assertFolderReloadBlocked(page, mac);
     await dispatchFolderKey(page, {
       ...primary,
       key,
@@ -1392,7 +1409,9 @@ async function testFolderRefresh(browser) {
       assert.equal(await row('src/delete.ts').count(), 1);
       assert.equal(await row('src/a.ts').count(), 0);
       assert.equal(await focusPath(), 'src/m.ts');
-      assert.equal(await dispatchFolderKey(page, refreshKey), true);
+      await assertFolderReloadBlocked(page, platform === 'MacIntel');
+      assert.equal(await dispatchFolderKey(page, { key: 'F2' }), true);
+      assert.equal(await page.locator('dialog[open]').count(), 0);
       assert.deepEqual(await calls(), [roots, roots]);
       await respond([...added, file('src/m.ts'), file('src/z.ts', 'left')]);
       await assertSpace(unavailable, '여유 공간: 5.36 GiB');
@@ -2020,7 +2039,7 @@ async function testFolderRefresh(browser) {
         reversed,
       ]);
       await testFolderSorting(page, respond, shortcut);
-      await testFilterPublication(page, respond, file, dir);
+      await testFilterPublication(page, respond, file, dir, platform);
 
       // Hold both old volume responses until a different comparison is visible.
       await page.evaluate(() => {
@@ -2051,7 +2070,7 @@ async function testFolderRefresh(browser) {
   console.log('Synthetic Tauri folder refresh test passed');
 }
 
-async function testFilterPublication(page, respond, file, dir) {
+async function testFilterPublication(page, respond, file, dir, platform) {
   const list = page.locator('.folder .list');
   const row = (path) => list.locator(`[data-row-path="${path}"]`);
   const status = page.getByRole('button', { name: /^상태:/ });
@@ -2170,6 +2189,8 @@ async function testFilterPublication(page, respond, file, dir) {
     assert.equal(await list.getAttribute('aria-busy'), 'true');
     assert.equal(await row('old-change.ts').isVisible(), true);
     assert.equal(await copy.isDisabled(), true);
+    await assertFolderReloadBlocked(page, platform === 'MacIntel');
+    assert.deepEqual(await commands(), beforeToggles);
     await row('opened').press('ArrowLeft');
     assert.equal(await row('opened/first.ts').count(), 0);
     assert.equal(await list.getAttribute('aria-busy'), 'true');
