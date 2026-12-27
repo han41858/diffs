@@ -1,3 +1,4 @@
+import { useVisibleFileTypeIcons } from './file-type-icons';
 import {
   lazy,
   startTransition,
@@ -1296,6 +1297,7 @@ function Listing({
       visible,
     ],
   );
+  useVisibleFileTypeIcons(list, active, listContent);
   return (
     <>
       {toolbar}
