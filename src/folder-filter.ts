@@ -34,7 +34,12 @@ function matchesStatus(
 
 const projections = new WeakMap<FolderFilter, WeakMap<Entry[], Entry[]>>();
 
-function filterArguments({ criteria, tree, partial, empty }: FilterInput) {
+function filterArguments({
+  criteria,
+  tree,
+  partial,
+  empty,
+}: FilterInput): Parameters<typeof filterTree> {
   let cache = projections.get(criteria);
   if (!cache) projections.set(criteria, (cache = new WeakMap()));
   const options = { dot: true, strictBrackets: true, nonegate: true };
@@ -52,7 +57,7 @@ function filterArguments({ criteria, tree, partial, empty }: FilterInput) {
       () => true,
       cache,
       isCommonFolder,
-    ] as const;
+    ];
   }
   return [
     tree,
@@ -61,7 +66,7 @@ function filterArguments({ criteria, tree, partial, empty }: FilterInput) {
     (row: Entry) => empty.left.has(row.path) || empty.right.has(row.path),
     cache,
     undefined,
-  ] as const;
+  ];
 }
 
 export function filterFolder(input: FilterInput): Entry[] | null {
