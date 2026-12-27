@@ -9,5 +9,6 @@ COPY package.json package-lock.json ./
 RUN --mount=type=secret,id=ca \
     if [ -f /run/secrets/ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/ca; fi; \
     npm ci --ignore-scripts --no-audit --no-fund && npm cache clean --force
+RUN chmod 0644 package.json package-lock.json
 ENV CHROMIUM=/usr/bin/chromium
 USER node
