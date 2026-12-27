@@ -4,7 +4,7 @@ import {
 } from '../.github/scripts/preview-request.mjs';
 import { platforms } from '../.github/scripts/preview.mjs';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { globSync, readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 
 const read = (path) =>
@@ -125,6 +125,23 @@ assert.equal(policy.limits.reviewTurns, 10);
 assert.deepEqual(
   policy.checks.map((check) => check.name),
   ['syntax', 'unit'],
+);
+// New suites must either run offline or explicitly document an npm dependency.
+const installedOnly = new Set([
+  'tests/format-candidate.test.mjs', // Prettier CLI
+  'tests/manual-preview.test.mjs', // yaml
+  'tests/rust-cache.test.mjs', // yaml
+]);
+const suites = globSync(['tests/*.test.mjs', '.github/scripts/*.test.mjs'], {
+  cwd: new URL('../', import.meta.url),
+}).map((path) => path.replaceAll('\\', '/'));
+const unit = policy.checks.find((check) => check.name === 'unit');
+const [runtime, flag, ...offline] = unit.command.trim().split(/\s+/);
+assert.deepEqual([runtime, flag], ['node', '--test']);
+assert.deepEqual(
+  [...offline, ...installedOnly].sort(),
+  suites.sort(),
+  '모든 단위 테스트를 게시 전 unit 검사 또는 설치 의존성 예외에 한 번씩 지정하세요.',
 );
 assert.deepEqual(policy.edits.existingOnly, ['tests/']);
 assert.deepEqual(policy.edits.patterns, {
