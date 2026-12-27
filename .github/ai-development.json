@@ -8,22 +8,47 @@
   "dependencies": {
     "body": true,
     "githubCompletion": true,
-    "previousBases": ["main"]
+    "previousBases": [
+      "main"
+    ]
   },
   "edits": {
-    "extensions": [".ts", ".tsx", ".css", ".rs", ".md"],
-    "extraFiles": ["tests/browser.mjs", "tests/copy.mjs"],
+    "extensions": [
+      ".ts",
+      ".tsx",
+      ".css",
+      ".rs",
+      ".md"
+    ],
+    "extraFiles": [
+      "tests/browser.mjs",
+      "tests/copy.mjs"
+    ],
     "patterns": {
-      "tests/": ["browser.mjs", "copy.mjs"],
-      "src-tauri/tests/": ["*.rs"]
+      "tests/": [
+        "browser.mjs",
+        "copy.mjs"
+      ],
+      "src-tauri/tests/": [
+        "*.rs"
+      ]
     },
-    "existingOnly": ["tests/"],
+    "existingOnly": [
+      "tests/"
+    ],
     "excludeHidden": true,
-    "excludePatterns": ["*.config", "*.config.*", "tsconfig.*", "jsconfig.*"],
+    "excludePatterns": [
+      "*.config",
+      "*.config.*",
+      "tsconfig.*",
+      "jsconfig.*"
+    ],
     "strictNames": true,
     "maxPathLength": 250
   },
-  "reviewReadOnly": ["tests/tree.test.mjs"],
+  "reviewReadOnly": [
+    "tests/tree.test.mjs"
+  ],
   "allow": [
     "src/",
     "src-tauri/src/",
@@ -50,8 +75,13 @@
   },
   "checks": [
     {
-      "name": "tree",
-      "command": "node --test tests/tree.test.mjs",
+      "name": "syntax",
+      "command": "for file in tests/*.mjs; do node --check \"$file\" || exit 1; done",
+      "timeoutSeconds": 60
+    },
+    {
+      "name": "unit",
+      "command": "node --test tests/tree.test.mjs tests/changed-paths.test.mjs tests/ci-draft.test.mjs tests/docs.test.mjs tests/preview-request.test.mjs .github/scripts/preview.test.mjs",
       "timeoutSeconds": 60
     }
   ],
@@ -64,7 +94,7 @@
   },
   "sequential": true,
   "limits": {
-    "turns": 12,
+    "turns": 20,
     "reviewTurns": 10,
     "outputTokens": 32000,
     "inputBytes": 900000,
