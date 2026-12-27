@@ -4,6 +4,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 export type Source = {
   path: string;
   folder: boolean;
+  pin?: string;
   files?: Map<string, File>;
 };
 type Info = { size: number; modified: number };
@@ -22,7 +23,12 @@ export type Row = {
 export const native = isTauri();
 
 export async function fromPath(path: string): Promise<Source> {
-  return { path, folder: await invoke<boolean>('directory', { path }) };
+  const selection = await invoke<boolean | { pin: string }>('directory', {
+    path,
+  });
+  return typeof selection === 'boolean'
+    ? { path, folder: selection }
+    : { path, folder: false, pin: selection.pin };
 }
 
 export function fromFiles(files: File[], folder: boolean): Source {
@@ -77,13 +83,15 @@ export function textTarget(source: Source, key: string) {
 export async function read(
   source: Source,
   key = '',
-): Promise<{ value: string; snapshot?: TextSnapshot }> {
+): Promise<{ value: string; snapshot?: TextSnapshot; readOnly?: boolean }> {
   if (!source.files) {
-    const snapshot = await invoke<TextSnapshot>(
-      'read_text',
-      textTarget(source, key),
-    );
-    return { value: snapshot.value, snapshot };
+    const snapshot = await invoke<TextSnapshot>('read_text', {
+      ...textTarget(source, key),
+      pin: source.pin,
+    });
+    return source.pin
+      ? { value: snapshot.value, readOnly: true }
+      : { value: snapshot.value, snapshot };
   }
   const file = source.files.get(key);
   if (!file) throw Error('양쪽 파일이 필요합니다.');
@@ -111,7 +119,7 @@ export async function readImage(
   if (!source.files) {
     return source.folder
       ? invoke('read_image', { root: source.path, key })
-      : invoke('read_image_file', { path: source.path });
+      : invoke('read_image_file', { path: source.path, pin: source.pin });
   }
   const file = source.files.get(key);
   if (!file) throw Error('선택한 이미지 파일을 찾을 수 없습니다.');

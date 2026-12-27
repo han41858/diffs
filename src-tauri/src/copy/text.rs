@@ -67,6 +67,16 @@ pub fn open(root: &Path, key: Option<&str>) -> io::Result<Snapshot> {
     })
 }
 
+#[cfg(any(windows, test))]
+pub(crate) fn open_read_only(file: &File) -> io::Result<Snapshot> {
+    let (value, _, _) = checked_text(file)?;
+    Ok(Snapshot {
+        value,
+        parent: String::new(),
+        revision: None,
+    })
+}
+
 fn conflict() -> io::Error {
     invalid("파일이나 상위 경로가 외부에서 변경되었습니다. 편집 내용을 보관한 뒤 다시 비교하세요.")
 }
@@ -163,6 +173,9 @@ pub fn save(
     expected: &Snapshot,
     value: &str,
 ) -> io::Result<Snapshot> {
+    if expected.parent.is_empty() {
+        return Err(invalid("네트워크 공유 파일은 읽기 전용입니다."));
+    }
     let (parent, name) = target(root, key)?;
     let dir = Dir::root(&parent)?;
     let metadata = verify(&dir, &name, expected)?;
@@ -181,4 +194,22 @@ pub fn save(
         parent: expected.parent.clone(),
         revision: revision(&published).ok(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_only_snapshot_cannot_save_even_to_a_valid_local_target() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().canonicalize().unwrap().join("sample.txt");
+        std::fs::write(&path, "original").unwrap();
+        let snapshot = open_read_only(&File::open(&path).unwrap()).unwrap();
+        assert_eq!(snapshot.value, "original");
+        assert!(snapshot.revision.is_none());
+        let error = save(&path, None, &snapshot, "changed").err().unwrap();
+        assert!(error.to_string().contains("읽기 전용"));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "original");
+    }
 }

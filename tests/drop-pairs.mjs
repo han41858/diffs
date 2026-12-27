@@ -47,12 +47,25 @@ export async function testNativeDropPairs(browser, images) {
               if (args.path === '/sample/missing.txt') {
                 throw Error('경로를 확인할 수 없습니다.');
               }
+              if (/^(Z:|\\\\)/.test(args.path)) {
+                if (args.path.endsWith('slow.txt')) {
+                  await new Promise(
+                    (resolve) => (window.finishShare = resolve),
+                  );
+                }
+                return { pin: `share:${args.path}` };
+              }
               return args.path.endsWith('-folder');
             case 'start_comparison':
               return { id: 'empty', rows: [] };
             case 'cancel_comparison':
               return;
             case 'read_text':
+              if (/^(Z:|\\\\)/.test(args.root)) {
+                if (args.pin !== `share:${args.root}`)
+                  throw Error('공유 선택 누락');
+                return { value: args.root, parent: '', revision: null };
+              }
               return {
                 value: window.blockText?.[args.root] ?? args.root,
                 parent: '/sample',
@@ -70,8 +83,15 @@ export async function testNativeDropPairs(browser, images) {
             case 'approve_exit':
               window.approvedExit = true;
               return;
-            case 'read_image_file':
-              return Uint8Array.from(images[args.path]).buffer;
+            case 'read_image_file': {
+              const remote = /^(Z:|\\\\)/.test(args.path);
+              if (remote && args.pin !== `share:${args.path}`)
+                throw Error('공유 선택 누락');
+              const path = remote
+                ? '/sample/' + args.path.split('\\').at(-1)
+                : args.path;
+              return Uint8Array.from(images[path]).buffer;
+            }
             default:
               throw Error(`예상하지 않은 Tauri 명령: ${command}`);
           }
@@ -141,7 +161,34 @@ export async function testNativeDropPairs(browser, images) {
       await back.click();
     }
 
+    const remoteText = 'Z:\\z.txt';
+    await drop(0, [remoteText, texts[1]]);
+    await page.getByText('Text Compare', { exact: true }).waitFor();
+    assert.deepEqual(await paths.allTextContents(), [remoteText, texts[1]]);
+    await page.getByText('공유 파일 · 읽기 전용').waitFor();
+    assert.equal(
+      await page.getByRole('button', { name: '왼쪽 저장' }).isDisabled(),
+      true,
+    );
+    await page.getByRole('button', { name: '좌우 바꾸기' }).click();
+    await page
+      .getByRole('status', { name: '오른쪽 저장 상태' })
+      .getByText('공유 파일 · 읽기 전용')
+      .waitFor();
+    await back.click();
+
+    const remotePictures = ['Z:\\z.png', '\\\\server\\share\\a.png'];
+    await drop(1, remotePictures);
+    await preview.locator('input:enabled').waitFor();
+    assert.deepEqual(await paths.allTextContents(), remotePictures);
+    await back.click();
+
+    await drop(0, ['Z:\\slow.txt', texts[1]]);
+    await page.waitForFunction(() => typeof window.finishShare === 'function');
     await drop(0, texts);
+    await page.evaluate(() => window.finishShare());
+    await page.getByText('Text Compare', { exact: true }).waitFor();
+    assert.deepEqual(await paths.allTextContents(), texts);
     const pane = page.locator('.editor.original, .editor.modified');
     const leftState = page.getByRole('status', { name: '왼쪽 저장 상태' });
     const rightState = page.getByRole('status', { name: '오른쪽 저장 상태' });

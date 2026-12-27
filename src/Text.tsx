@@ -36,6 +36,7 @@ export type TextFile = {
   name: string;
   value: string;
   snapshot?: TextSnapshot;
+  readOnly?: boolean;
 };
 export type TextSide = 0 | 1;
 
@@ -176,6 +177,10 @@ export default function Text({
       original: pair[leftSide].model,
       modified: pair[rightSide].model,
     };
+    view.updateOptions({
+      originalEditable: native && !files[leftSide].readOnly,
+      readOnly: !native || files[rightSide].readOnly === true,
+    });
     if (!native) {
       view.setModel(model);
       return;
@@ -197,7 +202,7 @@ export default function Text({
 
   async function save(side: TextSide) {
     const pair = drafts.current;
-    if (!pair || writing.current) return;
+    if (!pair || writing.current || files[side].readOnly) return;
     const draft = pair[side];
     const value = draft.model.getValue();
     if (value === draft.saved) return;
@@ -310,6 +315,7 @@ export default function Text({
                 type="button"
                 aria-label={label}
                 title={label}
+                disabled={files[toRight ? rightSide : leftSide].readOnly}
                 onClick={() => diffBlocks.apply(selectedBlock, target)}
               >
                 {toRight ? '반영 →' : '← 반영'}
@@ -323,7 +329,11 @@ export default function Text({
           <button
             type="button"
             aria-label="왼쪽 선택 줄을 오른쪽으로 반영"
-            disabled={selectedLines?.source !== 'original' || !selectedLines.to}
+            disabled={
+              files[rightSide].readOnly ||
+              selectedLines?.source !== 'original' ||
+              !selectedLines.to
+            }
             onClick={() => selectedLines?.apply()}
           >
             선택 줄 반영 →
@@ -331,7 +341,11 @@ export default function Text({
           <button
             type="button"
             aria-label="오른쪽 선택 줄을 왼쪽으로 반영"
-            disabled={selectedLines?.source !== 'modified' || !selectedLines.to}
+            disabled={
+              files[leftSide].readOnly ||
+              selectedLines?.source !== 'modified' ||
+              !selectedLines.to
+            }
             onClick={() => selectedLines?.apply()}
           >
             ← 선택 줄 반영
@@ -359,17 +373,21 @@ export default function Text({
               <div key={side}>
                 <button
                   type="button"
-                  disabled={!dirty[side] || saving !== null}
+                  disabled={
+                    files[side].readOnly || !dirty[side] || saving !== null
+                  }
                   onClick={() => void save(side)}
                 >
                   {label} 저장
                 </button>
                 <span role="status" aria-label={`${label} 저장 상태`}>
-                  {saving === side
-                    ? '저장 중…'
-                    : dirty[side]
-                      ? '미저장'
-                      : '저장됨'}
+                  {files[side].readOnly
+                    ? '공유 파일 · 읽기 전용'
+                    : saving === side
+                      ? '저장 중…'
+                      : dirty[side]
+                        ? '미저장'
+                        : '저장됨'}
                 </span>
               </div>
             );
