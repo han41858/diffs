@@ -68,6 +68,9 @@ impl Dir {
         let fd = open()?;
         Ok(Self(fd.into()))
     }
+    pub(super) fn verified_target(&self, name: &str) -> io::Result<File> {
+        self.file(name)
+    }
     pub fn file(&self, name: &str) -> io::Result<File> {
         Ok(fs::openat(&self.0, name, FLAGS, Mode::empty())?.into())
     }

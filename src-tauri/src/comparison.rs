@@ -1,11 +1,11 @@
 //! Metadata snapshots and cancellable, path-addressed byte comparisons.
-use crate::{copy, directory, info, metadata_rows, same_bytes_checked, Info, Row};
+use crate::{copy, directory, info, metadata_rows, same_bytes_checked, scan::ReadRoot, Info, Row};
 use serde::Serialize;
 use std::{
     collections::HashSet,
     fs::File,
     io,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, MutexGuard,
@@ -231,7 +231,7 @@ fn checkpoint(cancelled: &AtomicBool) -> io::Result<()> {
 }
 
 pub(crate) struct Comparison {
-    roots: [PathBuf; 2],
+    roots: [ReadRoot; 2],
     pub(crate) rows: Vec<Row>,
 }
 
@@ -241,19 +241,17 @@ impl Comparison {
         right: &Path,
         checkpoint: &(impl Fn() -> io::Result<()> + Sync),
     ) -> Result<Self, String> {
-        Self::scan_with_progress(left, right, checkpoint, |_, _| {})
+        let roots = [ReadRoot::discover(left)?, ReadRoot::discover(right)?];
+        Self::scan_prepared(roots, checkpoint, |_, _| {})
     }
 
-    pub(crate) fn scan_with_progress(
-        left: &Path,
-        right: &Path,
+    pub(crate) fn scan_prepared(
+        roots: [ReadRoot; 2],
         checkpoint: &(impl Fn() -> io::Result<()> + Sync),
         progress: impl FnMut(ComparisonPhase, &[Row]),
     ) -> Result<Self, String> {
-        Ok(Self {
-            roots: [left.into(), right.into()],
-            rows: metadata_rows(left, right, checkpoint, progress)?,
-        })
+        let rows = metadata_rows(&roots, checkpoint, progress)?;
+        Ok(Self { roots, rows })
     }
 
     pub(crate) fn complete(
@@ -274,7 +272,7 @@ impl Comparison {
     }
 }
 
-fn refine(roots: &[PathBuf; 2], mut row: Row, checkpoint: &impl Fn() -> io::Result<()>) -> Row {
+fn refine(roots: &[ReadRoot; 2], mut row: Row, checkpoint: &impl Fn() -> io::Result<()>) -> Row {
     let expected = [row.left.as_ref().unwrap(), row.right.as_ref().unwrap()];
     match compare_files(roots, &row.path, expected, checkpoint) {
         Ok(true) => row.status = "same",
@@ -288,26 +286,41 @@ fn refine(roots: &[PathBuf; 2], mut row: Row, checkpoint: &impl Fn() -> io::Resu
 }
 
 fn compare_files(
-    roots: &[PathBuf; 2],
+    roots: &[ReadRoot; 2],
     key: &str,
     expected: [&Info; 2],
     checkpoint: &impl Fn() -> io::Result<()>,
 ) -> io::Result<bool> {
+    let open_share = |root: &ReadRoot| root.open_share_file(key).map_err(io::Error::other);
     let mut files = Vec::with_capacity(2);
     for (root, snapshot) in roots.iter().zip(expected) {
-        check_path(root, key, snapshot)?;
-        let file = open_file(root, key)?;
-        check_handle(&file, snapshot)?;
+        let file = if let Some(file) = open_share(root)? {
+            file
+        } else {
+            check_path(&root.path, key, snapshot)?;
+            open_file(&root.path, key)?
+        };
+        check_handle(&file, snapshot).map_err(|e| root.read_error(e))?;
         files.push(file);
     }
     let equal = same_bytes_checked(&files[0], &files[1], expected[0].size, checkpoint);
     // Recheck even when the bytes differed or a read ended early. A changed
     // or replaced file is a path error, not a verdict on the scan snapshot.
     for ((root, file), snapshot) in roots.iter().zip(&files).zip(expected) {
-        check_handle(file, snapshot)?;
-        check_path(root, key, snapshot)?;
+        check_handle(file, snapshot).map_err(|e| root.read_error(e))?;
+        if let Some(current) = open_share(root)? {
+            check_handle(&current, snapshot).map_err(|e| root.read_error(e))?;
+        } else {
+            check_path(&root.path, key, snapshot)?;
+        }
     }
-    equal
+    equal.map_err(|error| {
+        if let Some(root) = roots.iter().find(|root| root.is_share()) {
+            root.read_error(error)
+        } else {
+            error
+        }
+    })
 }
 
 fn check_handle(file: &File, expected: &Info) -> io::Result<()> {

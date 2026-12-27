@@ -1000,3 +1000,110 @@ fn cancelled_folder_move_and_replaced_source_preserve_originals() {
     assert_eq!(fs::read(a.join("saved/file")).unwrap(), b"original");
     assert!(!b.join("dir/file").exists());
 }
+
+#[cfg(windows)]
+fn exercise_smb_transfers(share: &Path) {
+    // Only use disposable subdirectories. The supplied share may contain real files.
+    let local = tempfile::tempdir().unwrap();
+    let remote = tempfile::Builder::new()
+        .prefix("diffs-smb-")
+        .tempdir_in(share)
+        .unwrap();
+    let a = local.path().canonicalize().unwrap();
+    let b = remote.path().join("first");
+    let c = remote.path().join("second");
+    fs::create_dir(&b).unwrap();
+    fs::create_dir(&c).unwrap();
+    let mut copies = Copies::default();
+    let key = "nested/item.txt";
+    let keys = ["nested", key];
+    fs::create_dir(a.join("nested")).unwrap();
+    fs::write(a.join(key), b"payload").unwrap();
+    for (from, to) in [(&a, &b), (&b, &c), (&c, &a)] {
+        let id = plan(&mut copies, from, to, &keys);
+        let result = copies
+            .execute(id, HashSet::new(), &Control::default(), |_| {})
+            .unwrap();
+        assert_eq!(result.len(), 2);
+        assert!(
+            result.iter().all(|item| item.status == "copied"),
+            "{result:?}"
+        );
+        assert_eq!(fs::read(from.join(key)).unwrap(), b"payload");
+        assert_eq!(fs::read(to.join(key)).unwrap(), b"payload");
+
+        // Exercise approved replacement and source deletion on the same route.
+        fs::write(to.join(key), b"old").unwrap();
+        let id = move_plan(&mut copies, from, to, &keys);
+        let result = copies
+            .execute(id, set(&[key]), &Control::default(), |_| {})
+            .unwrap();
+        assert_eq!(result.len(), 2);
+        assert!(
+            result.iter().all(|item| item.status == "moved"),
+            "{result:?}"
+        );
+        assert!(!from.join("nested").try_exists().unwrap());
+        assert_eq!(fs::read(to.join(key)).unwrap(), b"payload");
+        assert_eq!(fs::read_dir(to.join("nested")).unwrap().count(), 1);
+        let patch = copies.refresh_transfer(id, from, to).unwrap();
+        assert!(patch.errors.is_empty(), "{:?}", patch.errors);
+        assert!(patch
+            .rows
+            .iter()
+            .any(|r| r.path == key && r.left.is_none() && r.right.is_some()));
+    }
+    drop(copies);
+    remote.close().unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires an explicitly selected writable UNC test share"]
+fn windows_smb_round_trip() {
+    use std::path::{Component, Prefix};
+    let path = PathBuf::from(
+        std::env::var_os("DIFFS_TEST_SMB").expect("set DIFFS_TEST_SMB to a UNC test directory"),
+    );
+    assert!(
+        matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::UNC(..) | Prefix::VerbatimUNC(..)))
+    );
+    exercise_smb_transfers(&path);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_runner_loopback_if_available() {
+    if std::env::var_os("GITHUB_ACTIONS").is_none() {
+        return;
+    }
+    // Do not create a share, change credentials, or enable SMB on the runner.
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().canonicalize().unwrap();
+    let mut parts = path.components();
+    use std::path::{Component, Prefix};
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return;
+    };
+    let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = prefix.kind() else {
+        return;
+    };
+    assert_eq!(parts.next(), Some(Component::RootDir));
+    let unc = PathBuf::from(format!(r"\\127.0.0.1\{}$\", char::from(drive))).join(parts.as_path());
+    let result = if unc.is_dir() {
+        exercise_smb_transfers(&unc);
+        "루프백 SMB 복사·이동 3개 방향 통과"
+    } else {
+        "루프백 SMB 접근 불가로 미실행"
+    };
+    // The Rust harness captures stdout on success. Report actual coverage separately.
+    if let Some(summary) = std::env::var_os("GITHUB_STEP_SUMMARY") {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(summary)
+            .unwrap();
+        writeln!(file, "Windows 공유 전송 검사 — {result}").unwrap();
+    }
+}

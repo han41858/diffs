@@ -3,7 +3,300 @@ import { url } from './browser-helpers.mjs';
 import { nativeFolderPaths } from './folder-path.mjs';
 import { testSelectedLines } from './text.mjs';
 
+async function testShareFolders(browser, images) {
+  const page = await browser.newPage();
+  const mapped = 'Z:\\sample';
+  const unc = '\\\\server\\share';
+  const local = 'C:\\sample';
+  try {
+    await page.addInitScript(
+      ({ mapped, unc, local, image }) => {
+        Object.defineProperty(navigator, 'platform', { value: 'Win32' });
+        const callbacks = new Map();
+        const listeners = new Map();
+        const picked = [local, mapped];
+        const mock = (window.shareFolderMock = {
+          next: 0,
+          starts: [],
+          cancelled: [],
+          writes: [],
+          renames: [],
+        });
+        window.isTauri = true;
+        window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+        const info = { size: 3, modified: 1700000000000 };
+        const text = {
+          path: 'note.txt',
+          status: 'pending',
+          left: info,
+          right: info,
+        };
+        const directory = (path) => ({
+          path,
+          status: 'same',
+          left_dir: true,
+          right_dir: true,
+          left_dir_modified: info.modified,
+          right_dir_modified: info.modified,
+        });
+        window.__TAURI_INTERNALS__ = {
+          metadata: {
+            currentWindow: { label: 'main' },
+            currentWebview: { label: 'main' },
+          },
+          transformCallback(callback) {
+            callbacks.set(++mock.next, callback);
+            return mock.next;
+          },
+          unregisterCallback(id) {
+            callbacks.delete(id);
+          },
+          async invoke(command, args) {
+            if (command === 'plugin:event|listen') {
+              listeners.set(args.event, args.handler);
+              return args.handler;
+            }
+            if (command === 'plugin:event|unlisten') {
+              listeners.delete(args.event);
+              return;
+            }
+            switch (command) {
+              case 'choose_source':
+              case 'plugin:dialog|open':
+                return picked.shift();
+              case 'directory':
+                return args.path === local ? true : { folder: true };
+              case 'start_comparison': {
+                const id = String(mock.starts.length + 1);
+                mock.starts.push({
+                  id,
+                  left: args.left,
+                  right: args.right,
+                  refresh: args.refresh,
+                });
+                const rows = [
+                  directory('empty'),
+                  directory('nested'),
+                  directory('nested/empty'),
+                  text,
+                  {
+                    path: 'pixel.png',
+                    status: 'changed',
+                    left: info,
+                    right: info,
+                  },
+                ];
+                if (!args.refresh) return { id, rows };
+                return new Promise((resolve, reject) => {
+                  mock.finish = (failure) => {
+                    delete mock.finish;
+                    if (failure) reject(Error('네트워크 공유 연결 끊김'));
+                    else
+                      resolve({ id, rows: [...rows, directory('new-empty')] });
+                  };
+                });
+              }
+              case 'resolve_comparison':
+                return { id: args.id, row: { ...text, status: 'same' } };
+              case 'cancel_comparison':
+                mock.cancelled.push(args.id);
+                return;
+              case 'read_text':
+                if (args.key !== 'note.txt') throw Error('비교 키 누락');
+                return args.root === local
+                  ? { value: 'local', parent: local, revision: 'local' }
+                  : { value: 'share', parent: '', revision: null };
+              case 'read_image':
+                if (args.key !== 'pixel.png') throw Error('비교 키 누락');
+                return Uint8Array.from(image).buffer;
+              case 'prepare_copy':
+                mock.writes.push([
+                  args.from,
+                  args.to,
+                  args.paths,
+                  !!args.moving,
+                ]);
+                throw Error('공유 쓰기 권한 거부');
+              case 'rename_entry':
+                mock.renames.push(args);
+                if (args.newName === 'occupied.txt')
+                  throw Error('이미 사용 중인 이름입니다.');
+                if (args.newName === 'lost.txt')
+                  throw Error('공유 이름 변경 결과를 확인할 수 없습니다.');
+                return {
+                  path: args.newName,
+                  patch: {
+                    rows: [
+                      { path: args.path, status: 'right', right: info },
+                      { path: args.newName, status: 'left', left: info },
+                    ],
+                    errors: [],
+                    removed: [],
+                  },
+                };
+              case 'available_space':
+                return 4096;
+              case 'file_type_icon':
+                return new ArrayBuffer(0);
+              case 'double_click_interval':
+                return 500;
+              default:
+                if (/^(prepare_|execute_trash$|save_)/.test(command))
+                  mock.writes.push(command);
+                throw Error(`예상하지 않은 요청: ${command}`);
+            }
+          },
+        };
+        mock.hasDrop = () => listeners.has('tauri://drag-leave');
+        mock.drop = () => {
+          const event = 'tauri://drag-drop';
+          const id = listeners.get(event);
+          const rect = document.querySelector('.zone').getBoundingClientRect();
+          callbacks.get(id)({
+            event,
+            id,
+            payload: {
+              paths: [mapped, unc],
+              position: { x: rect.left + 8, y: rect.top + 8 },
+            },
+          });
+        };
+      },
+      { mapped, unc, local, image: images['/sample/z.png'] },
+    );
+    await page.goto(url);
+    const button = (name) => page.getByRole('button', { name, exact: true });
+    const row = (path) => page.locator(`[data-row-path="${path}"]`);
+    const side = (path) => row(path).locator('[data-source="left"]').first();
+    for (const name of ['왼쪽', '오른쪽']) {
+      await button(`${name} 비교 항목 선택`).click();
+    }
+    await row('empty').waitFor();
+    assert.deepEqual(await nativeFolderPaths(page), [local, mapped]);
+    await side('note.txt').press('Enter');
+    await page.getByText('공유 파일 · 읽기 전용').waitFor();
+    assert.equal(await button('오른쪽 저장').isDisabled(), true);
+    await button('뒤로 가기').click();
+    await side('pixel.png').press('Enter');
+    await page
+      .getByRole('region', { name: '이미지 비교' })
+      .locator('input:enabled')
+      .waitFor();
+    await button('뒤로 가기').click();
+    await button('뒤로 가기').click();
+
+    await page.waitForFunction(() => window.shareFolderMock.hasDrop());
+    await page.evaluate(() => window.shareFolderMock.drop());
+    await page
+      .getByText('복구 가능한 휴지통 이동을 보장할 수 없습니다.')
+      .waitFor();
+    assert.deepEqual(await nativeFolderPaths(page), [mapped, unc]);
+    await side('note.txt').click({ button: 'right' });
+    const menu = page.getByRole('menu');
+    await menu.getByRole('menuitem', { name: /이름 변경/ }).waitFor();
+    assert.equal(
+      await menu.getByRole('menuitem', { name: /휴지통/ }).count(),
+      0,
+    );
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Delete');
+    assert.equal(await button('오른쪽으로 복사').isEnabled(), true);
+    assert.equal(await button('오른쪽으로 이동').isEnabled(), true);
+    assert.equal(await button('이름 변경').isEnabled(), true);
+    assert.equal(await button('휴지통으로 이동').count(), 0);
+    assert.deepEqual(
+      await page.evaluate(() => window.shareFolderMock.writes),
+      [],
+    );
+    assert.equal(await page.locator('dialog[open]').count(), 0);
+
+    await page.keyboard.press('Control+r');
+    await page.getByText('공유 쓰기 권한 거부').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.shareFolderMock.writes), [
+      [mapped, unc, ['note.txt'], false],
+    ]);
+    await page.keyboard.press('Escape');
+    await page.locator('dialog[open]').waitFor({ state: 'hidden' });
+
+    const rename = page.getByRole('dialog', { name: '이름 변경' });
+    const name = rename.getByRole('textbox', { name: '새 이름' });
+    const confirm = rename.getByRole('button', { name: '확인', exact: true });
+    await page.keyboard.press('F2');
+    await name.fill('occupied.txt');
+    await confirm.click();
+    await rename.getByText('이미 사용 중인 이름입니다.').waitFor();
+    await name.fill('renamed.txt');
+    await confirm.click();
+    await rename.waitFor({ state: 'hidden' });
+    await side('renamed.txt').waitFor();
+    assert.equal(
+      await side('renamed.txt').getAttribute('aria-pressed'),
+      'true',
+    );
+
+    await page.keyboard.press('F2');
+    await name.fill('lost.txt');
+    await confirm.click();
+    await rename
+      .getByText('공유 이름 변경 결과를 확인할 수 없습니다.')
+      .waitFor();
+    assert.equal(await row('lost.txt').count(), 0);
+    await rename.getByRole('button', { name: '취소' }).click();
+    assert.deepEqual(
+      await page.evaluate(() =>
+        window.shareFolderMock.renames.map(({ roots, side, path, newName }) => [
+          roots,
+          side,
+          path,
+          newName,
+        ]),
+      ),
+      [
+        [[mapped, unc], 0, 'note.txt', 'occupied.txt'],
+        [[mapped, unc], 0, 'note.txt', 'renamed.txt'],
+        [[mapped, unc], 0, 'renamed.txt', 'lost.txt'],
+      ],
+    );
+    assert.deepEqual(await page.evaluate(() => window.shareFolderMock.writes), [
+      [mapped, unc, ['note.txt'], false],
+    ]);
+    await button('좌우 바꾸기').click();
+    await button('새로 고침').click();
+    await page.waitForFunction(() => window.shareFolderMock.finish);
+    assert.deepEqual(
+      await page.evaluate(() => {
+        const { left, right, refresh } = window.shareFolderMock.starts.at(-1);
+        return [left, right, refresh];
+      }),
+      [unc, mapped, true],
+    );
+    await row('empty').waitFor();
+    await button('새로 고침 취소').click();
+    await page.evaluate(() => window.shareFolderMock.finish(false));
+    await page.waitForFunction(() => {
+      const { starts, cancelled } = window.shareFolderMock;
+      return cancelled.includes(starts.at(-1).id);
+    });
+    assert.equal(await row('new-empty').count(), 0);
+    await button('새로 고침').click();
+    await page.waitForFunction(() => window.shareFolderMock.finish);
+    await page.evaluate(() => window.shareFolderMock.finish(true));
+    await page
+      .getByRole('alert')
+      .filter({ hasText: '공유 연결 끊김' })
+      .waitFor();
+    await row('empty').waitFor();
+    await button('새로 고침').click();
+    await page.waitForFunction(() => window.shareFolderMock.finish);
+    await page.evaluate(() => window.shareFolderMock.finish(false));
+    await row('new-empty').waitFor();
+  } finally {
+    await page.close();
+  }
+}
+
 export async function testNativeDropPairs(browser, images) {
+  await testShareFolders(browser, images);
   const page = await browser.newPage({ deviceScaleFactor: 2 });
   try {
     page.setDefaultTimeout(12000);
