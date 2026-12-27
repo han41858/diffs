@@ -155,37 +155,20 @@ export class PrecisionQueue {
   }
 }
 
-// The first child is the sticky heading. Rows below it are in document order;
-// locate the first intersecting row without measuring the whole list on scroll.
+// Exclude the part of the viewport covered by the sticky heading.
 export function viewportRows(list: HTMLElement): HTMLElement[] {
-  const { children } = list;
-  const first = children[1];
-  if (!first?.classList.contains('row-controls') || !list.clientHeight)
-    return [];
+  const heading = list.firstElementChild;
+  if (!heading || !list.clientHeight) return [];
   const bounds = list.getBoundingClientRect();
-  const top = Math.max(
-    0,
-    bounds.top,
-    children[0].getBoundingClientRect().bottom,
-  );
+  const top = Math.max(0, bounds.top, heading.getBoundingClientRect().bottom);
   const bottom = Math.min(window.innerHeight, bounds.top + list.clientHeight);
   if (top >= bottom || bounds.right <= 0 || bounds.left >= window.innerWidth)
     return [];
-  let start = 1;
-  let end = children.length;
-  while (start < end) {
-    const middle = (start + end) >>> 1;
-    if (children[middle].getBoundingClientRect().bottom <= top)
-      start = middle + 1;
-    else end = middle;
-  }
-  const visible = [];
-  for (let index = start; index < children.length; index++) {
-    const wrapper = children[index];
-    if (wrapper.getBoundingClientRect().top >= bottom) break;
-    const row = wrapper.firstElementChild;
-    if (row instanceof HTMLElement && row.dataset.rowPath !== undefined)
-      visible.push(row);
-  }
-  return visible;
+  // The mounted window is bounded, and may also contain a distant focused row.
+  return Array.from(
+    list.querySelectorAll<HTMLElement>('[data-row-path]'),
+  ).filter((row) => {
+    const rect = row.getBoundingClientRect();
+    return rect.bottom > top && rect.top < bottom;
+  });
 }

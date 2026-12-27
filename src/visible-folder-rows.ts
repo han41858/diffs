@@ -18,7 +18,25 @@ function folders(nodes: readonly Entry[]) {
 
 // Each group shares the sorted sibling array and stores only visible child
 // segments. A toggle replaces the affected segment and its ancestor groups.
-class VisibleGroup {
+// Sibling offsets are shared across projections. Only expanded branches
+// need an additional offset in the flattened sequence.
+const positions = new WeakMap<readonly Entry[], Map<string, number>>();
+function offsets(nodes: readonly Entry[]) {
+  let map = positions.get(nodes);
+  if (!map) {
+    map = new Map(nodes.map((node, index) => [node.path, index]));
+    positions.set(nodes, map);
+  }
+  return map;
+}
+
+export class VisibleGroup {
+  private readonly spans: {
+    start: number;
+    end: number;
+    sibling: number;
+    child: VisibleGroup;
+  }[];
   private readonly nodes: readonly Entry[];
   private readonly branches: ReadonlyMap<string, VisibleGroup>;
   readonly length: number;
@@ -31,6 +49,52 @@ class VisibleGroup {
     this.nodes = nodes;
     this.branches = branches;
     this.length = length;
+    this.spans = Array.from(branches, ([path, child]) => ({
+      sibling: offsets(nodes).get(path)!,
+      child,
+      start: 0,
+      end: 0,
+    })).sort((a, b) => a.sibling - b.sibling);
+    let extra = 0;
+    for (const span of this.spans) {
+      span.start = span.sibling + extra + 1;
+      span.end = span.start + span.child.length;
+      extra += span.child.length;
+    }
+  }
+
+  private preceding(value: number, by: 'start' | 'sibling') {
+    let lo = 0,
+      hi = this.spans.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.spans[mid][by] < value) lo = mid + 1;
+      else hi = mid;
+    }
+    return this.spans[lo - 1];
+  }
+
+  at(index: number): Entry | undefined {
+    if (index < 0 || index >= this.length) return;
+    const span = this.preceding(index + 1, 'start');
+    if (!span) return this.nodes[index];
+    if (index < span.end) return span.child.at(index - span.start);
+    return this.nodes[span.sibling + 1 + index - span.end];
+  }
+
+  indexOf(path: string): number {
+    const index = offsets(this.nodes);
+    for (let end = path.length; end > 0; end = path.lastIndexOf('/', end - 1)) {
+      const key = path.slice(0, end);
+      const sibling = index.get(key);
+      if (sibling === undefined) continue;
+      const span = this.preceding(sibling, 'sibling');
+      const position = span ? span.end + sibling - span.sibling - 1 : sibling;
+      if (key === path) return position;
+      const nested = this.branches.get(key)?.indexOf(path) ?? -1;
+      return nested < 0 ? -1 : position + 1 + nested;
+    }
+    return -1;
   }
 
   static project(nodes: readonly Entry[], open: ReadonlySet<string>) {
@@ -135,6 +199,10 @@ export class FolderProjection {
     this.tree = tree;
     this.open = open;
     this.visible = visible;
+  }
+
+  expanded(path: string) {
+    return this.open.has(path);
   }
 
   withTree(tree: readonly Entry[] | null): FolderProjection {

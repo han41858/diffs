@@ -928,3 +928,18 @@ button.row:hover {
 .trash-dialog li {
   margin-block: 0.35rem;
 }
+.list {
+  overflow-anchor: none;
+}
+.virtual-rows {
+  position: relative;
+  min-width: 840px;
+}
+.virtual-rows > [role='listitem'] {
+  position: absolute;
+  width: 100%;
+}
+.row-controls {
+  height: calc(15px + max(18px, 1.2857em));
+  grid-template-rows: minmax(0, 1fr);
+}

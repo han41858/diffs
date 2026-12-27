@@ -1960,7 +1960,13 @@ async function testFilterPublication(page, respond, file, dir) {
     const toggle = gallery.locator('[data-folder-toggle]').first();
     if (keyboard) await gallery.press('ArrowRight');
     else await toggle.click();
-    assert.deepEqual(await paths(), expandedPaths);
+    const mounted = await paths();
+    assert.ok(mounted.length > 1 && mounted.length < 100);
+    assert.deepEqual(mounted, expandedPaths.slice(0, mounted.length));
+    assert.equal(
+      await gallery.locator('../..').getAttribute('aria-setsize'),
+      String(expandedPaths.length),
+    );
     assert.equal(await gallery.getAttribute('aria-expanded'), 'true');
     assert.equal(await list.getAttribute('aria-busy'), 'false');
     if (keyboard) await gallery.press('ArrowLeft');
@@ -3566,6 +3572,12 @@ async function testProjectionWork() {
     newReads += reads;
     const expected = baselineOpen.has(folder) ? expandedPaths : closedPaths;
     assert.equal(projection.visible.length, baseline.length);
+    for (const index of [0, 1, 5000, 10001, 10002, 10003, 10004, 10005]) {
+      assert.equal(projection.visible.at(index)?.path, expected[index]);
+      if (expected[index])
+        assert.equal(projection.visible.indexOf(expected[index]), index);
+    }
+    assert.equal(projection.visible.indexOf(leaf), expected.indexOf(leaf));
     assert.deepEqual(
       baseline.map((row) => row.path),
       expected,
@@ -3651,7 +3663,9 @@ async function testComparisonRowWork(browser) {
       const rows = [
         { path: 'dir', left_dir: true, right_dir: true, status: 'same' },
         file('dir/child.txt'),
-        ...Array.from({ length: 1000 }, (_, index) => file(`row-${index}.txt`)),
+        ...Array.from({ length: 10000 }, (_, index) =>
+          file(`row-${index}.txt`),
+        ),
       ];
       window.isTauri = true;
       window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
@@ -3677,7 +3691,17 @@ async function testComparisonRowWork(browser) {
             case 'available_space':
               return new Promise((resolve) => probe.space.push(resolve));
             case 'start_comparison':
-              return { id: 'row-work', rows };
+              return {
+                id: 'row-work',
+                rows: probe.refresh
+                  ? [
+                      ...rows,
+                      ...Array.from({ length: 120 }, (_, i) =>
+                        file(`aaa-${i}.txt`),
+                      ),
+                    ]
+                  : rows,
+              };
             default:
               throw Error(`예상하지 않은 Tauri 명령: ${command}`);
           }
@@ -3698,7 +3722,17 @@ async function testComparisonRowWork(browser) {
     });
     await selected.waitFor();
     await page.waitForFunction(() => window.rowWork.space.length === 2);
-    assert.equal(await page.evaluate(() => window.rowWork.count), 1001);
+    const items = page.locator('.folder .list [role=listitem]');
+    const list = page.locator('.folder .list');
+    const edge = await list
+      .locator('[data-row-path]')
+      .last()
+      .getAttribute('data-row-path');
+    assert.equal(
+      await folder.locator('../..').getAttribute('aria-setsize'),
+      '10001',
+    );
+    assert.ok((await page.evaluate(() => window.rowWork.count)) < 100);
     await page.evaluate(() => window.rowWork.commits.splice(0));
     async function assertWork(rendered, removed = []) {
       const commits = await page.evaluate(() =>
@@ -3717,10 +3751,10 @@ async function testComparisonRowWork(browser) {
 
     await folder.press('ArrowRight');
     await child.waitFor();
-    await assertWork(['dir', 'dir/child.txt']);
+    await assertWork(['dir', 'dir/child.txt'], [edge]);
     await folder.press('ArrowLeft');
     await child.waitFor({ state: 'detached' });
-    await assertWork(['dir'], ['dir/child.txt']);
+    await assertWork(['dir', edge].sort(), ['dir/child.txt']);
     await selected.click();
     await page
       .locator('.folder-capacity')
@@ -3730,6 +3764,109 @@ async function testComparisonRowWork(browser) {
     await page.evaluate(() => window.rowWork.space[0](200));
     await page.getByText('여유 공간: 200 B', { exact: true }).waitFor();
     await assertWork([]);
+    const rowAt = (position) => list.locator(`[aria-posinset="${position}"]`);
+    const jump = async (fraction) => {
+      await list.evaluate(
+        (el, fraction) =>
+          (el.scrollTop = fraction * (el.scrollHeight - el.clientHeight)),
+        fraction,
+      );
+      await page.waitForFunction(
+        () => {
+          const el = document.querySelector('.folder .list');
+          const top = el
+            .querySelector('.heading')
+            .getBoundingClientRect().bottom;
+          const bottom = el.getBoundingClientRect().top + el.clientHeight;
+          const rows = [...el.querySelectorAll('.row-controls')]
+            .map((row) => row.getBoundingClientRect())
+            .filter((rect) => rect.bottom > top && rect.top < bottom);
+          return (
+            rows.length &&
+            rows[0].top <= top + 1 &&
+            rows.at(-1).bottom >= bottom - 1 &&
+            rows.every(
+              (rect, i) => !i || Math.abs(rows[i - 1].bottom - rect.top) < 1,
+            )
+          );
+        },
+        null,
+        { timeout: 4000 },
+      );
+      assert.ok(
+        (await items.count()) <=
+          (await list.evaluate(
+            (el) =>
+              Math.ceil(
+                el.clientHeight /
+                  el.querySelector('.row-controls').getBoundingClientRect()
+                    .height,
+              ) + 18,
+          )),
+      );
+    };
+    const end = rowAt(10001).locator('button.left');
+    await selected.press('End');
+    await end.waitFor({ timeout: 4000 });
+    assert.ok(await end.evaluate((el) => document.activeElement === el));
+    await end.click({ modifiers: ['Shift'] });
+    await page.getByText(/선택 10000개/).waitFor({ timeout: 4000 });
+    await end.press('Home');
+    await page.getByRole('button', { name: '복사 선택 해제' }).click();
+    await page.getByText(/선택 0개/).waitFor();
+    await folder.locator('button.left').press('Control+a');
+    await page.getByText(/선택 10000개/).waitFor({ timeout: 4000 });
+    await folder.press('ArrowRight');
+    assert.equal(
+      await child.locator('../..').getAttribute('aria-setsize'),
+      '10002',
+    );
+    await page.setViewportSize({ width: 760, height: 520 });
+    await list.evaluate((el) => (el.scrollLeft = 60));
+    for (const f of [0.5, 1, 0.13, 0.9, 0]) await jump(f);
+    assert.ok(await list.evaluate((el) => el.scrollLeft > 0));
+    await folder.press('ArrowLeft');
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await jump(0.5);
+    await jump(1);
+    await end.press('ArrowUp');
+    assert.ok(
+      await rowAt(10000)
+        .locator('button.left')
+        .evaluate((el) => document.activeElement === el),
+    );
+    await jump(0);
+    await selected.focus();
+    await page.evaluate(() => (window.rowWork.refresh = true));
+    await page.keyboard.press('F5');
+    await page.waitForFunction(
+      () =>
+        document.activeElement
+          ?.closest('[aria-posinset]')
+          ?.getAttribute('aria-posinset') === '122',
+      null,
+      { timeout: 4000 },
+    );
+    assert.ok(await selected.evaluate((el) => el === document.activeElement));
+    await jump(0.5);
+    const anchor = await list.evaluate(
+      (el) =>
+        el.scrollTop /
+        el.querySelector('.row-controls').getBoundingClientRect().height,
+    );
+    await list.evaluate((el) => (el.style.fontSize = '18px'));
+    await page.waitForFunction(
+      (anchor) => {
+        const el = document.querySelector('.folder .list');
+        const height = el
+          .querySelector('.row-controls')
+          .getBoundingClientRect().height;
+        return height > 33 && Math.abs(el.scrollTop / height - anchor) < 1;
+      },
+      anchor,
+      { timeout: 4000 },
+    );
+    await jump(1);
   } finally {
     await page.close();
   }
