@@ -61,7 +61,7 @@ export async function testFolderRefresh(browser) {
     file('src/m.ts', 'same'),
     file('src/z.ts', 'left'),
   ];
-  const added = [...unchanged, file('src/a.ts'), file('src/b.md')];
+  const added = [...unchanged, file('src/a.ts'), file('src/zz.md')];
   const selectAllRows = [
     ...initial,
     dir('src/empty'),
