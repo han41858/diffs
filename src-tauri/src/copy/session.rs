@@ -846,7 +846,10 @@ mod share_tests {
         fs::write(a.join(key), &payload).unwrap();
         let mut copies = Copies::default();
         copies.compare(&a, &b).unwrap();
-        copies.pair.as_mut().unwrap()[1].read.simulated_share = Some(Arc::default());
+        Arc::make_mut(copies.pair.as_mut().unwrap())[1]
+            .read
+            .simulated_share = Some(Arc::default());
+        copies.publish_snapshot();
         let plan = copies
             .prepare_transfer(&a, &b, vec!["nested".into(), key.into()], true)
             .unwrap();
