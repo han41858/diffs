@@ -39,6 +39,7 @@ type Props = {
   status: ComparisonStatus;
   error: string | undefined;
   waiting: number;
+  scanning: boolean;
   partial: boolean;
   busy: boolean;
   current: boolean;
@@ -79,6 +80,7 @@ export default memo(function ComparisonRow({
   status,
   error,
   waiting,
+  scanning,
   partial,
   busy,
   current,
@@ -105,8 +107,9 @@ export default memo(function ComparisonRow({
     ? `하위 정밀 비교 대기 ${waiting}개`
     : '정밀 비교 대기';
   const statusId = `${id}-status`;
-  const statusLabel =
-    status === 'pending'
+  const statusLabel = scanning
+    ? '파일 정보 확인 대기'
+    : status === 'pending'
       ? partial && folder
         ? '폴더 상태 집계 대기'
         : (!waiting && error) || pendingLabel
@@ -131,6 +134,7 @@ export default memo(function ComparisonRow({
     const Cell = source ? 'button' : 'div';
     const showEntry =
       directory ||
+      source ||
       modified !== undefined ||
       (error &&
         leftModified === undefined &&
@@ -257,7 +261,9 @@ export default memo(function ComparisonRow({
             {directory ? (
               <FolderIcon size={16} />
             ) : (
-              <FileTypeIcon name={modified !== undefined ? name : ''} />
+              <FileTypeIcon
+                name={source || modified !== undefined ? name : ''}
+              />
             )}
             <span>{name}</span>
           </span>

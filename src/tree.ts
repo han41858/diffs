@@ -36,7 +36,7 @@ function sortValue(node: Entry, { side, column }: TreeSort) {
     return node.folderBytes?.[side] ?? undefined;
   if (column !== 'name') return node[side]?.[column];
   const directory = side === 'left' ? node.left_dir : node.right_dir;
-  return directory || node[side] ? node.name : undefined;
+  return directory || node[side] || node.scan?.[side] ? node.name : undefined;
 }
 
 // Classify the path itself before folder statuses summarize their children.
@@ -75,6 +75,8 @@ function summarizeFolder(node: Entry, partial = false) {
     childError ||= child.status === 'error';
     childDifference ||= child.status !== 'same' && child.status !== 'pending';
   }
+  // A descendant can receive metadata before the directory itself.
+  if (node.scan) return;
   if (childError) node.status = 'error';
   else if (partial) {
     if (node.status !== 'error' && !node.structureChanged)
@@ -100,7 +102,7 @@ export function buildTree(
       name: parts.at(-1)!,
       depth: parts.length - 1,
       folder: !!(row.left_dir || row.right_dir),
-      waiting: row.status === 'pending' ? 1 : 0,
+      waiting: row.status === 'pending' && !row.scan ? 1 : 0,
       structureChanged: !failedPaths.has(row.path) && hasStructureChange(row),
       descendantStructureChanged: false,
       contentChanged: !failedPaths.has(row.path) && hasContentChange(row),
