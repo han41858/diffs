@@ -83,6 +83,14 @@ assert.ok(
 const policy = JSON.parse(read('.github/ai-development.json'));
 assert.equal(policy.repository, 'han41858/diffs');
 assert.equal(policy.base, 'dev');
+assert.match(
+  policy.image,
+  /^ghcr\.io\/han41858\/diffs\/format@sha256:[a-f0-9]{64}$/,
+);
+assert.equal(
+  policy.format.command,
+  'node .github/scripts/format-candidate.mjs --rustfmt "$@"',
+);
 assert.equal(policy.ci.workflow, 'ci.yml');
 assert.equal(policy.sequential, true);
 assert.ok(

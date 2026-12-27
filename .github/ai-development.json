@@ -66,11 +66,11 @@
     "src-tauri/capabilities/",
     "src-tauri/tauri.conf.json"
   ],
-  "image": "node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8",
+  "image": "ghcr.io/han41858/diffs/format@sha256:443e2a55fe704572240551f83bee1045e712af75d491b0ada5a6bf79df57e4ca",
   "format": {
     "name": "format",
-    "command": "node .github/scripts/format-candidate.mjs \"$@\"",
-    "timeoutSeconds": 30
+    "command": "node .github/scripts/format-candidate.mjs --rustfmt \"$@\"",
+    "timeoutSeconds": 120
   },
   "checks": [
     {
