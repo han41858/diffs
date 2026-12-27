@@ -223,12 +223,16 @@ assert.equal(windows['runs-on'], platforms.windows.runner);
 assert.equal(windows.needs, 'scope');
 assert.equal(windows.if, '${{ !cancelled() && (' + runRust + ') }}');
 assert.ok(!windows['continue-on-error']);
-const windowsTest = windows.steps.find(
-  (step) => step.run === 'cargo test --locked --no-default-features',
-);
-assert.equal(windowsTest['working-directory'], 'src-tauri');
-assert.equal(windowsTest.if, undefined);
-assert.ok(!windowsTest['continue-on-error']);
+for (const command of [
+  'cargo test --locked --no-default-features',
+  'cargo check --locked',
+]) {
+  const step = windows.steps.find((step) => step.run === command);
+  assert.ok(step, `Windows 검사 누락: ${command}`);
+  assert.equal(step['working-directory'], 'src-tauri');
+  assert.equal(step.if, undefined);
+  assert.ok(!step['continue-on-error']);
+}
 assert.ok(docs.includes(windows.name));
 assert.deepEqual(planner.needs, ['ui', 'desktop', 'windows']);
 assert.ok(

@@ -510,6 +510,17 @@ button.row:hover {
   width: 15px;
   color: var(--muted);
 }
+.entry .file-type-icon {
+  display: flex;
+  height: 15px;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: contain;
+  pointer-events: none;
+}
+.file-type-icon[data-system-icon] > svg {
+  visibility: hidden;
+}
 .directory .left svg {
   color: var(--blue-ink);
 }

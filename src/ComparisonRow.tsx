@@ -1,9 +1,9 @@
+import { FileTypeIcon } from './file-type-icons';
 import { memo, type RefObject } from 'react';
 import {
   Check,
   ChevronDown,
   ChevronRight,
-  FileText,
   Folder,
   FolderOpen,
 } from 'lucide-react';
@@ -259,7 +259,11 @@ export default memo(function ComparisonRow({
             ) : (
               <i />
             )}
-            {directory ? <FolderIcon size={16} /> : <FileText size={15} />}
+            {directory ? (
+              <FolderIcon size={16} />
+            ) : (
+              <FileTypeIcon name={modified !== undefined ? name : ''} />
+            )}
             <span>{name}</span>
           </span>
         )}
