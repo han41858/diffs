@@ -710,6 +710,10 @@ mod share_tests {
             "disconnected",
             "replaced",
             "lost_after_publish",
+            "cancel_after_publish",
+            "source_resized",
+            "target_resized",
+            "target_replaced",
         ] {
             let tmp = tempfile::tempdir().unwrap();
             let root = tmp.path().canonicalize().unwrap();
@@ -737,8 +741,20 @@ mod share_tests {
             let results = copies
                 .execute(plan.id, HashSet::from([key.into()]), &control, |p| {
                     if p.committed > 0 {
-                        if scenario == "lost_after_publish" {
-                            *state.lock().unwrap() = Some(ErrorKind::ConnectionReset);
+                        match scenario {
+                            "lost_after_publish" => {
+                                *state.lock().unwrap() = Some(ErrorKind::ConnectionReset);
+                            }
+                            "cancel_after_publish" => {
+                                control.change(plan.id, Action::Cancel).unwrap();
+                            }
+                            "source_resized" => fs::write(a.join(key), b"short").unwrap(),
+                            "target_resized" => fs::write(b.join(key), b"longer!").unwrap(),
+                            "target_replaced" => {
+                                fs::rename(b.join(key), b.join("saved")).unwrap();
+                                fs::write(b.join(key), b"source").unwrap();
+                            }
+                            _ => (),
                         }
                     } else if p.bytes > 0 {
                         match scenario {
@@ -756,17 +772,34 @@ mod share_tests {
             let expected = match scenario {
                 "copy" => "copied",
                 "move" => "moved",
-                "cancel" => "cancelled",
+                "cancel" | "cancel_after_publish" => "cancelled",
                 _ => "failed",
             };
             assert_eq!(results[0].status, expected, "{scenario}: {:?}", results[0]);
+            if matches!(
+                scenario,
+                "source_resized" | "target_resized" | "target_replaced"
+            ) {
+                assert!(results[0].changed && results[0].published);
+            }
             if scenario == "move" {
                 assert!(!a.join(key).exists());
             } else {
-                assert_eq!(fs::read(a.join(key)).unwrap(), b"source");
+                let source: &[u8] = if scenario == "source_resized" {
+                    b"short"
+                } else {
+                    b"source"
+                };
+                assert_eq!(fs::read(a.join(key)).unwrap(), source);
             }
             let bytes: &[u8] = match scenario {
-                "copy" | "move" | "lost_after_publish" => b"source",
+                "copy"
+                | "move"
+                | "lost_after_publish"
+                | "cancel_after_publish"
+                | "source_resized"
+                | "target_replaced" => b"source",
+                "target_resized" => b"longer!",
                 "replaced" => b"replacement",
                 _ => b"previous",
             };
@@ -781,6 +814,57 @@ mod share_tests {
                     .any(|r| r.path == "nested" && r.right_dir_modified.is_some()));
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn simulated_share_move_does_not_read_file_data_after_commit() {
+        use std::io::Read;
+
+        fn read_calls() -> u64 {
+            let mut buf = [0; 512];
+            let n = fs::File::open("/proc/thread-self/io")
+                .unwrap()
+                .read(&mut buf)
+                .unwrap();
+            std::str::from_utf8(&buf[..n])
+                .unwrap()
+                .lines()
+                .find_map(|line| line.strip_prefix("syscr: "))
+                .unwrap()
+                .parse()
+                .unwrap()
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (a, b) = (root.join("a"), root.join("b"));
+        fs::create_dir_all(a.join("nested")).unwrap();
+        fs::create_dir(&b).unwrap();
+        let key = "nested/item";
+        let payload = vec![42; 256 * 1024];
+        fs::write(a.join(key), &payload).unwrap();
+        let mut copies = Copies::default();
+        copies.compare(&a, &b).unwrap();
+        copies.pair.as_mut().unwrap()[1].read.simulated_share = Some(Arc::default());
+        let plan = copies
+            .prepare_transfer(&a, &b, vec!["nested".into(), key.into()], true)
+            .unwrap();
+        let mut at_commit = None;
+        let results = copies
+            .execute(plan.id, HashSet::new(), &Control::default(), |p| {
+                if p.committed > 0 {
+                    assert!(at_commit.replace(read_calls()).is_none());
+                }
+            })
+            .unwrap();
+        // The first counter sample accounts for one read after its snapshot.
+        // Folder finalization and the move checks must add no further reads.
+        assert_eq!(read_calls(), at_commit.unwrap() + 1);
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|r| r.status == "moved"), "{results:?}");
+        assert!(!a.join("nested").exists());
+        assert_eq!(fs::read(b.join(key)).unwrap(), payload);
     }
 
     #[test]

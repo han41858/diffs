@@ -547,28 +547,25 @@ fn finish_move(
         if current.preview.target != expected.target
             || current.preview.target_revision.as_ref() != Some(&revisions[1])
             || current.preview.source_revision != expected.source_revision
+            || current.preview.size != expected.size
         {
             return Err(changed_error());
         }
+        // Keep the verified target open through source removal. The completed
+        // write and sync establish the transfer result; only check metadata here.
+        let target = current
+            .destination
+            .as_ref()
+            .ok_or_else(changed_error)?
+            .verified_target(expected.target.rsplit('/').next().unwrap())?;
+        transfer.checkpoint()?;
         if from.is_share() || to.is_share() {
-            let target = current
-                .destination
-                .as_ref()
-                .ok_or_else(changed_error)?
-                .verified_target(expected.target.rsplit('/').next().unwrap())?;
-            if revision(&target)? != revisions[1]
-                || !crate::same_bytes_checked(&current.source, &target, expected.size, &|| {
-                    transfer.checkpoint()
-                })?
-                || revision(&target)? != revisions[1]
-            {
-                return Err(changed_error());
-            }
-            transfer.checkpoint()?;
             from.verify()
                 .and_then(|_| to.verify())
                 .map_err(io::Error::other)?;
-            return remove_source(from, expected, &current.source);
+        }
+        if target.metadata()?.len() != expected.size || revision(&target)? != revisions[1] {
+            return Err(changed_error());
         }
         remove_source(from, expected, &current.source)
     })();
