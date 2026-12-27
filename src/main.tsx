@@ -1,3 +1,4 @@
+import { useRowWindow } from './use-row-window';
 import { useVisibleFileTypeIcons } from './file-type-icons';
 import {
   lazy,
@@ -581,7 +582,11 @@ function Listing({
   const scroll = useRef({ top: 0, left: 0 });
   const detailTrigger = useRef<HTMLElement | null>(null);
   const refreshButton = useRef<HTMLButtonElement>(null);
-  const restoreRefreshPosition = useRef<(() => void) | null>(null);
+  type Restore = (
+    rows: FolderProjection['visible'],
+    viewport: ReturnType<typeof useRowWindow>,
+  ) => void;
+  const restoreRefreshPosition = useRef<Restore | null>(null);
 
   const capturePosition = useCallback(
     (refinement: boolean, transferId?: number) => {
@@ -591,55 +596,46 @@ function Listing({
       const position = { top: element.scrollTop, left: element.scrollLeft };
       const anchors = refinement
         ? viewportRows(element).map((row) => ({
-            row,
-            top: row.getBoundingClientRect().top,
+            path: row.dataset.rowPath!,
+            index:
+              Number(
+                row.closest('[aria-posinset]')!.getAttribute('aria-posinset'),
+              ) - 1,
           }))
         : [];
       const focused = document.activeElement;
       const controls = focused?.closest('.row-controls');
       const selector = '[data-row-path]';
       const trigger =
-        controls?.parentElement === element
+        controls && element.contains(controls)
           ? controls.querySelector<HTMLElement>(selector)
           : null;
       const path = trigger?.dataset.rowPath;
       const source =
         focused instanceof HTMLElement ? focused.dataset.source : undefined;
       const index =
-        controls?.parentElement === element
-          ? Array.prototype.indexOf.call(element.children, controls) - 1
+        controls && element.contains(controls)
+          ? Number(controls.parentElement?.getAttribute('aria-posinset')) - 1
           : -1;
 
-      restoreRefreshPosition.current = () => {
-        const anchor = anchors.find(({ row }) => row.isConnected);
-        if (anchor) {
-          element.scrollTo({
-            top:
-              element.scrollTop +
-              anchor.row.getBoundingClientRect().top -
-              anchor.top,
-            left: position.left,
-          });
-        } else {
-          element.scrollTo(position);
-        }
+      restoreRefreshPosition.current = (rows, viewport) => {
+        const anchor = anchors.find(({ path }) => rows.indexOf(path) >= 0);
+        const shift = anchor
+          ? (rows.indexOf(anchor.path) - anchor.index) * viewport.height
+          : 0;
+        element.scrollTo({ ...position, top: position.top + shift });
         if (path === undefined) return;
         if (refinement && document.activeElement !== document.body) return;
-        const displayed = Array.from(
-          element.querySelectorAll<HTMLElement>(selector),
-        );
-        const match = displayed.find(
-          (button) => button.dataset.rowPath === path,
-        );
-        const row = match ?? displayed[Math.min(index, displayed.length - 1)];
-        const cell = source
-          ? match?.querySelector<HTMLElement>(`[data-source="${source}"]`)
-          : null;
-        (cell ?? row ?? refreshButton.current ?? element).focus({
-          preventScroll: true,
+        const match = rows.indexOf(path);
+        if (!rows.length) {
+          (refreshButton.current ?? element).focus({ preventScroll: true });
+          return;
+        }
+        viewport.mount({
+          index: match < 0 ? Math.min(index, rows.length - 1) : match,
+          source: match < 0 ? undefined : source,
+          reveal: !refinement && (transferId === undefined || match < 0),
         });
-        if (!refinement && (transferId === undefined || !match))
-          row?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       };
     },
     [],
@@ -730,9 +726,7 @@ function Listing({
   const setSelectedRow = useCallback((element: HTMLElement | null) => {
     selectedRow.current = element;
   }, []);
-  useEffect(() => {
-    selectedRow.current?.scrollIntoView({ block: 'nearest' });
-  }, []);
+
   const criteria = useMemo(
     () => ({
       mode: filterMode,
@@ -787,13 +781,6 @@ function Listing({
     });
   }, [filterPending, filterInput, capturePosition]);
 
-  useLayoutEffect(() => {
-    if (filterPending) return;
-    displayed.current = filtered;
-    const restore = restoreRefreshPosition.current;
-    restoreRefreshPosition.current = null;
-    restore?.();
-  }, [rows, filtered, filterPending]);
   const { targets, recursive, selectedBytes } = useMemo(() => {
     const { side, paths } = selection;
     const eligible = new Set<string>();
@@ -851,6 +838,31 @@ function Listing({
   const currentProjection = projection.withTree(filtered);
   if (currentProjection !== projection) setProjection(currentProjection);
   const { visible } = currentProjection;
+  const rowWindow = useRowWindow(list, visible, active);
+  const { indices, height } = rowWindow;
+  const recent = useRef(lastFile);
+  useLayoutEffect(() => {
+    if (!recent.current || !active) return;
+    const index = visible.indexOf(recent.current);
+    if (index < 0 && partial) return;
+    recent.current = '';
+    if (index >= 0 && list.current) {
+      const element = list.current;
+      const bottom =
+        (index + 1) * height +
+        element.firstElementChild!.getBoundingClientRect().height;
+      if (bottom > element.clientHeight)
+        element.scrollTop = bottom - element.clientHeight;
+    }
+  }, [active, visible, partial, height]);
+  useLayoutEffect(() => {
+    if (filterPending) return;
+    displayed.current = filtered;
+    const restore = restoreRefreshPosition.current;
+    restoreRefreshPosition.current = null;
+    restore?.(visible, rowWindow);
+  }, [rows, filtered, filterPending]);
+
   function toggle(path: string) {
     setProjection((previous) => previous.toggle(path));
   }
@@ -1048,17 +1060,12 @@ function Listing({
     const element = list.current;
     if (element) {
       const position = { top: element.scrollTop, left: element.scrollLeft };
-      restoreRefreshPosition.current = () => {
+      restoreRefreshPosition.current = (rows, viewport) => {
         element.scrollTo(position);
-        const row = Array.from(
-          element.querySelectorAll<HTMLElement>('[data-row-path]'),
-        ).find((row) => row.dataset.rowPath === path);
-        const cell = row?.querySelector<HTMLElement>(
-          `[data-source="${target.side}"]`,
-        );
-        (cell ?? row ?? refreshButton.current ?? element).focus({
-          preventScroll: true,
-        });
+        const index = rows.indexOf(path);
+        if (index >= 0)
+          viewport.mount({ index, source: target.side, reveal: true });
+        else (refreshButton.current ?? element).focus({ preventScroll: true });
       };
     }
     setProjection((previous) => previous.copyExpansion(target.path, path));
@@ -1231,59 +1238,80 @@ function Listing({
               : '표시할 파일이 없습니다.'}
           </p>
         ) : (
-          visible.map((row, _index, opened) => {
-            const left = swapped ? 'right' : 'left';
-            const right = swapped ? 'left' : 'right';
-            const leftDir = Boolean(sourceFolder(row, left));
-            const rightDir = Boolean(sourceFolder(row, right));
-            const leftSource =
-              native && canSelect(row, left) ? left : undefined;
-            const rightSource =
-              native && canSelect(row, right) ? right : undefined;
-            const selectable = Boolean(leftSource || rightSource);
-            const picked = selectable && selection.paths.has(row.path);
-            return (
-              <ComparisonRow
-                key={row.path}
-                id={folderRowId(listId, row.path)}
-                path={row.path}
-                name={row.name}
-                depth={row.depth}
-                folder={row.folder}
-                expanded={row.children.length ? opened : undefined}
-                status={swapped ? opposite(row.status) : row.status}
-                error={row.error}
-                waiting={row.waiting}
-                partial={partial && (row.folder || selectable)}
-                busy={busy && !partial && selectable}
-                current={selected === row.path}
-                setSelectedRow={setSelectedRow}
-                actions={rowActions}
-                leftSource={leftSource}
-                leftDir={leftDir}
-                leftBytes={
-                  leftDir ? (row.folderBytes?.[left] ?? null) : row[left]?.size
-                }
-                leftModified={row[left]?.modified}
-                leftPicked={picked && selection.side === leftSource}
-                rightSource={rightSource}
-                rightDir={rightDir}
-                rightBytes={
-                  rightDir
-                    ? (row.folderBytes?.[right] ?? null)
-                    : row[right]?.size
-                }
-                rightModified={row[right]?.modified}
-                rightPicked={picked && selection.side === rightSource}
-              />
-            );
-          })
+          <div
+            role="list"
+            className="virtual-rows"
+            aria-label="폴더 비교 결과"
+            style={{ height: visible.length * height }}
+          >
+            {indices.map((index) => {
+              const row = visible.at(index)!;
+              const opened = currentProjection.expanded(row.path);
+              const left = swapped ? 'right' : 'left';
+              const right = swapped ? 'left' : 'right';
+              const leftDir = Boolean(sourceFolder(row, left));
+              const rightDir = Boolean(sourceFolder(row, right));
+              const leftSource =
+                native && canSelect(row, left) ? left : undefined;
+              const rightSource =
+                native && canSelect(row, right) ? right : undefined;
+              const selectable = Boolean(leftSource || rightSource);
+              const picked = selectable && selection.paths.has(row.path);
+              return (
+                <div
+                  role="listitem"
+                  key={row.path}
+                  aria-setsize={visible.length}
+                  aria-posinset={index + 1}
+                  style={{ top: index * height }}
+                >
+                  <ComparisonRow
+                    id={folderRowId(listId, row.path)}
+                    path={row.path}
+                    name={row.name}
+                    depth={row.depth}
+                    folder={row.folder}
+                    expanded={row.children.length ? opened : undefined}
+                    status={swapped ? opposite(row.status) : row.status}
+                    error={row.error}
+                    waiting={row.waiting}
+                    partial={partial && (row.folder || selectable)}
+                    busy={busy && !partial && selectable}
+                    current={selected === row.path}
+                    setSelectedRow={setSelectedRow}
+                    actions={rowActions}
+                    leftSource={leftSource}
+                    leftDir={leftDir}
+                    leftBytes={
+                      leftDir
+                        ? (row.folderBytes?.[left] ?? null)
+                        : row[left]?.size
+                    }
+                    leftModified={row[left]?.modified}
+                    leftPicked={picked && selection.side === leftSource}
+                    rightSource={rightSource}
+                    rightDir={rightDir}
+                    rightBytes={
+                      rightDir
+                        ? (row.folderBytes?.[right] ?? null)
+                        : row[right]?.size
+                    }
+                    rightModified={row[right]?.modified}
+                    rightPicked={picked && selection.side === rightSource}
+                  />
+                </div>
+              );
+            })}
+          </div>
         )}
       </>
     ),
     [
       busy,
       filtered,
+      currentProjection,
+      indices,
+      height,
       listId,
       partial,
       rowActions,
@@ -1306,7 +1334,17 @@ function Listing({
         ref={list}
         tabIndex={-1}
         aria-busy={filterPending}
-        onKeyDown={selectVisibleFiles}
+        onFocusCapture={(event) =>
+          rowWindow.setFocused(
+            (event.target as HTMLElement).closest<HTMLElement>(
+              '[data-row-path]',
+            )?.dataset.rowPath,
+          )
+        }
+        onKeyDown={(event) => {
+          rowWindow.navigate(event);
+          selectVisibleFiles(event);
+        }}
       >
         {listContent}
       </section>
