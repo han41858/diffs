@@ -97,13 +97,22 @@ export class VisibleGroup {
     return -1;
   }
 
-  static project(nodes: readonly Entry[], open: ReadonlySet<string>) {
+  static project(
+    nodes: readonly Entry[],
+    open: ReadonlySet<string>,
+    previous?: VisibleGroup,
+  ): VisibleGroup {
+    if (previous?.nodes === nodes) return previous;
     const branches = new Map<string, VisibleGroup>();
     let length = nodes.length;
     if (open.size) {
       for (const [path, node] of folders(nodes)) {
         if (!open.has(path)) continue;
-        const child = VisibleGroup.project(node.children, open);
+        const child = VisibleGroup.project(
+          node.children,
+          open,
+          previous?.branches.get(path),
+        );
         branches.set(path, child);
         length += child.length;
       }
@@ -206,7 +215,13 @@ export class FolderProjection {
   }
 
   withTree(tree: readonly Entry[] | null): FolderProjection {
-    return tree === this.tree ? this : new FolderProjection(tree, this.open);
+    return tree === this.tree
+      ? this
+      : new FolderProjection(
+          tree,
+          this.open,
+          VisibleGroup.project(tree ?? noRows, this.open, this.visible),
+        );
   }
 
   toggle(path: string): FolderProjection {

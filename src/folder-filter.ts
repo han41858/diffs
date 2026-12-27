@@ -29,7 +29,11 @@ function matchesStatus(
   return row.status === mode;
 }
 
+const projections = new WeakMap<FolderFilter, WeakMap<Entry[], Entry[]>>();
+
 function filterArguments({ criteria, tree, partial, empty }: FilterInput) {
+  let cache = projections.get(criteria);
+  if (!cache) projections.set(criteria, (cache = new WeakMap()));
   const options = { dot: true, strictBrackets: true, nonegate: true };
   const included = criteria.include.map((pattern) => match(pattern, options));
   const excluded = criteria.exclude.map((pattern) => match(pattern, options));
@@ -43,6 +47,7 @@ function filterArguments({ criteria, tree, partial, empty }: FilterInput) {
       criteria.mode === 'structure' ||
       empty.left.has(row.path) ||
       empty.right.has(row.path),
+    cache,
   ] as const;
 }
 
