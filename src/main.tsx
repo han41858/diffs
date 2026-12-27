@@ -363,6 +363,16 @@ function sortLabel(side: TreeSort['side'], column: TreeSort['column']) {
   return `${side === 'left' ? '왼쪽' : '오른쪽'} ${sortColumns[column]} 정렬`;
 }
 
+function folderRowId(listId: string, path: string) {
+  // Escape UTF-16 code units without normalizing the path. Keep hyphens
+  // reserved for the boundaries between the row, side and metadata kind.
+  const encoded = path.replace(
+    /[^a-zA-Z0-9]/g,
+    (unit) => `_${unit.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
+  return `${listId}-row-${encoded}`;
+}
+
 function Listing({
   roots,
   rows,
@@ -492,7 +502,7 @@ function Listing({
     };
   }, [leftRoot, rightRoot, spaceRevision]);
 
-  const metadataPrefix = useId();
+  const listId = useId();
   const collapse = useRef<{ timer?: number } | undefined>(undefined);
   function cancelCollapse() {
     window.clearTimeout(collapse.current?.timer);
@@ -1211,7 +1221,8 @@ function Listing({
               : '표시할 파일이 없습니다.'}
           </p>
         ) : (
-          visible.map((r, index, opened) => {
+          visible.map((r, _index, opened) => {
+            const rowId = folderRowId(listId, r.path);
             const selectable =
               native && (canSelect(r, 'left') || canSelect(r, 'right'));
             const RowTag = selectable ? 'div' : 'button';
@@ -1219,13 +1230,11 @@ function Listing({
             const Arrow = opened ? ChevronDown : ChevronRight;
             const Icon = opened ? FolderOpen : Folder;
             const status = swapped ? opposite(r.status) : r.status;
-            const pendingId = r.waiting
-              ? `${metadataPrefix}-${index}-pending`
-              : undefined;
+            const pendingId = r.waiting ? `${rowId}-pending` : undefined;
             const pendingLabel = r.folder
               ? `하위 정밀 비교 대기 ${r.waiting}개`
               : '정밀 비교 대기';
-            const statusId = `${metadataPrefix}-${index}-status`;
+            const statusId = `${rowId}-status`;
             const statusLabel =
               partial && r.folder
                 ? '폴더 상태 집계 대기'
@@ -1235,6 +1244,7 @@ function Listing({
             return (
               <div className="row-controls" key={r.path}>
                 <RowTag
+                  id={rowId}
                   role={selectable ? 'group' : undefined}
                   aria-label={selectable ? r.path : undefined}
                   aria-describedby={selectable ? pendingId : statusId}
@@ -1297,7 +1307,7 @@ function Listing({
                     const f = r[inputSide];
                     const dir = sourceFolder(r, inputSide);
                     const canPick = selectable && canSelect(r, inputSide);
-                    const metadataId = `${metadataPrefix}-${index}-${side}`;
+                    const metadataId = `${rowId}-${side}`;
                     const bytes = dir
                       ? (r.folderBytes?.[inputSide] ?? null)
                       : f?.size;
@@ -1521,7 +1531,7 @@ function Listing({
     [
       busy,
       filtered,
-      metadataPrefix,
+      listId,
       partial,
       selected,
       selection,
