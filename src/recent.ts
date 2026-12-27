@@ -96,6 +96,8 @@ export function remember(
   items: RecentComparison[],
   entry: RecentComparison,
 ): RecentComparison[] {
+  // A share selection belongs to the verified handle, not a replayable path.
+  if (entry.pair.some((source) => source.pin)) return items;
   const remaining = items.filter(
     ({ pair }) =>
       !pair.every((source, i) => {

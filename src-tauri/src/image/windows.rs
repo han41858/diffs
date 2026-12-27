@@ -1,6 +1,9 @@
 use super::READ_ERROR;
+pub(crate) use crate::selected_file::path::valid_name;
+use crate::selected_file::path::is_local_volume;
 use std::{
     fs::File,
+    io,
     mem::{size_of, MaybeUninit},
     os::windows::{
         fs::MetadataExt,
@@ -58,6 +61,12 @@ unsafe extern "system" {
         share_access: u32,
         open_options: u32,
     ) -> i32;
+    fn RtlNtStatusToDosError(status: i32) -> u32;
+}
+
+pub(crate) fn nt_error(status: i32) -> io::Error {
+    // SAFETY: this conversion accepts any NTSTATUS value.
+    io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32)
 }
 
 #[link(name = "kernel32")]
@@ -73,65 +82,40 @@ pub(super) fn split_file_path(path: &Path) -> Option<(&Path, &str)> {
     Some((Path::new(root), key))
 }
 
-pub(crate) fn valid_name(name: &str) -> bool {
-    if name.is_empty()
-        || name.ends_with('.')
-        || name.ends_with(' ')
-        || name.chars().any(|c| {
-            c <= '\u{1f}' || matches!(c, '\\' | '/' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
-        })
-    {
-        return false;
-    }
-    let stem = name
-        .split_once('.')
-        .map_or(name, |(stem, _)| stem)
-        .trim_end_matches(' ')
-        .to_ascii_uppercase();
-    if matches!(
-        stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) {
-        return false;
-    }
-    !stem
-        .strip_prefix("COM")
-        .or_else(|| stem.strip_prefix("LPT"))
-        .is_some_and(|port| {
-            matches!(
-                port,
-                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-            )
-        })
-}
-
-pub(crate) fn volume_root(drive: u8) -> Result<String, String> {
+pub(crate) fn dos_target(drive: u8) -> io::Result<String> {
     let device = [u16::from(drive.to_ascii_uppercase()), u16::from(b':'), 0];
     let mut targets = [0u16; 1024];
     // SAFETY: device is NUL-terminated; targets is writable for the supplied UTF-16 capacity.
     let len =
         unsafe { QueryDosDeviceW(device.as_ptr(), targets.as_mut_ptr(), targets.len() as u32) };
+    if len == 0 {
+        return Err(io::Error::last_os_error());
+    }
     // The first string is the current mapping; later strings can be prior mappings.
-    let result = targets.get(..len as usize).ok_or(READ_ERROR)?;
-    let end = result
-        .iter()
-        .position(|&unit| unit == 0)
-        .ok_or(READ_ERROR)?;
-    let target = String::from_utf16(&result[..end]).map_err(|_| READ_ERROR)?;
-    // Accept only a direct local disk-volume mapping, not SUBST paths or network devices.
-    // Open the returned volume itself so a later drive-letter remap cannot redirect the open.
-    if !target
-        .strip_prefix(r"\Device\HarddiskVolume")
-        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
-    {
+    let invalid = || io::Error::from(io::ErrorKind::InvalidData);
+    let result = targets.get(..len as usize).ok_or_else(invalid)?;
+    let end = result.iter().position(|&unit| unit == 0).ok_or_else(invalid)?;
+    String::from_utf16(&result[..end]).map_err(|_| invalid())
+}
+
+pub(crate) fn volume_root(drive: u8) -> Result<String, String> {
+    let target = dos_target(drive).map_err(|_| READ_ERROR)?;
+    // Use the volume itself, not the drive letter, and never admit network or SUBST here.
+    if !is_local_volume(&target) {
         return Err(READ_ERROR.into());
     }
     Ok(format!("{target}\\"))
 }
 
-fn open_at(parent: Option<&File>, name: &str, directory: bool) -> Result<File, String> {
+pub(crate) fn open_at(
+    parent: Option<&File>,
+    name: &str,
+    directory: bool,
+    allow_delete: bool,
+) -> io::Result<File> {
+    let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     let mut wide: Vec<u16> = name.encode_utf16().collect();
-    let length = u16::try_from(wide.len() * size_of::<u16>()).map_err(|_| READ_ERROR)?;
+    let length = u16::try_from(wide.len() * size_of::<u16>()).map_err(|_| invalid())?;
     let mut name = UnicodeString {
         length,
         maximum_length: length,
@@ -160,25 +144,28 @@ fn open_at(parent: Option<&File>, name: &str, directory: bool) -> Result<File, S
             access | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
             &mut attributes,
             io_status.as_mut_ptr(),
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | if allow_delete { 0x0004 } else { 0 },
             FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
         )
     };
-    if status < 0 || handle.is_null() {
-        return Err(READ_ERROR.into());
+    if status < 0 {
+        return Err(nt_error(status));
+    }
+    if handle.is_null() {
+        return Err(invalid());
     }
     // SAFETY: successful NtOpenFile transfers one owned handle. File now closes it
     // exactly once, including when one of the checks below fails.
     let file = unsafe { File::from_raw_handle(handle) };
     // SAFETY: the File keeps this borrowed handle live for GetFileType.
     if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK {
-        return Err(READ_ERROR.into());
+        return Err(invalid());
     }
-    let info = file.metadata().map_err(|_| READ_ERROR)?;
+    let info = file.metadata()?;
     if info.file_attributes() & (FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_REPARSE_POINT) != 0
         || info.is_dir() != directory
     {
-        return Err(READ_ERROR.into());
+        return Err(invalid());
     }
     Ok(file)
 }
@@ -203,14 +190,14 @@ pub(super) fn open(root: &Path, key: &str) -> Result<File, String> {
         return Err(READ_ERROR.into());
     }
     let (file, dirs) = names.split_last().ok_or(READ_ERROR)?;
-    let mut dir = open_at(None, &volume_root(drive)?, true)?;
+    let mut dir = open_at(None, &volume_root(drive)?, true, false).map_err(|_| READ_ERROR)?;
     // Keep every ancestor open without delete sharing until the leaf is open.
     // Each lookup is a single name relative to a checked parent, never a reopened path.
     let mut ancestors = Vec::with_capacity(dirs.len());
     for name in dirs {
-        let next = open_at(Some(&dir), name, true)?;
+        let next = open_at(Some(&dir), name, true, false).map_err(|_| READ_ERROR)?;
         ancestors.push(dir);
         dir = next;
     }
-    open_at(Some(&dir), file, false)
+    open_at(Some(&dir), file, false, false).map_err(|_| READ_ERROR.into())
 }

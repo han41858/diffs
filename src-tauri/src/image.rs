@@ -27,22 +27,25 @@ pub fn read_image_file(path: &Path) -> Result<Vec<u8>, String> {
     read_image(root, key)
 }
 
+pub(crate) fn validate_extension(path: &Path) -> Result<(), String> {
+    if path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+        ["png", "jpg", "jpeg", "webp"].iter().any(|supported| ext.eq_ignore_ascii_case(supported))
+    }) {
+        Ok(())
+    } else {
+        Err("지원하는 이미지의 상대 경로가 필요합니다.".into())
+    }
+}
+
 pub fn read_image(root: &Path, key: &str) -> Result<Vec<u8>, String> {
     if !root.is_absolute()
         || key
             .split('/')
             .any(|part| part.is_empty() || part == "." || part == "..")
-        || !Path::new(key)
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| {
-                ["png", "jpg", "jpeg", "webp"]
-                    .iter()
-                    .any(|supported| ext.eq_ignore_ascii_case(supported))
-            })
     {
         return Err("지원하는 이미지의 상대 경로가 필요합니다.".into());
     }
+    validate_extension(Path::new(key))?;
     if root
         .components()
         .any(|part| matches!(part, Component::ParentDir | Component::CurDir))
@@ -51,7 +54,14 @@ pub fn read_image(root: &Path, key: &str) -> Result<Vec<u8>, String> {
     }
 
     let file = platform::open(root, key)?;
-    let info = file.metadata().map_err(|_| READ_ERROR)?;
+    read_open_image(&file, |_| READ_ERROR.into())
+}
+
+pub(crate) fn read_open_image(
+    file: &std::fs::File,
+    error: impl Fn(std::io::Error) -> String,
+) -> Result<Vec<u8>, String> {
+    let info = file.metadata().map_err(&error)?;
     if !info.is_file() || info.len() > LIMIT {
         return Err(SIZE_ERROR.into());
     }
@@ -60,7 +70,7 @@ pub fn read_image(root: &Path, key: &str) -> Result<Vec<u8>, String> {
     // Read one byte beyond the limit to detect growth after the metadata check.
     file.take(LIMIT + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| READ_ERROR)?;
+        .map_err(error)?;
     if bytes.len() as u64 > LIMIT {
         return Err(SIZE_ERROR.into());
     }

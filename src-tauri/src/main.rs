@@ -2,6 +2,7 @@
 
 use diffs::comparison::{CompareSessions, ComparisonProgress, ComparisonResult, PrecisionResult};
 use diffs::copy::text::{self, Snapshot};
+use diffs::selected_file::{Selection, Selections};
 use std::{
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
@@ -20,9 +21,17 @@ async fn choose_source(window: tauri::WebviewWindow) -> Result<Option<String>, S
         .map_err(|e| e.to_string())?
 }
 
+type SelectedFiles = std::sync::Arc<Selections>;
+
 #[tauri::command]
-fn directory(path: PathBuf) -> Result<bool, String> {
-    diffs::directory(&path)
+async fn directory(
+    path: PathBuf,
+    selections: tauri::State<'_, SelectedFiles>,
+) -> Result<Selection, String> {
+    let selections = selections.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || selections.select(&path))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -44,9 +53,15 @@ async fn available_space(path: PathBuf) -> Result<u64, String> {
 }
 
 #[tauri::command]
-async fn read_text(root: PathBuf, key: Option<String>) -> Result<Snapshot, String> {
+async fn read_text(
+    root: PathBuf,
+    key: Option<String>,
+    pin: Option<String>,
+    selections: tauri::State<'_, SelectedFiles>,
+) -> Result<Snapshot, String> {
+    let selections = selections.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        text::open(&root, key.as_deref()).map_err(|e| e.to_string())
+        selections.read_text(&root, key.as_deref(), pin.as_deref())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -75,10 +90,17 @@ async fn read_image(root: PathBuf, key: String) -> Result<tauri::ipc::Response, 
 }
 
 #[tauri::command]
-async fn read_image_file(path: PathBuf) -> Result<tauri::ipc::Response, String> {
-    let bytes = tauri::async_runtime::spawn_blocking(move || diffs::read_image_file(&path))
-        .await
-        .map_err(|e| e.to_string())??;
+async fn read_image_file(
+    path: PathBuf,
+    pin: Option<String>,
+    selections: tauri::State<'_, SelectedFiles>,
+) -> Result<tauri::ipc::Response, String> {
+    let selections = selections.inner().clone();
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        selections.read_image(&path, pin.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -359,6 +381,7 @@ fn main() {
     tauri::Builder::default()
         .manage(Copies::new(std::sync::Mutex::new(copies)))
         .manage(sessions)
+        .manage(SelectedFiles::default())
         .manage(ExitApproved(AtomicBool::new(false)))
         .manage(std::sync::Arc::new(diffs::transfer::Control::default()))
         .on_window_event(|window, event| {

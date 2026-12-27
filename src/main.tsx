@@ -1592,14 +1592,15 @@ function App() {
     selecting.current = true;
     const revision = ++selectionRevision.current;
     try {
-      const path = await invoke<string | null>('choose_source');
+      const path = await invoke<string | null>('choose_source').finally(() => {
+        selecting.current = false;
+      });
       const source = path ? await fromPath(path) : null;
       if (source && selectionRevision.current === revision)
         setSide(index, source);
     } catch (err) {
       if (selectionRevision.current === revision) fail(String(err));
     } finally {
-      selecting.current = false;
       if (selectionRevision.current === revision) trigger.focus();
     }
   }

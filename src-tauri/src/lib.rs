@@ -1,5 +1,6 @@
 pub mod comparison;
 pub mod copy;
+pub mod selected_file;
 #[cfg(windows)]
 pub mod source_picker;
 pub mod transfer;
