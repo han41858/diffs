@@ -1,4 +1,5 @@
 import TrashTools from './TrashTools';
+import { folderCommandTitle, folderShortcutPlatform } from './FolderShortcuts';
 import TransferNotice, {
   type TransferReport,
   type TransferResult,
@@ -38,6 +39,8 @@ export type TransferCommands = {
   move: MenuCommand;
   trash: MenuCommand;
   destination: string;
+  copyShortcut: 'copyRight' | 'copyLeft';
+  moveShortcut: 'moveRight' | 'moveLeft';
 };
 
 const conflict = (item: Choice) => item.exists && !item.directory;
@@ -127,6 +130,8 @@ export default function CopyTools({
   const [from, to] = left ? roots : [roots[1], roots[0]];
   const destinationRight = left !== swapped;
   const destination = destinationRight ? '오른쪽' : '왼쪽';
+  const copyShortcut = destinationRight ? 'copyRight' : 'copyLeft';
+  const moveShortcut = destinationRight ? 'moveRight' : 'moveLeft';
   const moving = operation === '이동';
   useLayoutEffect(() => {
     if (!request) return;
@@ -267,7 +272,7 @@ export default function CopyTools({
         targets={targets}
         selected={selectedCount}
         filtering={filtering}
-        disabled={blocked}
+        disabled={blocked || !folderShortcutPlatform}
         lock={onPrepareChange}
         clear={clear}
         refresh={refresh}
@@ -290,7 +295,11 @@ export default function CopyTools({
                       type="button"
                       className="copy-action"
                       disabled={cannotTransfer}
-                      title={name}
+                      title={folderCommandTitle(
+                        name,
+                        action === '복사' ? copyShortcut : moveShortcut,
+                        cannotTransfer,
+                      )}
                       aria-label={name}
                       onClick={() => start(action)}
                     >
@@ -320,6 +329,11 @@ export default function CopyTools({
               <button
                 type="button"
                 disabled={!selectedCount || renameCommand.disabled}
+                title={folderCommandTitle(
+                  '이름 변경',
+                  'rename',
+                  !selectedCount || renameCommand.disabled,
+                )}
                 onClick={renameCommand.run}
               >
                 이름 변경
@@ -327,6 +341,11 @@ export default function CopyTools({
               <button
                 type="button"
                 disabled={!selectedCount || trash.disabled}
+                title={folderCommandTitle(
+                  '휴지통으로 이동',
+                  'trash',
+                  !selectedCount || trash.disabled,
+                )}
                 onClick={trash.run}
               >
                 휴지통으로 이동
@@ -337,6 +356,8 @@ export default function CopyTools({
               move: { disabled: cannotTransfer, run: () => start('이동') },
               trash,
               destination,
+              copyShortcut,
+              moveShortcut,
             })}
           </>
         )}

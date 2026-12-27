@@ -769,6 +769,154 @@ async function testVisibleSelectAll(page, list, platform) {
   await row('docs').locator('[data-folder-toggle]').first().click();
 }
 
+function dispatchFolderKey(page, init) {
+  return page.evaluate(
+    (init) =>
+      document.activeElement.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          ...init,
+        }),
+      ),
+    init,
+  );
+}
+
+async function testFolderCommandKeys(page, list, roots, platform) {
+  const mac = platform === 'MacIntel';
+  const modifier = mac ? 'Meta' : 'Control';
+  const primary = mac ? { metaKey: true } : { ctrlKey: true };
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const cell = (path, side) =>
+    list.locator(`[data-row-path="${path}"] button.${side}`);
+  const left = cell('src/m.ts', 'left');
+  const right = cell('src/m.ts', 'right');
+  const plans = () => page.evaluate(() => window.folderRefreshMock.plans);
+  const scanCount = () =>
+    page.evaluate(() => window.folderRefreshMock.calls.length);
+  const initialScans = await scanCount();
+  const refreshLabel = mac ? '⌘⌥R' : 'F5';
+  const trashLabel = mac ? '⌘⌫' : 'Delete';
+  assert.equal(
+    await button('새로 고침').getAttribute('title'),
+    `새로 고침 (${refreshLabel})`,
+  );
+  await left.focus();
+  const oldPlans = (await plans()).length;
+  assert.equal(await dispatchFolderKey(page, { ...primary, key: 'r' }), false);
+  assert.equal((await plans()).length, oldPlans);
+  assert.equal(await scanCount(), initialScans);
+
+  await left.click();
+  for (const event of [
+    { ...primary, key: 'l' },
+    { ...primary, key: 'L', shiftKey: true },
+    { ctrlKey: true, metaKey: true, key: 'r' },
+    { ...primary, key: 'r', isComposing: true },
+    { ...primary, key: 'r', repeat: true },
+    mac ? { key: 'F5' } : { ...primary, key: 'F5' },
+  ]) {
+    await dispatchFolderKey(page, event);
+  }
+  assert.equal((await plans()).length, oldPlans);
+  assert.equal(await scanCount(), initialScans);
+  assert.equal(await left.getAttribute('aria-pressed'), 'true');
+
+  await page.getByRole('textbox', { name: '왼쪽 경로 입력' }).focus();
+  assert.equal(await dispatchFolderKey(page, { ...primary, key: 'r' }), true);
+  await globButton(page, 'Include').click();
+  assert.equal(await dispatchFolderKey(page, { key: 'F2' }), true);
+  await page.keyboard.press('Escape');
+  await left.press('Shift+F10');
+  const menu = page.getByRole('menu', { name: /항목 작업/ });
+  for (const [name, keys] of [
+    ['오른쪽으로 복사', mac ? '⌘R' : 'Ctrl+R'],
+    ['오른쪽으로 이동', mac ? '⌘⇧R' : 'Ctrl+Shift+R'],
+    ['이름 변경', 'F2'],
+    ['휴지통으로 이동', trashLabel],
+  ]) {
+    const item = menu.getByRole('menuitem', { name, exact: true });
+    assert.equal(await item.textContent(), `${name} · ${keys}`);
+    assert.equal(await button(name).getAttribute('title'), `${name} (${keys})`);
+  }
+  assert.equal(await dispatchFolderKey(page, { ...primary, key: 'r' }), true);
+  await page.keyboard.press('Escape');
+
+  const dialog = page.locator('dialog[open]');
+  async function transfer(key, from, paths, moving) {
+    const count = (await plans()).length;
+    assert.equal(
+      await dispatchFolderKey(page, { ...primary, key, shiftKey: moving }),
+      false,
+    );
+    await dialog
+      .getByRole('heading', { name: moving ? /이동 확인/ : /복사 확인/ })
+      .waitFor();
+    await dispatchFolderKey(page, {
+      ...primary,
+      key,
+      shiftKey: moving,
+      repeat: true,
+    });
+    assert.equal(await dispatchFolderKey(page, { key: 'F2' }), true);
+    const current = await plans();
+    assert.equal(current.length, count + 1);
+    const plan = current.at(-1);
+    assert.equal(plan.from, roots[from]);
+    assert.equal(plan.to, roots[1 - from]);
+    assert.deepEqual(plan.paths.slice().sort(), paths.slice().sort());
+    assert.equal(Boolean(plan.moving), moving);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+  }
+
+  await transfer('r', 0, ['src/m.ts'], false);
+  await cell('docs', 'left').click({ modifiers: [modifier] });
+  assert.equal(await button('이름 변경').isDisabled(), true);
+  assert.equal(await button('이름 변경').getAttribute('title'), '이름 변경');
+  assert.equal(await dispatchFolderKey(page, { key: 'F2' }), true);
+  const paths = ['src/m.ts', 'docs', 'docs/guide.md'];
+  await transfer('r', 0, paths, true);
+  const swap = button('좌우 바꾸기');
+  await swap.click();
+  await transfer('l', 0, paths, false);
+  await transfer('l', 0, paths, true);
+  await swap.click();
+  await right.click();
+  await transfer('l', 1, ['src/m.ts'], false);
+
+  await page.keyboard.press('F2');
+  await page
+    .getByRole('dialog', { name: '이름 변경' })
+    .getByRole('textbox')
+    .waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  const wrongDelete = mac
+    ? { metaKey: true, key: 'Delete' }
+    : { ctrlKey: true, key: 'Delete' };
+  assert.equal(await dispatchFolderKey(page, wrongDelete), true);
+  await page.keyboard.press(mac ? 'Meta+Backspace' : 'Delete');
+  await dialog.getByText('파일 1개', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  const commands = await page.evaluate(() => window.folderRefreshMock.commands);
+  assert.equal(
+    commands.filter((command) => command === 'prepare_trash').length,
+    1,
+  );
+  assert.ok(commands.includes('cancel_trash'));
+  for (const command of ['execute_copy', 'rename_entry', 'execute_trash']) {
+    assert.ok(!commands.includes(command));
+  }
+  assert.equal(await scanCount(), initialScans);
+  await button('복사 선택 해제').click();
+  await page.evaluate(() => {
+    window.folderRefreshMock.plans.length = 0;
+  });
+}
+
 async function testFolderRefresh(browser) {
   const roots = ['/sample/left', '/sample/right'];
   const nextRoots = ['/next/left', '/next/right'];
@@ -810,10 +958,11 @@ async function testFolderRefresh(browser) {
     file('src/z.ts', 'left'),
   ];
   const added = [...unchanged, file('src/a.ts'), file('src/b.md')];
-  for (const [platform, key] of [
-    ['MacIntel', 'Meta+r'],
-    ['Win32', 'Control+r'],
-  ]) {
+  for (const platform of ['MacIntel', 'Win32']) {
+    const refreshKey =
+      platform === 'MacIntel'
+        ? { key: '®', code: 'KeyR', metaKey: true, altKey: true }
+        : { key: 'F5' };
     const page = await browser.newPage();
     if (platform === 'MacIntel')
       await page.setViewportSize({ width: 760, height: 500 });
@@ -825,7 +974,6 @@ async function testFolderRefresh(browser) {
           const mock = {
             calls: [],
             pending: null,
-            prevented: false,
             plans: [],
             executions: [],
             delayedSpace: [],
@@ -833,17 +981,6 @@ async function testFolderRefresh(browser) {
             commands: [],
           };
           window.folderRefreshMock = mock;
-          window.addEventListener(
-            'keydown',
-            (event) => {
-              if (event.key.toLowerCase() === 'r' || event.key === 'F5') {
-                setTimeout(() => {
-                  mock.prevented = event.defaultPrevented;
-                });
-              }
-            },
-            true,
-          );
           const paths = [...roots, ...nextRoots];
           window.isTauri = true;
           window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
@@ -909,6 +1046,16 @@ async function testFolderRefresh(browser) {
                   });
                 case 'double_click_interval_ms':
                   return 500;
+                case 'prepare_trash':
+                  return {
+                    id: 77,
+                    items: args.paths.map((path) => ({
+                      path,
+                      directory: false,
+                    })),
+                  };
+                case 'cancel_trash':
+                  return;
                 case 'prepare_copy':
                   mock.plans.push(args);
                   return {
@@ -1027,12 +1174,8 @@ async function testFolderRefresh(browser) {
         assert.equal(await progress.count(), 0);
         if (before) assert.deepEqual(await bounds(), before);
       }
-      async function shortcut(key) {
-        await page.evaluate(() => {
-          window.folderRefreshMock.prevented = false;
-        });
-        await page.keyboard.press(key);
-        await page.waitForFunction(() => window.folderRefreshMock.prevented);
+      async function shortcut() {
+        assert.equal(await dispatchFolderKey(page, refreshKey), false);
       }
       async function settleScan(result) {
         await page.waitForFunction(() => window.folderRefreshMock.pending);
@@ -1232,6 +1375,7 @@ async function testFolderRefresh(browser) {
       await assertSpace('여유 공간: 1 GiB', '여유 공간: 1 GiB');
       assert.equal(await progress.count(), 0);
       await testVisibleSelectAll(page, list, platform);
+      await testFolderCommandKeys(page, list, roots, platform);
       const target = row('src/m.ts');
       await rowStatus(target).click();
       const rowIndex = () =>
@@ -1242,13 +1386,13 @@ async function testFolderRefresh(browser) {
         );
       const oldIndex = await rowIndex();
       const beforeShortcut = await bounds();
-      await shortcut(key);
+      await shortcut();
       await assertRefreshing(beforeShortcut);
       await assertRowStatus(target, '동일');
       assert.equal(await row('src/delete.ts').count(), 1);
       assert.equal(await row('src/a.ts').count(), 0);
       assert.equal(await focusPath(), 'src/m.ts');
-      await shortcut(key);
+      assert.equal(await dispatchFolderKey(page, refreshKey), true);
       assert.deepEqual(await calls(), [roots, roots]);
       await respond([...added, file('src/m.ts'), file('src/z.ts', 'left')]);
       await assertSpace(unavailable, '여유 공간: 5.36 GiB');
@@ -1334,7 +1478,11 @@ async function testFolderRefresh(browser) {
             const text = right ? `${action} →` : `← ${action}`;
             await button.waitFor();
             assert.equal(await button.innerText(), text);
-            assert.equal(await button.getAttribute('title'), name);
+            const keys = `⌘${action === '이동' ? '⇧' : ''}${right ? 'R' : 'L'}`;
+            assert.equal(
+              await button.getAttribute('title'),
+              `${name} (${keys})`,
+            );
             assert.deepEqual(
               await button.evaluate((element) => {
                 const { color, backgroundColor } = getComputedStyle(element);
@@ -1822,16 +1970,16 @@ async function testFolderRefresh(browser) {
       await page.getByRole('button', { name: /^상태:.*차이만/ }).waitFor();
 
       await target.focus();
-      const beforeF5 = await bounds();
-      await shortcut('F5');
-      await assertRefreshing(beforeF5);
+      const beforeKeyRefresh = await bounds();
+      await shortcut();
+      await assertRefreshing(beforeKeyRefresh);
       await respond([...swappedRows, file('src/m.ts', 'same')]);
       assert.equal(await target.count(), 0);
       assert.equal(await focusPath(), 'src/n.md');
 
       const [toolbarBeforeError, listBeforeError] = await bounds();
       const scrollBeforeError = await list.evaluate((el) => el.scrollTop);
-      await shortcut(key);
+      await shortcut();
       await assertRefreshing();
       await respond('폴더를 읽을 수 없습니다.');
       const error = page
@@ -1853,7 +2001,7 @@ async function testFolderRefresh(browser) {
       assert.equal(await focusPath(), 'src/n.md');
 
       const beforeRetry = await bounds();
-      await shortcut('F5');
+      await shortcut();
       await assertRefreshing(beforeRetry);
       assert.equal(await error.isVisible(), true);
       await respond([]);
@@ -1871,7 +2019,7 @@ async function testFolderRefresh(browser) {
         reversed,
         reversed,
       ]);
-      await testFolderSorting(page, respond);
+      await testFolderSorting(page, respond, shortcut);
       await testFilterPublication(page, respond, file, dir);
 
       // Hold both old volume responses until a different comparison is visible.
@@ -2196,7 +2344,7 @@ async function testStructureFilter(page, respond, file, dir, roots) {
   await page.keyboard.press('Escape');
 }
 
-async function testFolderSorting(page, respond) {
+async function testFolderSorting(page, respond, refreshWithShortcut) {
   const list = page.locator('.folder .list');
   const heading = list.locator('.heading');
   const visibleRows = list.locator('[data-row-path]');
@@ -2354,7 +2502,7 @@ async function testFolderSorting(page, respond) {
     ...names('ebcad'),
   ]);
   await row('a.ts').focus();
-  await page.keyboard.press('F5');
+  await refreshWithShortcut();
   await respond([
     ...rows.map((entry) =>
       entry.path === 'a.ts' ? file('a.ts', [1, 500], [2, 350]) : entry,
@@ -4414,6 +4562,16 @@ try {
   await row.locator('.left').click({ button: 'right' });
   await row.press('Shift+F10');
   assert.equal(await page.getByRole('menu', { name: /항목 작업/ }).count(), 0);
+  for (const event of [
+    { key: 'r', ctrlKey: true },
+    { key: 'r', metaKey: true },
+    { key: '®', code: 'KeyR', metaKey: true, altKey: true },
+    { key: 'F5' },
+    { key: 'F2' },
+    { key: 'Delete' },
+  ]) {
+    assert.equal(await dispatchFolderKey(page, event), true);
+  }
   assert.equal(
     await page
       .getByRole('button', { name: /이름 변경|휴지통으로 이동/ })

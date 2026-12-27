@@ -832,7 +832,7 @@ export async function testCopy(browser, url) {
     assert.equal(await picked(cell('왼쪽', 'src/b')), false);
     await folder.press('ArrowLeft');
     assert.equal(await row('src').getAttribute('aria-expanded'), 'false');
-    await right.click();
+    await folder.press('Control+r');
     await dialog.getByText('복사할 파일 1개 · 폴더 1개 · 1 KiB').waitFor();
     assert.deepEqual(await page.evaluate(() => window.copyMock.calls.at(-1)), {
       from: '/other-left',
@@ -844,7 +844,6 @@ export async function testCopy(browser, url) {
     await dialog.getByText('복사할 파일 2개 · 폴더 1개 · 2 KiB').waitFor();
     await button('취소').click();
 
-    const trash = button('휴지통으로 이동');
     await folder.press('Shift+F10');
     await item('휴지통으로 이동').click();
     const modal = page.getByRole('dialog', { name: '휴지통 이동 확인' });
@@ -860,7 +859,7 @@ export async function testCopy(browser, url) {
     await modal.waitFor({ state: 'hidden' });
     assert.equal(await page.evaluate(() => window.copyMock.cancelTrash), 88);
     assert.equal(await page.evaluate(() => window.copyMock.trashId), undefined);
-    await trash.click();
+    await folder.press('Delete');
     await modal.getByRole('button', { name: '휴지통으로 이동' }).click();
     const outcome = page.getByRole('dialog', { name: '휴지통 이동 결과' });
     await outcome.getByText('이동 완료 1개 · 건너뜀 1개 · 실패 1개').waitFor();
@@ -915,7 +914,7 @@ export async function testCopy(browser, url) {
     await renameDialog.waitFor({ state: 'hidden' });
     assert.equal(await page.evaluate(() => window.copyMock.renames), undefined);
 
-    await rename.click();
+    await cell('오른쪽', 'other').press('F2');
     await newName.fill('occupied');
     await newName.press('Enter');
     await renameDialog.getByRole('alert').getByText('이미 있는 이름').waitFor();

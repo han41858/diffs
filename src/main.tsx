@@ -41,8 +41,17 @@ import CopyTools, { type Selection, type TransferCommands } from './CopyTools';
 import EntryMenu, {
   copyEntryPath,
   type EntryAction,
+  type EntryMenuItem,
   type MenuCommand,
 } from './EntryMenu';
+import {
+  FolderShortcutListener,
+  folderCommandTitle,
+  folderShortcutLabel,
+  ignoreFolderShortcut,
+  matchesFolderShortcut,
+  type FolderShortcut,
+} from './FolderShortcuts';
 import RenameTools, {
   type RenameEntry,
   type RenameTarget,
@@ -665,27 +674,6 @@ function Listing({
     [busy, capturePosition, refresh, transferring],
   );
 
-  useEffect(() => {
-    if (!active || !native) return;
-    const mac = navigator.platform.startsWith('Mac');
-    function handleRefresh(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.altKey || event.shiftKey) return;
-      const r = event.key.toLowerCase() === 'r';
-      const reload = mac
-        ? event.metaKey && !event.ctrlKey && r
-        : !event.metaKey && (event.ctrlKey ? r : event.key === 'F5');
-      if (!reload) return;
-      event.preventDefault();
-      if (
-        !event.repeat &&
-        !event.isComposing &&
-        !document.querySelector('.copy-dialog[open]')
-      )
-        requestRefresh();
-    }
-    window.addEventListener('keydown', handleRefresh);
-    return () => window.removeEventListener('keydown', handleRefresh);
-  }, [active, refresh, requestRefresh]);
   useLayoutEffect(() => {
     if (!active) return;
     const trigger = detailTrigger.current;
@@ -877,24 +865,18 @@ function Listing({
       !active ||
       busy ||
       filterPending ||
+      preparing ||
+      transferring ||
       event.defaultPrevented ||
-      event.nativeEvent.isComposing ||
-      event.altKey ||
-      event.shiftKey ||
-      event.key.toLowerCase() !== 'a'
+      !matchesFolderShortcut(event.nativeEvent, 'selectAll') ||
+      ignoreFolderShortcut(event.nativeEvent)
     )
-      return;
-    const mac = navigator.platform.startsWith('Mac');
-    if (mac ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey)
       return;
 
     const target = event.target;
     if (
       !(target instanceof HTMLElement) ||
-      !event.currentTarget.contains(target) ||
-      target.isContentEditable ||
-      target.closest('input, textarea, select, [role="textbox"]') ||
-      document.querySelector('dialog[open]')
+      !event.currentTarget.contains(target)
     )
       return;
 
@@ -930,6 +912,9 @@ function Listing({
   const entryRequest = useRef(0);
   const commandsBlocked =
     !active || busy || preparing || transferring || filterPending;
+  function refreshFromToolbar() {
+    if (!commandsBlocked) requestRefresh();
+  }
   function menuEligible(row: Row, side: Selection['side']) {
     return native && !partial && !row.error && canSelect(row, side);
   }
@@ -1011,14 +996,31 @@ function Listing({
     const { target, position } = menu;
     const mac = navigator.platform.startsWith('Mac');
     const windows = navigator.platform.startsWith('Win');
-    const items: { label: string; run: () => void }[] = [];
-    function add(label: string, command: MenuCommand) {
-      if (!command.disabled) items.push({ label, run: command.run });
+    const items: EntryMenuItem[] = [];
+    function add(
+      label: string,
+      command: MenuCommand,
+      shortcut: FolderShortcut,
+    ) {
+      if (!command.disabled)
+        items.push({
+          label,
+          run: command.run,
+          shortcut: folderShortcutLabel(shortcut),
+        });
     }
-    add(`${commands.destination}으로 복사`, commands.copy);
-    add(`${commands.destination}으로 이동`, commands.move);
-    add('이름 변경', rename);
-    if (mac || windows) add('휴지통으로 이동', commands.trash);
+    add(
+      `${commands.destination}으로 복사`,
+      commands.copy,
+      commands.copyShortcut,
+    );
+    add(
+      `${commands.destination}으로 이동`,
+      commands.move,
+      commands.moveShortcut,
+    );
+    add('이름 변경', rename, 'rename');
+    if (mac || windows) add('휴지통으로 이동', commands.trash, 'trash');
     if (selection.paths.size === 1) {
       if (mac || windows) {
         if (!sourceFolder(contextRow, target.side))
@@ -1162,9 +1164,25 @@ function Listing({
                 onTransferChange={onTransferChange}
                 onPrepareChange={onPrepareChange}
                 refresh={requestRefresh}
-                renderMenu={(commands) =>
-                  renderEntryMenu(renameCommand, commands)
-                }
+                renderMenu={(commands) => (
+                  <>
+                    <FolderShortcutListener
+                      blocked={commandsBlocked}
+                      beforeRun={cancelCollapse}
+                      commands={{
+                        [commands.copyShortcut]: commands.copy,
+                        [commands.moveShortcut]: commands.move,
+                        rename: renameCommand,
+                        trash: commands.trash,
+                        refresh: {
+                          disabled: commandsBlocked,
+                          run: refreshFromToolbar,
+                        },
+                      }}
+                    />
+                    {renderEntryMenu(renameCommand, commands)}
+                  </>
+                )}
               />
             )}
           />
@@ -1174,8 +1192,9 @@ function Listing({
           <button
             type="button"
             ref={refreshButton}
-            aria-disabled={busy || transferring}
-            onClick={() => requestRefresh()}
+            aria-disabled={commandsBlocked}
+            title={folderCommandTitle('새로 고침', 'refresh', commandsBlocked)}
+            onClick={refreshFromToolbar}
           >
             새로 고침
           </button>
