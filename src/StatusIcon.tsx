@@ -12,6 +12,7 @@ export function comparisonStatus(
   row: Entry,
   partial: boolean,
 ): ComparisonStatus {
+  if (row.scan) return 'pending';
   if (row.status === 'error' || !isCommonFolder(row)) return row.status;
   if (row.descendantStructureChanged)
     return row.contentChanged ? 'structure-and-content' : 'structure';

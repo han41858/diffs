@@ -17,6 +17,8 @@ export type Row = {
   path: string;
   left?: Info;
   right?: Info;
+  // Present only on discovery rows; directory presence uses the usual flags.
+  scan?: { left?: true; right?: true };
   metadata_incomplete?: [boolean, boolean];
   status: 'left' | 'right' | 'changed' | 'same' | 'error' | 'pending';
   error?: string;
@@ -169,6 +171,42 @@ export type ScanEntry = {
   path: string;
   directory: boolean;
 };
+
+// A child establishes that its ancestors are directories on the same side.
+// Stop at an already known ancestor: its own ancestors are already present.
+export function mergeScanEntries(
+  byPath: Map<string, Row>,
+  entries: ScanEntry[],
+) {
+  let changed = false;
+  for (const entry of entries) {
+    let { path, directory } = entry;
+    const side = entry.side;
+    const dirFlag = `${side}_dir` as const;
+    while (path) {
+      const previous = byPath.get(path);
+      if (
+        previous &&
+        (!previous.scan ||
+          (directory ? previous[dirFlag] : previous.scan[side]))
+      )
+        break;
+      const row: Row = previous ?? { path, status: 'pending', scan: {} };
+      byPath.set(
+        path,
+        directory
+          ? { ...row, [dirFlag]: true }
+          : { ...row, scan: { ...row.scan, [side]: true } },
+      );
+      changed = true;
+      const separator = path.lastIndexOf('/');
+      if (separator < 0) break;
+      path = path.slice(0, separator);
+      directory = true;
+    }
+  }
+  return changed;
+}
 
 export type ComparisonProgress = { id: string } & (
   | { phase: 'started' }

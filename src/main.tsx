@@ -26,6 +26,7 @@ import {
   fileName,
   fromFiles,
   fromPath,
+  mergeScanEntries,
   native,
   pick,
   read,
@@ -613,6 +614,11 @@ function Listing({
       if (!element?.clientHeight) return;
       // Capture the latest position, including any navigation during a scan.
       const position = { top: element.scrollTop, left: element.scrollLeft };
+      // The progress controls can change height when the final list replaces the scan.
+      const listTop =
+        refinement && position.top > 0
+          ? element.getBoundingClientRect().top
+          : null;
       const anchors = refinement
         ? viewportRows(element).map((row) => ({
             path: row.dataset.rowPath!,
@@ -640,7 +646,10 @@ function Listing({
       restoreRefreshPosition.current = (rows, viewport) => {
         const anchor = anchors.find(({ path }) => rows.indexOf(path) >= 0);
         const shift = anchor
-          ? (rows.indexOf(anchor.path) - anchor.index) * viewport.height
+          ? (rows.indexOf(anchor.path) - anchor.index) * viewport.height +
+            (listTop === null
+              ? 0
+              : element.getBoundingClientRect().top - listTop)
           : 0;
         // A transition can finish after a newer wheel or keyboard input.
         if (
@@ -788,7 +797,7 @@ function Listing({
     });
     // Finish a filter even during continuous verdicts. The render above
     // rechecks against the latest tree if the input advanced during the job.
-  }, [filterPending, criteria, positions, build, capturePosition]);
+  }, [filterPending, criteria, capturePosition]);
 
   const { targets, recursive, selectedBytes } = useMemo(() => {
     const { side, paths } = selection;
@@ -1289,9 +1298,13 @@ function Listing({
               const leftDir = Boolean(sourceFolder(row, left));
               const rightDir = Boolean(sourceFolder(row, right));
               const leftSource =
-                native && canSelect(row, left) ? left : undefined;
+                native && (row.scan?.[left] || canSelect(row, left))
+                  ? left
+                  : undefined;
               const rightSource =
-                native && canSelect(row, right) ? right : undefined;
+                native && (row.scan?.[right] || canSelect(row, right))
+                  ? right
+                  : undefined;
               const selectable = Boolean(leftSource || rightSource);
               const picked = selectable && selection.paths.has(row.path);
               return (
@@ -1312,6 +1325,7 @@ function Listing({
                     status={swapped ? opposite(displayStatus) : displayStatus}
                     error={row.error}
                     waiting={row.waiting}
+                    scanning={row.scan !== undefined}
                     partial={partial && (row.folder || selectable)}
                     busy={busy && !partial && selectable}
                     current={selected === row.path}
@@ -1867,10 +1881,17 @@ function App() {
             release();
           };
           let frame: number | undefined;
-          let queued: Row[] = [];
-          let latest: ComparisonProgress;
+          const byPath = new Map<string, Row>();
+          let rowsChanged = false;
+          let latest: ComparisonProgress = { id: '', phase: 'started' };
           const current = () =>
             id === generation.current && !initial.signal.aborted;
+          const discard = () => {
+            if (frame !== undefined) window.cancelAnimationFrame(frame);
+            frame = undefined;
+            byPath.clear();
+          };
+          initial.signal.addEventListener('abort', discard, { once: true });
           try {
             return await startComparison(
               left,
@@ -1881,29 +1902,37 @@ function App() {
                 report: (event) => {
                   registered();
                   if (!current()) return;
-                  if (event.phase !== 'metadata') {
-                    setInitialProgress(event);
+                  if (latest.phase === 'metadata' && event.phase !== 'metadata')
                     return;
+                  if (event.phase === 'scanning') {
+                    const { entries, ...progress } = event;
+                    if (!shareRefresh && entries?.length) {
+                      if (mergeScanEntries(byPath, entries)) rowsChanged = true;
+                    }
+                    latest = progress;
+                  } else if (event.phase === 'metadata') {
+                    const { rows: batch, ...progress } = event;
+                    if (!shareRefresh && batch?.length) {
+                      for (const row of batch) byPath.set(row.path, row);
+                      rowsChanged = true;
+                    }
+                    latest = progress;
+                  } else {
+                    latest = event;
                   }
-                  const { rows: batch, ...progress } = event;
-                  if (shareRefresh || !batch?.length) {
-                    setInitialProgress(progress);
-                    return;
-                  }
-                  latest = progress;
-                  queued.push(...batch);
                   if (frame !== undefined) return;
                   frame = window.requestAnimationFrame(() => {
                     frame = undefined;
                     if (!current()) return;
-                    const batch = queued;
-                    queued = [];
+                    if (!rowsChanged) {
+                      setInitialProgress(latest);
+                      return;
+                    }
+                    rowsChanged = false;
                     // Keep the anchor snapshot and the corresponding commit together.
                     precisionView.current?.beforeBatch();
                     flushSync(() => {
-                      setPartialRows((previous) =>
-                        previous ? previous.concat(batch) : batch,
-                      );
+                      setPartialRows([...byPath.values()]);
                       setInitialProgress(latest);
                     });
                   });
@@ -1912,7 +1941,8 @@ function App() {
               shareRefresh,
             );
           } finally {
-            if (frame !== undefined) window.cancelAnimationFrame(frame);
+            initial.signal.removeEventListener('abort', discard);
+            discard();
             registered();
           }
         })();
@@ -2474,6 +2504,7 @@ function App() {
             }
             show={(r) => {
               if (
+                !rows ||
                 busy ||
                 detail ||
                 saveLock.current ||
