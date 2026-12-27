@@ -271,6 +271,20 @@ export async function testFolderRefresh(browser) {
       const toolbar = page.locator('.folder .tools');
       const bounds = () =>
         Promise.all([toolbar.boundingBox(), list.boundingBox()]);
+      async function toolbarLayout() {
+        assert.equal(
+          await toolbar.evaluate(
+            (element) =>
+              element.scrollWidth <= element.clientWidth &&
+              element.scrollLeft === 0,
+          ),
+          true,
+        );
+        const [tools, rows] = await bounds();
+        assert.ok(tools && rows && rows.height > 0);
+        // The footer may change the list height, not its starting position.
+        return [tools, rows.x, rows.y, rows.width];
+      }
       const calls = () => page.evaluate(() => window.folderRefreshMock.calls);
       async function assertRefreshing(before) {
         await page.waitForFunction(() => window.folderRefreshMock.pending);
@@ -640,6 +654,37 @@ export async function testFolderRefresh(browser) {
 
         await selectLeft('src/m.ts');
         assert.deepEqual(await bounds(), wideBounds);
+        const regularViewport = page.viewportSize();
+        await page.setViewportSize({ ...regularViewport, width: 1280 });
+        await toolbarLayout();
+        const buttonLayout = await toolbar
+          .locator(
+            '.folder-filters > div > button, .folder-actions > button, .copy-bar > button, .folder-summary > button',
+          )
+          .evaluateAll((buttons) =>
+            buttons.map((button) => {
+              const { y, height } = button.getBoundingClientRect();
+              const { padding, columnGap, fontSize } = getComputedStyle(button);
+              return {
+                center: y + height / 2,
+                height,
+                padding,
+                columnGap,
+                fontSize,
+              };
+            }),
+          );
+        assert.equal(buttonLayout.length, 9);
+        for (const button of buttonLayout) {
+          const { center, height, padding, columnGap, fontSize } = button;
+          assert.ok(Math.abs(center - buttonLayout[0].center) < 1);
+          assert.ok(Math.abs(height - 28) < 1);
+          assert.deepEqual(
+            [padding, columnGap, fontSize],
+            ['3px 6px', '4px', '13px'],
+          );
+        }
+        await page.setViewportSize(regularViewport);
         await selectLeft('src/a.ts');
         assert.deepEqual(await bounds(), wideBounds);
         assert.equal(await selectedCapacity.textContent(), '선택 2개 · 6 B');
@@ -923,8 +968,10 @@ export async function testFolderRefresh(browser) {
         assert.equal(await focusPath(), 'src/m.ts');
         await assertListEnd();
 
+        const beforeTransfer = await toolbarLayout();
         await page.getByRole('button', { name: '왼쪽으로 복사' }).click();
         await overwriteAll(copy).click();
+        assert.deepEqual(await toolbarLayout(), beforeTransfer);
         await copy.getByText('복사할 파일 3개 · 9 B').waitFor();
         assert.equal((await executions()).length, 1);
         await copyButton.click();
@@ -932,6 +979,7 @@ export async function testFolderRefresh(browser) {
         const progress = page.getByRole('region', { name: '파일 전송 진행' });
         await progress.getByText(/1 \/ 3번째 파일/).waitFor();
         await progress.getByText(/3 B \/ 9 B.*33%/).waitFor();
+        assert.deepEqual(await toolbarLayout(), beforeTransfer);
         await assertListEnd();
         assert.equal(await focusPath(), 'src/m.ts');
         await page.evaluate(() => window.folderRefreshMock.finishCopy());
@@ -951,6 +999,7 @@ export async function testFolderRefresh(browser) {
           hasText: /^3개 복사 완료$/,
         });
         await success.waitFor();
+        assert.deepEqual(await toolbarLayout(), beforeTransfer);
         assert.equal(await focusPath(), 'src/m.ts');
         await assertListEnd();
         await respond([file('src/m.ts', 'same')]);
@@ -967,24 +1016,11 @@ export async function testFolderRefresh(browser) {
 
         await page.setViewportSize({ width: 360, height: 640 });
         if (await clearSelection.count()) await clearSelection.click();
-        // The compact footer can wrap at 360px. Only the list bottom may move.
-        const narrowLayout = async () => {
-          const [tools, rows] = await bounds();
-          assert.ok(rows && rows.height > 0);
-          return [tools, rows.x, rows.y, rows.width];
-        };
+        const narrowLayout = toolbarLayout;
         const narrowBounds = await narrowLayout();
         const excludeButton = globButton(page, 'Exclude');
         await excludeButton.press('Tab');
-        assert.equal(
-          await toolbar.evaluate((element) => {
-            const focused = document.activeElement;
-            return (
-              element.contains(focused) && !focused.closest('.folder-actions')
-            );
-          }),
-          true,
-        );
+        assert.equal(await isFocused(refresh), true);
         const hitTest = (locator) =>
           locator.evaluate((element) => {
             const { x, y, width, height } = element.getBoundingClientRect();
@@ -992,17 +1028,23 @@ export async function testFolderRefresh(browser) {
               document.elementFromPoint(x + width / 2, y + height / 2),
             );
           });
-        await excludeButton.click();
-        const editor = globEditor(page, 'Exclude');
-        assert.equal(await hitTest(editor), true);
-        await editor.press('Escape');
-        assert.equal(await isFocused(excludeButton), true);
+        for (const label of ['Include', 'Exclude']) {
+          const trigger = globButton(page, label);
+          await trigger.click();
+          const editor = globEditor(page, label);
+          assert.equal(await hitTest(editor), true);
+          assert.equal(await isFocused(editor), true);
+          assert.deepEqual(await narrowLayout(), narrowBounds);
+          await editor.press('Escape');
+          assert.equal(await isFocused(trigger), true);
+        }
         const statusButton = toolbar.getByRole('button', { name: /^상태:/ });
         await statusButton.press('ArrowDown');
         const currentStatus = page.getByRole('menuitemradio', {
           checked: true,
         });
         assert.equal(await hitTest(currentStatus), true);
+        assert.deepEqual(await narrowLayout(), narrowBounds);
         await currentStatus.press('Escape');
         assert.equal(await isFocused(statusButton), true);
 
@@ -1023,6 +1065,19 @@ export async function testFolderRefresh(browser) {
         await swap.click();
         await assertTransferTools('오른쪽', 1);
         assert.deepEqual(await narrowLayout(), narrowBounds);
+        await excludeButton.focus();
+        for (const button of [
+          copyRight,
+          moveRight,
+          clearSelection,
+          toolbar.getByRole('button', { name: '이름 변경', exact: true }),
+          toolbar.getByRole('button', { name: '휴지통으로 이동', exact: true }),
+          refresh,
+        ]) {
+          await page.keyboard.press('Tab');
+          assert.equal(await isFocused(button), true);
+          assert.equal(await hitTest(button), true);
+        }
         await copyRight.click();
         await copy.waitFor();
         assert.deepEqual(await narrowLayout(), narrowBounds);
@@ -1031,9 +1086,25 @@ export async function testFolderRefresh(browser) {
         await clearSelection.click();
         assert.equal(await transfer.count(), 0);
         assert.deepEqual(await narrowLayout(), narrowBounds);
-        await refresh.focus();
-        assert.equal(await hitTest(refresh), true);
-        assert.ok(await toolbar.evaluate((element) => element.scrollLeft > 0));
+        await setGlob(page, 'Include', '');
+        const bulkRows = Array.from({ length: 1200 }, (_, index) =>
+          file(`item-${String(index).padStart(4, '0')}.ts`),
+        );
+        await refresh.click();
+        await respond(bulkRows);
+        assert.deepEqual(await narrowLayout(), narrowBounds);
+        // Refresh restores the previous scroll offset; reveal the first virtual row.
+        await list.evaluate((element) => {
+          element.scrollTop = 0;
+        });
+        const firstBulkCell = row('item-0000.ts').locator('button.left');
+        await firstBulkCell.waitFor();
+        await firstBulkCell.click();
+        await page.keyboard.press('Meta+a');
+        await assertTransferTools('오른쪽', bulkRows.length);
+        assert.deepEqual(await narrowLayout(), narrowBounds);
+        await clearSelection.click();
+        assert.deepEqual(await narrowLayout(), narrowBounds);
         continue;
       }
 

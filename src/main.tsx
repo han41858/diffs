@@ -136,7 +136,6 @@ function useFilterPopup(
     const button = trigger.current;
     const panel = popup.current;
     if (!open || !button || !panel) return;
-    const toolbar = button.closest('.folder-tools');
 
     function place(button: HTMLButtonElement, panel: HTMLDivElement) {
       const edge = 4;
@@ -151,12 +150,8 @@ function useFilterPopup(
 
     const update = () => place(button, panel);
     update();
-    toolbar?.addEventListener('scroll', update);
     window.addEventListener('resize', update);
-    return () => {
-      toolbar?.removeEventListener('scroll', update);
-      window.removeEventListener('resize', update);
-    };
+    return () => window.removeEventListener('resize', update);
   }, [open, trigger, popup]);
 }
 
@@ -1156,7 +1151,6 @@ function Listing({
             renderTrigger={(renameCommand) => (
               <CopyTools
                 selection={selection}
-                rowCount={rows.length}
                 renameCommand={renameCommand}
                 targets={targets}
                 recursive={recursive}
@@ -1198,21 +1192,26 @@ function Listing({
             )}
           />
         )}
-        <span className="spacer" />
-        {native && (
-          <button
-            type="button"
-            ref={refreshButton}
-            aria-disabled={busy || transferring}
-            title={folderCommandTitle('새로 고침', 'refresh', commandsBlocked)}
-            onClick={() => requestRefresh()}
-          >
-            새로 고침
-          </button>
-        )}
-        <span className="folder-count">
-          {visible.length} / {rows.length}개{partial && ' (준비된 목록)'}
-        </span>
+        <div className="folder-summary">
+          {native && (
+            <button
+              type="button"
+              ref={refreshButton}
+              aria-disabled={busy || transferring}
+              title={folderCommandTitle(
+                '새로 고침',
+                'refresh',
+                commandsBlocked,
+              )}
+              onClick={() => requestRefresh()}
+            >
+              새로 고침
+            </button>
+          )}
+          <span className="folder-count">
+            {visible.length} / {rows.length}개{partial && ' (준비된 목록)'}
+          </span>
+        </div>
       </div>
     </>
   );
