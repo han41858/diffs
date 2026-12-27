@@ -100,7 +100,10 @@ pub struct ShareDetail {
 impl ShareDetail {
     fn read<T>(self, read: impl FnOnce(&std::fs::File) -> Result<T, String>) -> Result<T, String> {
         let checked = || {
-            let file = self.root.open_share_file(&self.key)?.ok_or("공유 파일이 아닙니다.")?;
+            let file = self
+                .root
+                .open_share_file(&self.key)?
+                .ok_or("공유 파일이 아닙니다.")?;
             if super::revision(&file).map_err(|e| self.root.read_error(e).to_string())?
                 != self.revision
             {
@@ -110,8 +113,7 @@ impl ShareDetail {
         };
         let file = checked()?;
         let result = read(&file)?;
-        if super::revision(&file).map_err(|e| self.root.read_error(e).to_string())?
-            != self.revision
+        if super::revision(&file).map_err(|e| self.root.read_error(e).to_string())? != self.revision
         {
             return Err("읽는 중 공유 파일이 변경되었습니다. 새로 고침하세요.".into());
         }
@@ -133,9 +135,9 @@ impl ShareDetail {
 
     pub fn image(self) -> Result<Vec<u8>, String> {
         crate::image::validate_extension(Path::new(&self.key))?;
-        self.read(|file| crate::image::read_open_image(file, |e| {
-            crate::selected_file::network_error(e).into()
-        }))
+        self.read(|file| {
+            crate::image::read_open_image(file, |e| crate::selected_file::network_error(e).into())
+        })
     }
 }
 
@@ -184,7 +186,13 @@ impl CompareRequest {
         metadata_only: bool,
         mut progress: impl FnMut(ComparisonProgress),
     ) -> Result<ComparisonResult, String> {
-        self.run_reporting(copies, [left, right], metadata_only, false, Some(&mut progress))
+        self.run_reporting(
+            copies,
+            [left, right],
+            metadata_only,
+            false,
+            Some(&mut progress),
+        )
     }
 
     pub fn run_refresh(
@@ -265,19 +273,31 @@ impl CompareRequest {
 
 impl Copies {
     fn read_root(&self, path: &Path) -> Option<ReadRoot> {
-        self.pair.as_ref()?.iter().find(|side| side.root == path).map(|side| side.read.clone())
+        self.pair
+            .as_ref()?
+            .iter()
+            .find(|side| side.root == path)
+            .map(|side| side.read.clone())
     }
 
     #[cfg(windows)]
     pub fn share_detail(&self, root: &Path, key: &str) -> Result<Option<ShareDetail>, String> {
         let Some(side) = self.pair.as_ref().and_then(|pair| {
-            pair.iter().find(|side| side.root == root && side.read.is_share())
+            pair.iter()
+                .find(|side| side.root == root && side.read.is_share())
         }) else {
             return Ok(None);
         };
-        let revision = side.entries.get(key).and_then(Option::as_ref)
+        let revision = side
+            .entries
+            .get(key)
+            .and_then(Option::as_ref)
             .ok_or("공유 폴더 비교에서 확인한 파일만 열 수 있습니다.")?;
-        Ok(Some(ShareDetail { root: side.read.clone(), key: key.into(), revision: revision.clone() }))
+        Ok(Some(ShareDetail {
+            root: side.read.clone(),
+            key: key.into(),
+            revision: revision.clone(),
+        }))
     }
 
     pub fn replace_comparison(
@@ -289,7 +309,10 @@ impl Copies {
         let lock_error = "복사 상태를 읽을 수 없습니다.";
         let (serial, old) = {
             let copies = copies.lock().map_err(|_| lock_error)?;
-            (copies.serial, copies.read_root(if replace_left { right } else { left }))
+            (
+                copies.serial,
+                copies.read_root(if replace_left { right } else { left }),
+            )
         };
         let replace = if replace_left { left } else { right };
         let next = ReadRoot::discover(replace)?;
@@ -300,7 +323,11 @@ impl Copies {
             Some(old) => old.recheck()?,
             None => ReadRoot::discover(if replace_left { right } else { left })?,
         };
-        let roots = if replace_left { [next, retained] } else { [retained, next] };
+        let roots = if replace_left {
+            [next, retained]
+        } else {
+            [retained, next]
+        };
         // A failed scan must not retire the live precision session or baseline.
         let mut pair = comparison_pair(&roots);
         let comparison = Comparison::scan_prepared(roots, &|| Ok(()), |_, _| {})?;
@@ -348,7 +375,8 @@ impl Copies {
         let roots = [ReadRoot::discover(left)?, ReadRoot::discover(right)?];
         let mut pair = comparison_pair(&roots);
         let checkpoint = || Ok(());
-        let rows = Comparison::scan_prepared(roots, &checkpoint, |_, _| {})?.complete(&checkpoint)?;
+        let rows =
+            Comparison::scan_prepared(roots, &checkpoint, |_, _| {})?.complete(&checkpoint)?;
         record_rows(&mut pair, &rows);
         self.pair = Some(pair);
         Ok(rows)

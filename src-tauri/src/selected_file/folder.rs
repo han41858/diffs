@@ -116,7 +116,8 @@ mod platform {
     impl ShareFolder {
         pub(crate) fn discover(root: &Path) -> Result<Option<Self>, String> {
             let raw = root.to_str().ok_or(Error::Invalid.message())?;
-            let Some(share) = SharePath::classify_folder(raw, query).map_err(Error::message)? else {
+            let Some(share) = SharePath::classify_folder(raw, query).map_err(Error::message)?
+            else {
                 return Ok(None);
             };
             let chain = pin_folder(&share, false).map_err(Error::message)?;
@@ -209,9 +210,8 @@ mod platform {
                     };
                 }
                 // SAFETY: the allocation is initialized and remains borrowed for this batch.
-                let mut bytes = unsafe {
-                    std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), capacity)
-                };
+                let mut bytes =
+                    unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), capacity) };
                 loop {
                     let field = |offset| -> Result<usize, String> {
                         let data = bytes.get(offset..offset + 4).ok_or_else(invalid)?;
@@ -242,7 +242,13 @@ mod platform {
             }
         }
 
-        fn open(&self, parent: &File, name: &str, directory: bool, key: &str) -> Result<File, String> {
+        fn open(
+            &self,
+            parent: &File,
+            name: &str,
+            directory: bool,
+            key: &str,
+        ) -> Result<File, String> {
             let physical = format!("{}\\{}", self.0, key.replace('/', "\\"));
             open_checked(Some(parent), name, directory, &physical, directory, false)
                 .map_err(|error| error.message().into())
@@ -258,7 +264,10 @@ mod platform {
 
         fn file(&self, file: &File) -> Result<Info, String> {
             let metadata = file.metadata().map_err(message)?;
-            crate::file_info(&metadata, Some(read_revision(file, &metadata).map_err(message)?))
+            crate::file_info(
+                &metadata,
+                Some(read_revision(file, &metadata).map_err(message)?),
+            )
         }
     }
 }
@@ -297,7 +306,10 @@ mod tests {
         }
 
         fn open(&self, parent: &String, name: &str, _: bool, key: &str) -> Result<String, String> {
-            assert_eq!(key.rsplit_once('/').map_or(("", key), |parts| parts), (parent.as_str(), name));
+            assert_eq!(
+                key.rsplit_once('/').map_or(("", key), |parts| parts),
+                (parent.as_str(), name)
+            );
             Ok(key.into())
         }
 
@@ -326,7 +338,12 @@ mod tests {
         let root = String::new();
         let scan = |time, fail, changed| {
             walk(
-                &Synthetic { fail, time, root_reads: Cell::new(0), changed },
+                &Synthetic {
+                    fail,
+                    time,
+                    root_reads: Cell::new(0),
+                    changed,
+                },
                 &root,
                 &|| Ok(()),
                 &mut |_| {},

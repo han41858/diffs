@@ -66,7 +66,9 @@ async fn read_text(
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(windows)]
         if let Some(key) = key.as_deref() {
-            let detail = copies.lock().map_err(|_| "폴더 비교 상태를 읽을 수 없습니다.")?
+            let detail = copies
+                .lock()
+                .map_err(|_| "폴더 비교 상태를 읽을 수 없습니다.")?
                 .share_detail(&root, key)?;
             if let Some(detail) = detail {
                 return detail.text();
@@ -103,7 +105,9 @@ async fn read_image(
     let bytes = tauri::async_runtime::spawn_blocking(move || {
         #[cfg(windows)]
         {
-            let detail = copies.lock().map_err(|_| "폴더 비교 상태를 읽을 수 없습니다.")?
+            let detail = copies
+                .lock()
+                .map_err(|_| "폴더 비교 상태를 읽을 수 없습니다.")?
                 .share_detail(&root, &key)?;
             if let Some(detail) = detail {
                 return detail.image();
@@ -219,7 +223,15 @@ async fn start_comparison(
         ),
         None => None,
     };
-    run_comparison(state.inner().clone(), left, right, true, refresh.unwrap_or(false), progress).await
+    run_comparison(
+        state.inner().clone(),
+        left,
+        right,
+        true,
+        refresh.unwrap_or(false),
+        progress,
+    )
+    .await
 }
 
 #[tauri::command]

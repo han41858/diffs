@@ -231,11 +231,9 @@ impl SharePath {
         query: impl Fn(u8) -> Result<String, Error>,
         mut open: impl FnMut(Option<&H>, &str, bool, &str) -> Result<H, Error>,
     ) -> Result<H, Error> {
-        self.pin_chain(
-            false,
-            query,
-            |parent, name, directory, physical, _| open(parent, name, directory, physical),
-        )?
+        self.pin_chain(false, query, |parent, name, directory, physical, _| {
+            open(parent, name, directory, physical)
+        })?
         .pop()
         .ok_or(Error::Invalid)
     }

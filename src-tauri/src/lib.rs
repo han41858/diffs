@@ -245,7 +245,12 @@ fn metadata_rows(
     let scans = scan::scan_prepared(roots, checkpoint, |phase| progress(phase, &[]))?;
     let [left, right] = scans.each_ref().map(|(inventory, _)| inventory);
     let mut paths = BTreeSet::new();
-    for key in left.files.union(&right.files).chain(left.dirs.keys()).chain(right.dirs.keys()) {
+    for key in left
+        .files
+        .union(&right.files)
+        .chain(left.dirs.keys())
+        .chain(right.dirs.keys())
+    {
         checkpoint().map_err(|e| e.to_string())?;
         paths.insert(key);
     }
@@ -288,7 +293,10 @@ fn metadata_rows(
                     if roots[side].is_share() {
                         Ok(scans[side].1.get(key).cloned())
                     } else {
-                        info(&roots[side].path.join(key), scans[side].0.files.contains(key))
+                        info(
+                            &roots[side].path.join(key),
+                            scans[side].0.files.contains(key),
+                        )
                     }
                 };
                 let (left_info, right_info) = (side_info(0), side_info(1));
