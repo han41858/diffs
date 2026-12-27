@@ -18,16 +18,7 @@ import { listen } from '@tauri-apps/api/event';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import {
-  Check,
-  ChevronRight,
-  ChevronDown,
-  FileText,
-  Folder,
-  FolderOpen,
-  ArrowLeft,
-  X,
-} from 'lucide-react';
+import { ChevronDown, ArrowLeft, X } from 'lucide-react';
 import {
   cancelComparison,
   fileName,
@@ -55,6 +46,7 @@ import RenameTools, {
   type RenameTarget,
 } from './RenameTools';
 import FolderPath from './FolderPath';
+import ComparisonRow from './ComparisonRow';
 import StatusIcon, { statusLabels } from './StatusIcon';
 import { PrecisionQueue, viewportRows, type PrecisionView } from './precision';
 import { capacity, spaceLabel } from './TransferProgress';
@@ -117,20 +109,6 @@ function flipRow(row: Row): Row {
     status: opposite(row.status),
   };
 }
-function date(ms: number) {
-  const d = new Date(ms);
-  return (
-    d.getFullYear() +
-    '-' +
-    [d.getMonth() + 1, d.getDate()].map(pad).join('-') +
-    ' ' +
-    [d.getHours(), d.getMinutes(), d.getSeconds()].map(pad).join(':')
-  );
-}
-function pad(n: number) {
-  return String(n).padStart(2, '0');
-}
-
 function useFilterPopup(
   open: boolean,
   trigger: RefObject<HTMLButtonElement | null>,
@@ -510,19 +488,51 @@ function Listing({
   }
   useLayoutEffect(() => cancelCollapse, [active, swapped, busy, selection]);
 
+  const [selected, select] = useState(settings.lastFile);
+  const actions = {
+    select,
+    toggle,
+    choose,
+    cancelCollapse,
+    finishCollapse(path: string, side: Selection['side']) {
+      if (collapse.current === undefined) return;
+      cancelCollapse();
+      setSelection({ side, paths: new Set([path]) });
+    },
+    openRow(path: string, trigger: HTMLElement) {
+      const row = visible.find((entry) => entry.path === path);
+      if (row) openRow(row, trigger);
+    },
+    openMenu(
+      path: string,
+      side: Selection['side'],
+      trigger: HTMLElement,
+      position: { x: number; y: number },
+    ) {
+      const row = visible.find((entry) => entry.path === path);
+      if (row) openMenu(row, side, trigger, position);
+    },
+  };
+  // Publish committed behavior before focus-restoration effects can fire.
+  // Memoized rows keep the ref, not closures over any particular render.
+  const rowActions = useRef(actions);
+  useLayoutEffect(() => {
+    rowActions.current = actions;
+  });
+
   function choose(
-    row: Row,
+    path: string,
     side: Selection['side'],
     action: 'single' | 'toggle' | 'range',
   ) {
     cancelCollapse();
     if (busy || filterPending) return;
-    select(row.path);
+    select(path);
     const sameSide = selection.side === side;
     if (action === 'range' && sameSide && anchor.current) {
       const files = visibleFiles(side);
       const start = files.findIndex((item) => item.path === anchor.current);
-      const end = files.findIndex((item) => item.path === row.path);
+      const end = files.findIndex((item) => item.path === path);
       if (start >= 0 && end >= 0) {
         setSelection({
           side,
@@ -535,11 +545,11 @@ function Listing({
         return;
       }
     }
-    anchor.current = row.path;
+    anchor.current = path;
     if (action === 'toggle' && sameSide) {
       const paths = new Set(selection.paths);
-      if (paths.has(row.path)) paths.delete(row.path);
-      else paths.add(row.path);
+      if (paths.has(path)) paths.delete(path);
+      else paths.add(path);
       if (!paths.size) anchor.current = null;
       setSelection({ side, paths });
       return;
@@ -549,7 +559,7 @@ function Listing({
       action === 'single' &&
       sameSide &&
       selection.paths.size > 1 &&
-      selection.paths.has(row.path)
+      selection.paths.has(path)
     ) {
       const pending: { timer?: number } = {};
       collapse.current = pending;
@@ -560,12 +570,12 @@ function Listing({
           if (collapse.current !== pending) return;
           pending.timer = window.setTimeout(() => {
             collapse.current = undefined;
-            setSelection({ side, paths: new Set([row.path]) });
+            setSelection({ side, paths: new Set([path]) });
           }, interval);
         });
       return;
     }
-    setSelection({ side, paths: new Set([row.path]) });
+    setSelection({ side, paths: new Set([path]) });
   }
   const scroll = useRef({ top: 0, left: 0 });
   const detailTrigger = useRef<HTMLElement | null>(null);
@@ -709,7 +719,6 @@ function Listing({
   function configureMode(next: FolderSettings['mode']) {
     saveSettings({ ...settings, mode: swapped ? opposite(next) : next });
   }
-  const [selected, select] = useState(lastFile);
   const sortDirection = sort?.descending ? '내림차순' : '오름차순';
   const tree = useMemo(() => {
     const inputSort =
@@ -717,6 +726,9 @@ function Listing({
     return buildTree(rows, inputSort, failedPaths, partial);
   }, [rows, sort, swapped, failedPaths, partial]);
   const selectedRow = useRef<HTMLElement>(null);
+  const setSelectedRow = useCallback((element: HTMLElement | null) => {
+    selectedRow.current = element;
+  }, []);
   useEffect(() => {
     selectedRow.current?.scrollIntoView({ block: 'nearest' });
   }, []);
@@ -1166,11 +1178,8 @@ function Listing({
       </div>
     </>
   );
-  // Keep the committed row elements while the toolbar accepts a new filter.
-  const rowActions = useRef({ choose, openRow, openMenu });
-  useLayoutEffect(() => {
-    rowActions.current = { choose, openRow, openMenu };
-  });
+  // Reuse row elements on status-only updates. If the projection or selection
+  // changes, each row still compares only its own display props.
   const listContent = useMemo(
     () => (
       <>
@@ -1221,308 +1230,51 @@ function Listing({
               : '표시할 파일이 없습니다.'}
           </p>
         ) : (
-          visible.map((r, _index, opened) => {
-            const rowId = folderRowId(listId, r.path);
-            const selectable =
-              native && (canSelect(r, 'left') || canSelect(r, 'right'));
-            const RowTag = selectable ? 'div' : 'button';
-            const expandable = r.children.length > 0;
-            const Arrow = opened ? ChevronDown : ChevronRight;
-            const Icon = opened ? FolderOpen : Folder;
-            const status = swapped ? opposite(r.status) : r.status;
-            const pendingId = r.waiting ? `${rowId}-pending` : undefined;
-            const pendingLabel = r.folder
-              ? `하위 정밀 비교 대기 ${r.waiting}개`
-              : '정밀 비교 대기';
-            const statusId = `${rowId}-status`;
-            const statusLabel =
-              partial && r.folder
-                ? '폴더 상태 집계 대기'
-                : status === 'pending'
-                  ? (!r.waiting && r.error) || pendingLabel
-                  : `${r.error || statusLabels[status]}${r.waiting ? ` · ${pendingLabel}` : ''}`;
+          visible.map((row, _index, opened) => {
+            const left = swapped ? 'right' : 'left';
+            const right = swapped ? 'left' : 'right';
+            const leftDir = Boolean(sourceFolder(row, left));
+            const rightDir = Boolean(sourceFolder(row, right));
+            const leftSource =
+              native && canSelect(row, left) ? left : undefined;
+            const rightSource =
+              native && canSelect(row, right) ? right : undefined;
+            const selectable = Boolean(leftSource || rightSource);
+            const picked = selectable && selection.paths.has(row.path);
             return (
-              <div className="row-controls" key={r.path}>
-                <RowTag
-                  id={rowId}
-                  role={selectable ? 'group' : undefined}
-                  aria-label={selectable ? r.path : undefined}
-                  aria-describedby={selectable ? pendingId : statusId}
-                  tabIndex={selectable ? -1 : undefined}
-                  data-current={selected === r.path || undefined}
-                  className={'row ' + status + (r.folder ? ' directory' : '')}
-                  data-row-path={r.path}
-                  title={r.error || r.path}
-                  aria-expanded={expandable ? opened : undefined}
-                  ref={
-                    selected === r.path
-                      ? (el: HTMLElement | null) => {
-                          selectedRow.current = el;
-                        }
-                      : undefined
-                  }
-                  aria-pressed={selectable ? undefined : selected === r.path}
-                  onClick={(e) => {
-                    e.currentTarget.focus({ preventScroll: true });
-                    select(r.path);
-                    if (expandable && e.detail < 2) toggle(r.path);
-                    if (!expandable && r.folder && r.error)
-                      rowActions.current.openRow(r, e.currentTarget);
-                  }}
-                  onDoubleClick={(e) => {
-                    const cell = (e.target as Element).closest<HTMLElement>(
-                      '[data-source]',
-                    );
-                    if (!r.folder)
-                      rowActions.current.openRow(r, cell ?? e.currentTarget);
-                    else if (expandable && cell) {
-                      cancelCollapse();
-                      toggle(r.path);
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !r.folder) {
-                      e.preventDefault();
-                      select(r.path);
-                      rowActions.current.openRow(r, e.target as HTMLElement);
-                    }
-                    if (
-                      expandable &&
-                      (e.key === 'ArrowRight' ||
-                        e.key === 'ArrowLeft' ||
-                        (selectable && e.key === 'Enter'))
-                    ) {
-                      e.preventDefault();
-                      cancelCollapse();
-                      if (
-                        e.key === 'Enter' ||
-                        opened !== (e.key === 'ArrowRight')
-                      )
-                        toggle(r.path);
-                    }
-                  }}
-                >
-                  {(['left', 'right'] as const).map((side) => {
-                    const inputSide = swapped ? opposite(side) : side;
-                    const f = r[inputSide];
-                    const dir = sourceFolder(r, inputSide);
-                    const canPick = selectable && canSelect(r, inputSide);
-                    const metadataId = `${rowId}-${side}`;
-                    const bytes = dir
-                      ? (r.folderBytes?.[inputSide] ?? null)
-                      : f?.size;
-                    const describedBy = [
-                      canPick && bytes !== undefined
-                        ? `${metadataId}-size`
-                        : '',
-                      canPick && f ? `${metadataId}-modified` : '',
-                      pendingId,
-                    ]
-                      .filter(Boolean)
-                      .join(' ');
-                    const Cell = canPick ? 'button' : 'div';
-                    const picked =
-                      canPick &&
-                      selection.side === inputSide &&
-                      selection.paths.has(r.path);
-                    return (
-                      <Cell
-                        className={side}
-                        key={side}
-                        data-picked={picked || undefined}
-                        data-source={canPick ? inputSide : undefined}
-                        aria-pressed={canPick ? picked : undefined}
-                        aria-label={
-                          canPick
-                            ? `${side === 'left' ? '왼쪽' : '오른쪽'} ${partial ? '항목' : '전송 선택'}: ${r.path}`
-                            : undefined
-                        }
-                        aria-describedby={describedBy || undefined}
-                        aria-disabled={canPick && !partial ? busy : undefined}
-                        aria-haspopup={
-                          menuEligible(r, inputSide) ? 'menu' : undefined
-                        }
-                        onContextMenu={
-                          native
-                            ? (event) => {
-                                event.preventDefault();
-                                const trigger = event.currentTarget;
-                                const rect = trigger.getBoundingClientRect();
-                                const position =
-                                  event.clientX === 0 && event.clientY === 0
-                                    ? { x: rect.left, y: rect.bottom }
-                                    : { x: event.clientX, y: event.clientY };
-                                rowActions.current.openMenu(
-                                  r,
-                                  inputSide,
-                                  trigger,
-                                  position,
-                                );
-                              }
-                            : undefined
-                        }
-                        onKeyDown={
-                          canPick
-                            ? (event) => {
-                                if (
-                                  event.key !== 'ContextMenu' &&
-                                  !(event.shiftKey && event.key === 'F10')
-                                )
-                                  return;
-                                event.preventDefault();
-                                event.stopPropagation();
-                                if (
-                                  event.repeat ||
-                                  event.nativeEvent.isComposing
-                                )
-                                  return;
-                                const trigger = event.currentTarget;
-                                const rect = trigger.getBoundingClientRect();
-                                rowActions.current.openMenu(
-                                  r,
-                                  inputSide,
-                                  trigger,
-                                  { x: rect.left, y: rect.bottom },
-                                );
-                              }
-                            : undefined
-                        }
-                        onMouseDown={
-                          canPick
-                            ? (e) => {
-                                // Keep focus on the button during a second click in WebKit.
-                                if (e.button === 0 && e.detail > 1) {
-                                  e.preventDefault();
-                                  cancelCollapse();
-                                }
-                              }
-                            : undefined
-                        }
-                        onClick={
-                          canPick
-                            ? (e) => {
-                                e.stopPropagation();
-                                e.currentTarget.focus({ preventScroll: true });
-                                if (partial) {
-                                  select(r.path);
-                                  return;
-                                }
-                                if (e.detail > 1) {
-                                  cancelCollapse();
-                                  return;
-                                }
-                                const toggle = navigator.platform.startsWith(
-                                  'Mac',
-                                )
-                                  ? e.metaKey
-                                  : e.ctrlKey;
-                                rowActions.current.choose(
-                                  r,
-                                  inputSide,
-                                  e.shiftKey
-                                    ? 'range'
-                                    : toggle || e.detail === 0
-                                      ? 'toggle'
-                                      : 'single',
-                                );
-                              }
-                            : undefined
-                        }
-                        onBlur={
-                          canPick
-                            ? () => {
-                                if (collapse.current !== undefined) {
-                                  cancelCollapse();
-                                  setSelection({
-                                    side: inputSide,
-                                    paths: new Set([r.path]),
-                                  });
-                                }
-                              }
-                            : undefined
-                        }
-                      >
-                        {(dir ||
-                          f ||
-                          (r.error &&
-                            !r.left &&
-                            !r.right &&
-                            !r.folder &&
-                            side === 'left')) && (
-                          <span
-                            className="entry"
-                            style={{ paddingLeft: r.depth * 18 }}
-                          >
-                            {dir && expandable ? (
-                              <Arrow
-                                size={15}
-                                aria-hidden="true"
-                                data-folder-toggle
-                                onClick={
-                                  canPick
-                                    ? (e) => {
-                                        e.stopPropagation();
-                                        cancelCollapse();
-                                        if (e.detail < 2) toggle(r.path);
-                                      }
-                                    : undefined
-                                }
-                                onDoubleClick={
-                                  canPick
-                                    ? (e) => e.stopPropagation()
-                                    : undefined
-                                }
-                              />
-                            ) : picked ? (
-                              <Check size={15} aria-hidden="true" />
-                            ) : (
-                              <i />
-                            )}
-                            {dir ? <Icon size={16} /> : <FileText size={15} />}
-                            <span>{r.name}</span>
-                          </span>
-                        )}
-                        {bytes !== undefined && (
-                          <span id={`${metadataId}-size`}>
-                            {bytes === null ? (
-                              <abbr
-                                title={
-                                  partial
-                                    ? '폴더 크기 집계 대기'
-                                    : '폴더 크기 확인 불가'
-                                }
-                              >
-                                —
-                              </abbr>
-                            ) : (
-                              capacity(bytes)
-                            )}
-                          </span>
-                        )}
-                        {f && (
-                          <span id={`${metadataId}-modified`}>
-                            {date(f.modified)}
-                          </span>
-                        )}
-                      </Cell>
-                    );
-                  })}
-                  <span
-                    id={statusId}
-                    className="comparison-status"
-                    role="img"
-                    aria-label={statusLabel}
-                    title={statusLabel}
-                  >
-                    <StatusIcon status={status} />
-                  </span>
-                  {pendingId && (
-                    <span className="sort-announcement" id={pendingId}>
-                      {pendingLabel}
-                    </span>
-                  )}
-                </RowTag>
-              </div>
+              <ComparisonRow
+                key={row.path}
+                id={folderRowId(listId, row.path)}
+                path={row.path}
+                name={row.name}
+                depth={row.depth}
+                folder={row.folder}
+                expanded={row.children.length ? opened : undefined}
+                status={swapped ? opposite(row.status) : row.status}
+                error={row.error}
+                waiting={row.waiting}
+                partial={partial && (row.folder || selectable)}
+                busy={busy && !partial && selectable}
+                current={selected === row.path}
+                setSelectedRow={setSelectedRow}
+                actions={rowActions}
+                leftSource={leftSource}
+                leftDir={leftDir}
+                leftBytes={
+                  leftDir ? (row.folderBytes?.[left] ?? null) : row[left]?.size
+                }
+                leftModified={row[left]?.modified}
+                leftPicked={picked && selection.side === leftSource}
+                rightSource={rightSource}
+                rightDir={rightDir}
+                rightBytes={
+                  rightDir
+                    ? (row.folderBytes?.[right] ?? null)
+                    : row[right]?.size
+                }
+                rightModified={row[right]?.modified}
+                rightPicked={picked && selection.side === rightSource}
+              />
             );
           })
         )}
@@ -1533,8 +1285,10 @@ function Listing({
       filtered,
       listId,
       partial,
+      rowActions,
       selected,
       selection,
+      setSelectedRow,
       setSort,
       sort,
       sortDirection,

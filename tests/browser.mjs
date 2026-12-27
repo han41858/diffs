@@ -3436,6 +3436,138 @@ async function testProjectionWork() {
   console.log(`표시 목록 토글 12회 행 접근: ${oldReads} → ${newReads}`);
 }
 
+async function testComparisonRowWork(browser) {
+  const page = await browser.newPage();
+  try {
+    await page.addInitScript(() => {
+      let previous = new Map();
+      const probe = (window.rowWork = { commits: [], space: [] });
+      window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+        supportsFiber: true,
+        inject: () => 1,
+        onCommitFiberRoot(_renderer, root) {
+          const next = new Map();
+          function visit(first) {
+            for (let fiber = first; fiber; fiber = fiber.sibling) {
+              if (
+                fiber.type === 'div' &&
+                fiber.memoizedProps?.className === 'row-controls'
+              ) {
+                const path = fiber.stateNode.firstElementChild.dataset.rowPath;
+                // A row render creates new wrapper JSX props, even if the DOM
+                // is unchanged. A memo bailout retains the committed props.
+                next.set(path, fiber.memoizedProps);
+              } else {
+                visit(fiber.child);
+              }
+            }
+          }
+          visit(root.current);
+          probe.count = next.size;
+          probe.commits.push({
+            rendered: [...next.keys()].filter(
+              (path) => next.get(path) !== previous.get(path),
+            ),
+            removed: [...previous.keys()].filter((path) => !next.has(path)),
+          });
+          previous = next;
+        },
+      };
+      const roots = ['/left', '/right'];
+      const info = { size: 3, modified: 1700000000000 };
+      const file = (path) => ({
+        path,
+        left: info,
+        right: info,
+        status: 'same',
+      });
+      const rows = [
+        { path: 'dir', left_dir: true, right_dir: true, status: 'same' },
+        file('dir/child.txt'),
+        ...Array.from({ length: 1000 }, (_, index) => file(`row-${index}.txt`)),
+      ];
+      window.isTauri = true;
+      window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+      window.__TAURI_INTERNALS__ = {
+        metadata: {
+          currentWindow: { label: 'main' },
+          currentWebview: { label: 'main' },
+        },
+        transformCallback: () => 0,
+        unregisterCallback() {},
+        async invoke(command) {
+          switch (command) {
+            case 'plugin:event|listen':
+              return 0;
+            case 'plugin:event|unlisten':
+            case 'cancel_comparison':
+              return;
+            case 'choose_source':
+            case 'plugin:dialog|open':
+              return roots.shift();
+            case 'directory':
+              return true;
+            case 'available_space':
+              return new Promise((resolve) => probe.space.push(resolve));
+            case 'start_comparison':
+              return { id: 'row-work', rows };
+            default:
+              throw Error(`예상하지 않은 Tauri 명령: ${command}`);
+          }
+        },
+      };
+    });
+    await page.goto(url);
+    for (const side of ['왼쪽', '오른쪽']) {
+      await page
+        .getByRole('button', { name: `${side} 비교 항목 선택` })
+        .click();
+    }
+    const folder = page.locator('[data-row-path="dir"]');
+    const child = page.locator('[data-row-path="dir/child.txt"]');
+    const selected = page.getByRole('button', {
+      name: '왼쪽 전송 선택: row-0.txt',
+      exact: true,
+    });
+    await selected.waitFor();
+    await page.waitForFunction(() => window.rowWork.space.length === 2);
+    assert.equal(await page.evaluate(() => window.rowWork.count), 1001);
+    await page.evaluate(() => window.rowWork.commits.splice(0));
+    async function assertWork(rendered, removed = []) {
+      const commits = await page.evaluate(() =>
+        window.rowWork.commits.splice(0),
+      );
+      assert.ok(commits.length > 0);
+      assert.deepEqual(
+        commits.flatMap((commit) => commit.rendered).sort(),
+        rendered,
+      );
+      assert.deepEqual(
+        commits.flatMap((commit) => commit.removed),
+        removed,
+      );
+    }
+
+    await folder.press('ArrowRight');
+    await child.waitFor();
+    await assertWork(['dir', 'dir/child.txt']);
+    await folder.press('ArrowLeft');
+    await child.waitFor({ state: 'detached' });
+    await assertWork(['dir'], ['dir/child.txt']);
+    await selected.click();
+    await page
+      .locator('.folder-capacity')
+      .getByText('선택 1개 · 3 B')
+      .waitFor();
+    await assertWork(['row-0.txt']);
+    await page.evaluate(() => window.rowWork.space[0](200));
+    await page.getByText('여유 공간: 200 B', { exact: true }).waitFor();
+    await assertWork([]);
+  } finally {
+    await page.close();
+  }
+}
+
 await testProjectionWork();
 
 const browser = await chromium.launch({
@@ -3449,6 +3581,7 @@ try {
   await testFolderPathChanges(browser);
   await testFolderRefresh(browser);
   await testFolderRowIdentity(browser);
+  await testComparisonRowWork(browser);
   await testProgressiveComparison(browser);
   const page = await browser.newPage();
   page.setDefaultTimeout(12000);
