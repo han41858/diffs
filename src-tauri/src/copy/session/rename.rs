@@ -81,6 +81,7 @@ impl Copies {
         if self.baseline_id.as_deref() != Some(baseline) {
             return Err(STALE.into());
         }
+        super::require_local(pair)?;
         // UI rows stay in input order even when a scan used the swapped order.
         if pair[0].root == roots[0] && pair[1].root == roots[1] {
             Ok((pair, 0))

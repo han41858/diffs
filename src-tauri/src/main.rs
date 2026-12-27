@@ -58,9 +58,20 @@ async fn read_text(
     key: Option<String>,
     pin: Option<String>,
     selections: tauri::State<'_, SelectedFiles>,
+    _state: tauri::State<'_, Copies>,
 ) -> Result<Snapshot, String> {
     let selections = selections.inner().clone();
+    #[cfg(windows)]
+    let copies = _state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        if let Some(key) = key.as_deref() {
+            let detail = copies.lock().map_err(|_| "폴더 비교 상태를 읽을 수 없습니다.")?
+                .share_detail(&root, key)?;
+            if let Some(detail) = detail {
+                return detail.text();
+            }
+        }
         selections.read_text(&root, key.as_deref(), pin.as_deref())
     })
     .await
@@ -82,10 +93,26 @@ async fn save_text(
 }
 
 #[tauri::command]
-async fn read_image(root: PathBuf, key: String) -> Result<tauri::ipc::Response, String> {
-    let bytes = tauri::async_runtime::spawn_blocking(move || diffs::read_image(&root, &key))
-        .await
-        .map_err(|e| e.to_string())??;
+async fn read_image(
+    root: PathBuf,
+    key: String,
+    _state: tauri::State<'_, Copies>,
+) -> Result<tauri::ipc::Response, String> {
+    #[cfg(windows)]
+    let copies = _state.inner().clone();
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        {
+            let detail = copies.lock().map_err(|_| "폴더 비교 상태를 읽을 수 없습니다.")?
+                .share_detail(&root, &key)?;
+            if let Some(detail) = detail {
+                return detail.image();
+            }
+        }
+        diffs::read_image(&root, &key)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -134,6 +161,7 @@ async fn run_comparison(
     left: PathBuf,
     right: PathBuf,
     metadata_only: bool,
+    refresh: bool,
     progress: Option<tauri::ipc::Channel<ComparisonProgress>>,
 ) -> Result<ComparisonResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -141,6 +169,13 @@ async fn run_comparison(
             .lock()
             .map_err(|_| "복사 상태를 읽을 수 없습니다.")?
             .begin_comparison()?;
+        if refresh {
+            return request.run_refresh(&copies, &left, &right, |event| {
+                if let Some(channel) = &progress {
+                    let _ = channel.send(event);
+                }
+            });
+        }
         match progress {
             Some(channel) => {
                 request.run_with_progress(&copies, &left, &right, metadata_only, |event| {
@@ -160,7 +195,7 @@ async fn compare(
     left: PathBuf,
     right: PathBuf,
 ) -> Result<Vec<diffs::Row>, String> {
-    run_comparison(state.inner().clone(), left, right, false, None)
+    run_comparison(state.inner().clone(), left, right, false, false, None)
         .await
         .map(|result| result.rows)
 }
@@ -172,6 +207,7 @@ async fn start_comparison(
     left: PathBuf,
     right: PathBuf,
     progress: Option<String>,
+    refresh: Option<bool>,
 ) -> Result<ComparisonResult, String> {
     // Tauri's Channel argument is required; decode its wire ID only when supplied.
     let progress = match progress {
@@ -183,7 +219,7 @@ async fn start_comparison(
         ),
         None => None,
     };
-    run_comparison(state.inner().clone(), left, right, true, progress).await
+    run_comparison(state.inner().clone(), left, right, true, refresh.unwrap_or(false), progress).await
 }
 
 #[tauri::command]

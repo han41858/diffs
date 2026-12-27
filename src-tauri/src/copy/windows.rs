@@ -38,7 +38,7 @@ pub fn revision(f: &File) -> io::Result<String> {
     revision_from_metadata(f, &f.metadata()?)
 }
 
-fn revision_from_metadata(f: &File, m: &fs::Metadata) -> io::Result<String> {
+pub(crate) fn revision_from_metadata(f: &File, m: &fs::Metadata) -> io::Result<String> {
     Ok(format!(
         "{}:{}:{}:{}:{}",
         id(f)?,

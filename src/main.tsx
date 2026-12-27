@@ -391,9 +391,11 @@ function Listing({
   preparing,
   inspectEntry,
   feedback,
+  readOnly,
 }: {
   roots: [string, string];
   rows: Row[];
+  readOnly: boolean;
   partial: boolean;
   failedPaths: ReadonlySet<string>;
   active: boolean;
@@ -1141,7 +1143,20 @@ function Listing({
             onChange={(exclude) => saveSettings({ ...settings, exclude })}
           />
         </div>
-        {native && (
+        {native && readOnly && (
+          <>
+            <span>공유 폴더 · 읽기 전용 (파일 작업 불가)</span>
+            <FolderShortcutListener
+              active={active}
+              blocked={commandsBlocked}
+              beforeRun={cancelCollapse}
+              commands={{
+                refresh: { disabled: commandsBlocked, run: requestRefresh },
+              }}
+            />
+          </>
+        )}
+        {native && !readOnly && (
           <RenameTools
             target={renameTarget}
             disabled={commandsBlocked}
@@ -1811,8 +1826,9 @@ function App() {
       return;
     const id = ++generation.current;
     const startedAt = performance.now();
+    const shareRefresh = Boolean(refresh && !isPatch && (a.share || b.share));
     const initial =
-      a.folder && !path && !refresh && !replacing
+      a.folder && !path && !replacing && (!refresh || shareRefresh)
         ? new AbortController()
         : null;
     if (initial) {
@@ -1865,35 +1881,45 @@ function App() {
           const current = () =>
             id === generation.current && !initial.signal.aborted;
           try {
-            return await startComparison(left, right, undefined, {
-              signal: initial.signal,
-              report: (event) => {
-                registered();
-                if (!current()) return;
-                if (event.phase !== 'metadata' || !event.rows?.length) {
-                  setInitialProgress(event);
-                  return;
-                }
-                const { rows: batch, ...progress } = event;
-                latest = progress;
-                queued.push(...batch);
-                if (frame !== undefined) return;
-                frame = window.requestAnimationFrame(() => {
-                  frame = undefined;
+            return await startComparison(
+              left,
+              right,
+              undefined,
+              {
+                signal: initial.signal,
+                report: (event) => {
+                  registered();
                   if (!current()) return;
-                  const batch = queued;
-                  queued = [];
-                  // Keep the anchor snapshot and the corresponding commit together.
-                  precisionView.current?.beforeBatch();
-                  flushSync(() => {
-                    setPartialRows((previous) =>
-                      previous ? previous.concat(batch) : batch,
-                    );
-                    setInitialProgress(latest);
+                  if (event.phase !== 'metadata') {
+                    setInitialProgress(event);
+                    return;
+                  }
+                  const { rows: batch, ...progress } = event;
+                  if (shareRefresh || !batch?.length) {
+                    setInitialProgress(progress);
+                    return;
+                  }
+                  latest = progress;
+                  queued.push(...batch);
+                  if (frame !== undefined) return;
+                  frame = window.requestAnimationFrame(() => {
+                    frame = undefined;
+                    if (!current()) return;
+                    const batch = queued;
+                    queued = [];
+                    // Keep the anchor snapshot and the corresponding commit together.
+                    precisionView.current?.beforeBatch();
+                    flushSync(() => {
+                      setPartialRows((previous) =>
+                        previous ? previous.concat(batch) : batch,
+                      );
+                      setInitialProgress(latest);
+                    });
                   });
-                });
+                },
               },
-            });
+              shareRefresh,
+            );
           } finally {
             if (frame !== undefined) window.cancelAnimationFrame(frame);
             registered();
@@ -1959,13 +1985,17 @@ function App() {
         setFailedPaths(new Set());
         setRows(next);
       } else {
-        const values = await Promise.all([read(a, path), read(b, path)]);
+        const openText = async (source: Source): Promise<TextFile> => {
+          const result = await read(source, path);
+          const name = fileName(source, path);
+          return source.share || result.snapshot?.parent === ''
+            ? { name, value: result.value, readOnly: true }
+            : { name, ...result };
+        };
+        const values = await Promise.all([openText(a), openText(b)]);
         if (id === generation.current) {
           setKey(path);
-          setText([
-            { name: fileName(a, path), ...values[0] },
-            { name: fileName(b, path), ...values[1] },
-          ]);
+          setText(values);
           if (path) {
             configure((old) => ({ ...old, lastFile: path }));
           } else {
@@ -2006,11 +2036,12 @@ function App() {
     const side = (swapped ? index === 1 : index === 0) ? 0 : 1;
     const [a, b] = pair;
     if (!a || !b || (side === 0 ? a : b).path === path) return;
-    const source: Source = { path, folder: true };
     pathLock.current = true;
     setPathChanging(true);
     updatePrecisionGate();
     try {
+      const source = await fromPath(path);
+      if (!source.folder) throw Error('폴더 경로를 입력하세요.');
       await run(
         side === 0 ? source : a,
         side === 1 ? source : b,
@@ -2148,6 +2179,26 @@ function App() {
     <>
       {pending === 'compare' && !initialFolders && (
         <p role="status">비교 중…</p>
+      )}
+      {pending === 'refresh' && initialWork.current && (
+        <div className="precision-progress">
+          <span role="status">
+            {metadata
+              ? `새로 고침 중 · ${metadata.completed} / ${metadata.total}`
+              : `새로 고침 중 · 발견한 파일 ${discovered}개`}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              generation.current++;
+              stopInitialScan();
+              setInitialProgress(null);
+              setPending(null);
+            }}
+          >
+            새로 고침 취소
+          </button>
+        </div>
       )}
       {error && <p role="alert">{error}</p>}
     </>
@@ -2402,6 +2453,7 @@ function App() {
           <Listing
             key={listingRevision}
             roots={[pair[0]!.path, pair[1]!.path]}
+            readOnly={Boolean(pair[0]?.share || pair[1]?.share)}
             rows={listingRows}
             partial={!rows}
             failedPaths={failedPaths}

@@ -33,8 +33,11 @@ pub struct Choice {
     pub parents: Vec<String>,
 }
 
+use crate::scan::ReadRoot;
+
 struct Side {
     root: PathBuf,
+    read: ReadRoot,
     identity: Option<String>,
     entries: HashMap<String, Option<String>>,
     directories: HashMap<String, Option<String>>,
@@ -61,16 +64,79 @@ pub struct Copies {
     comparisons: CompareSessions,
 }
 
-fn comparison_pair(left: &Path, right: &Path) -> [Side; 2] {
-    [left, right].map(|root| Side {
-        root: root.into(),
-        // Keep read-only comparison available even on roots unsuitable for writes.
-        identity: super::Dir::root(root)
-            .and_then(|dir| super::id(&dir.0))
-            .ok(),
+fn comparison_pair(roots: &[ReadRoot; 2]) -> [Side; 2] {
+    roots.each_ref().map(|read| Side {
+        root: read.path.clone(),
+        read: read.clone(),
+        // Write-specific root checks never open a share, nor can they veto a read.
+        identity: if read.is_share() {
+            None
+        } else {
+            super::Dir::root(&read.path)
+                .and_then(|dir| super::id(&dir.0))
+                .ok()
+        },
         entries: HashMap::new(),
         directories: HashMap::new(),
     })
+}
+
+fn require_local(pair: &[Side; 2]) -> Result<(), String> {
+    if pair.iter().any(|side| side.read.is_share()) {
+        Err("네트워크 공유가 포함된 폴더 비교에서는 파일 작업을 할 수 없습니다.".into())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+pub struct ShareDetail {
+    root: ReadRoot,
+    key: String,
+    revision: String,
+}
+
+#[cfg(windows)]
+impl ShareDetail {
+    fn read<T>(self, read: impl FnOnce(&std::fs::File) -> Result<T, String>) -> Result<T, String> {
+        let checked = || {
+            let file = self.root.open_share_file(&self.key)?.ok_or("공유 파일이 아닙니다.")?;
+            if super::revision(&file).map_err(|e| self.root.read_error(e).to_string())?
+                != self.revision
+            {
+                return Err("비교 이후 공유 파일이 변경되었습니다. 새로 고침하세요.".into());
+            }
+            Ok::<_, String>(file)
+        };
+        let file = checked()?;
+        let result = read(&file)?;
+        if super::revision(&file).map_err(|e| self.root.read_error(e).to_string())?
+            != self.revision
+        {
+            return Err("읽는 중 공유 파일이 변경되었습니다. 새로 고침하세요.".into());
+        }
+        checked()?;
+        Ok(result)
+    }
+
+    pub fn text(self) -> Result<super::text::Snapshot, String> {
+        self.read(|file| {
+            super::text::open_read_only(file).map_err(|e| {
+                if e.raw_os_error().is_some() {
+                    crate::selected_file::network_error(e).into()
+                } else {
+                    e.to_string()
+                }
+            })
+        })
+    }
+
+    pub fn image(self) -> Result<Vec<u8>, String> {
+        crate::image::validate_extension(Path::new(&self.key))?;
+        self.read(|file| crate::image::read_open_image(file, |e| {
+            crate::selected_file::network_error(e).into()
+        }))
+    }
 }
 
 fn record_row(pair: &mut [Side; 2], first: usize, key: &str, row: Option<&crate::Row>) {
@@ -106,7 +172,7 @@ impl CompareRequest {
         right: &Path,
         metadata_only: bool,
     ) -> Result<ComparisonResult, String> {
-        self.run_reporting(copies, left, right, metadata_only, None)
+        self.run_reporting(copies, [left, right], metadata_only, false, None)
     }
 
     /// Progress runs outside the state locks and can cancel the request synchronously.
@@ -118,25 +184,36 @@ impl CompareRequest {
         metadata_only: bool,
         mut progress: impl FnMut(ComparisonProgress),
     ) -> Result<ComparisonResult, String> {
-        self.run_reporting(copies, left, right, metadata_only, Some(&mut progress))
+        self.run_reporting(copies, [left, right], metadata_only, false, Some(&mut progress))
+    }
+
+    pub fn run_refresh(
+        self,
+        copies: &Mutex<Copies>,
+        left: &Path,
+        right: &Path,
+        mut progress: impl FnMut(ComparisonProgress),
+    ) -> Result<ComparisonResult, String> {
+        self.run_reporting(copies, [left, right], true, true, Some(&mut progress))
     }
 
     fn run_reporting(
         self,
         copies: &Mutex<Copies>,
-        left: &Path,
-        right: &Path,
+        paths: [&Path; 2],
         metadata_only: bool,
+        refresh: bool,
         mut progress: Option<&mut dyn FnMut(ComparisonProgress)>,
     ) -> Result<ComparisonResult, String> {
         let lock_error = "복사 상태를 읽을 수 없습니다.";
-        {
+        let previous = {
             let mut copies = copies.lock().map_err(|_| lock_error)?;
             if !self.belongs_to(&copies.comparisons) {
                 return Err(lock_error.into());
             }
             self.if_current(|_| copies.reset_comparison())?;
-        }
+            paths.map(|path| refresh.then(|| copies.read_root(path)).flatten())
+        };
         let checkpoint = || self.checkpoint();
         let id = self.id();
         let mut report = |phase, rows: &[crate::Row]| {
@@ -150,9 +227,18 @@ impl CompareRequest {
         };
         checkpoint().map_err(|e| e.to_string())?;
         report(ComparisonPhase::Started, &[]);
-        checkpoint().map_err(|e| e.to_string())?;
-        let mut pair = comparison_pair(left, right);
-        let comparison = Comparison::scan_with_progress(left, right, &checkpoint, report)?;
+        let [old_left, old_right] = previous;
+        let root = |old: Option<ReadRoot>, path| {
+            checkpoint().map_err(|e| e.to_string())?;
+            match old {
+                Some(root) => root.recheck(),
+                None if refresh => Err("갱신할 비교 폴더를 확인할 수 없습니다.".into()),
+                None => ReadRoot::discover(path),
+            }
+        };
+        let roots = [root(old_left, paths[0])?, root(old_right, paths[1])?];
+        let mut pair = comparison_pair(&roots);
+        let comparison = Comparison::scan_prepared(roots, &checkpoint, report)?;
         for row in &comparison.rows {
             checkpoint().map_err(|e| e.to_string())?;
             record_row(&mut pair, 0, &row.path, Some(row));
@@ -178,19 +264,52 @@ impl CompareRequest {
 }
 
 impl Copies {
+    fn read_root(&self, path: &Path) -> Option<ReadRoot> {
+        self.pair.as_ref()?.iter().find(|side| side.root == path).map(|side| side.read.clone())
+    }
+
+    #[cfg(windows)]
+    pub fn share_detail(&self, root: &Path, key: &str) -> Result<Option<ShareDetail>, String> {
+        let Some(side) = self.pair.as_ref().and_then(|pair| {
+            pair.iter().find(|side| side.root == root && side.read.is_share())
+        }) else {
+            return Ok(None);
+        };
+        let revision = side.entries.get(key).and_then(Option::as_ref)
+            .ok_or("공유 폴더 비교에서 확인한 파일만 열 수 있습니다.")?;
+        Ok(Some(ShareDetail { root: side.read.clone(), key: key.into(), revision: revision.clone() }))
+    }
+
     pub fn replace_comparison(
         copies: &Mutex<Self>,
         left: &Path,
         right: &Path,
         replace_left: bool,
     ) -> Result<ComparisonResult, String> {
-        crate::validate_folder_path(if replace_left { left } else { right })?;
+        let lock_error = "복사 상태를 읽을 수 없습니다.";
+        let (serial, old) = {
+            let copies = copies.lock().map_err(|_| lock_error)?;
+            (copies.serial, copies.read_root(if replace_left { right } else { left }))
+        };
+        let replace = if replace_left { left } else { right };
+        let next = ReadRoot::discover(replace)?;
+        if !next.is_share() {
+            crate::validate_folder_path(replace)?;
+        }
+        let retained = match old {
+            Some(old) => old.recheck()?,
+            None => ReadRoot::discover(if replace_left { right } else { left })?,
+        };
+        let roots = if replace_left { [next, retained] } else { [retained, next] };
         // A failed scan must not retire the live precision session or baseline.
-        let mut pair = comparison_pair(left, right);
-        let comparison = Comparison::scan(left, right, &|| Ok(()))?;
+        let mut pair = comparison_pair(&roots);
+        let comparison = Comparison::scan_prepared(roots, &|| Ok(()), |_, _| {})?;
         record_rows(&mut pair, &comparison.rows);
         let rows = comparison.rows.clone();
-        let mut copies = copies.lock().map_err(|_| "복사 상태를 읽을 수 없습니다.")?;
+        let mut copies = copies.lock().map_err(|_| lock_error)?;
+        if copies.serial != serial {
+            return Err("만료된 폴더 경로 변경 요청입니다.".into());
+        }
         let request = copies.comparisons.begin()?;
         request.if_current(|active| {
             copies.reset_comparison();
@@ -226,8 +345,10 @@ impl Copies {
     pub fn compare(&mut self, left: &Path, right: &Path) -> Result<Vec<crate::Row>, String> {
         self.comparisons.invalidate()?;
         self.reset_comparison();
-        let mut pair = comparison_pair(left, right);
-        let rows = crate::compare(left, right)?;
+        let roots = [ReadRoot::discover(left)?, ReadRoot::discover(right)?];
+        let mut pair = comparison_pair(&roots);
+        let checkpoint = || Ok(());
+        let rows = Comparison::scan_prepared(roots, &checkpoint, |_, _| {})?.complete(&checkpoint)?;
         record_rows(&mut pair, &rows);
         self.pair = Some(pair);
         Ok(rows)
@@ -263,6 +384,7 @@ impl Copies {
         } else {
             return Err(stale.into());
         };
+        require_local(pair)?;
         let src = &pair[source];
         let dest = &pair[1 - source];
         let mut items = vec![];

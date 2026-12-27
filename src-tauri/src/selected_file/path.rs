@@ -72,7 +72,7 @@ pub(crate) fn is_local_volume(target: &str) -> bool {
         .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct SharePath {
     authority: String,
     names: Vec<String>,
@@ -80,8 +80,24 @@ pub(super) struct SharePath {
 }
 
 impl SharePath {
+    #[cfg(test)]
     pub(super) fn classify(
         raw: &str,
+        query: impl Fn(u8) -> Result<String, Error>,
+    ) -> Result<Option<Self>, Error> {
+        Self::classify_path(raw, false, query)
+    }
+
+    pub(super) fn classify_folder(
+        raw: &str,
+        query: impl Fn(u8) -> Result<String, Error>,
+    ) -> Result<Option<Self>, Error> {
+        Self::classify_path(raw, true, query)
+    }
+
+    fn classify_path(
+        raw: &str,
+        folder: bool,
         query: impl Fn(u8) -> Result<String, Error>,
     ) -> Result<Option<Self>, Error> {
         let (body, extended) = raw
@@ -118,7 +134,12 @@ impl SharePath {
             }
             let mut share =
                 Self::from_parts(mapped.strip_suffix('\\').unwrap_or(mapped).split('\\'))?;
-            share.append(body[3..].split(separator))?;
+            let tail = &body[3..];
+            if folder {
+                share.append(tail.split_terminator(separator))?;
+            } else {
+                share.append(tail.split(separator))?;
+            }
             share.mapping = Some((drive, target));
             return Ok(Some(share));
         }
@@ -136,10 +157,15 @@ impl SharePath {
             }
             chars.as_str()
         };
-        let share = Self::from_parts(unc.split(separator))?;
-        if share.names.is_empty() {
-            return Err(Error::Invalid);
-        }
+        let share = if folder {
+            Self::from_parts(unc.split_terminator(separator))?
+        } else {
+            let share = Self::from_parts(unc.split(separator))?;
+            if share.names.is_empty() {
+                return Err(Error::Invalid);
+            }
+            share
+        };
         Ok(Some(share))
     }
 
@@ -205,23 +231,47 @@ impl SharePath {
         query: impl Fn(u8) -> Result<String, Error>,
         mut open: impl FnMut(Option<&H>, &str, bool, &str) -> Result<H, Error>,
     ) -> Result<H, Error> {
-        let (leaf, dirs) = self.names.split_last().ok_or(Error::Invalid)?;
+        self.pin_chain(
+            false,
+            query,
+            |parent, name, directory, physical, _| open(parent, name, directory, physical),
+        )?
+        .pop()
+        .ok_or(Error::Invalid)
+    }
+
+    pub(super) fn pin_chain<H>(
+        &self,
+        directory: bool,
+        query: impl Fn(u8) -> Result<String, Error>,
+        mut open: impl FnMut(Option<&H>, &str, bool, &str, bool) -> Result<H, Error>,
+    ) -> Result<Vec<H>, Error> {
+        if !directory && self.names.is_empty() {
+            return Err(Error::Invalid);
+        }
         self.while_current(query, || {
             // Only the server/share is passed to the named open. All remaining
             // components are looked up by handle, including any mapped subfolder.
             let mut physical = self.authority.clone();
             let root = format!("\\Device\\Mup\\{physical}\\");
-            let mut parents = vec![open(None, &root, true, &physical)?];
-            for name in dirs {
+            let mut parents = vec![open(None, &root, true, &physical, self.names.is_empty())?];
+            for (index, name) in self.names.iter().enumerate() {
                 physical.push('\\');
                 physical.push_str(name);
-                let child = open(parents.last(), name, true, &physical)?;
+                let leaf = index + 1 == self.names.len();
+                let child = open(parents.last(), name, directory || !leaf, &physical, leaf)?;
                 parents.push(child);
             }
-            physical.push('\\');
-            physical.push_str(leaf);
-            open(parents.last(), leaf, false, &physical)
+            Ok(parents)
         })?
+    }
+
+    #[cfg(windows)]
+    pub(super) fn physical(&self) -> String {
+        std::iter::once(self.authority.as_str())
+            .chain(self.names.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join("\\")
     }
 }
 
@@ -291,6 +341,31 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn accepts_share_roots_and_mapped_subfolders_for_directory_reads() {
+        for (input, expected) in [
+            (r"\\server\share", r"server\share"),
+            (r"\\?\UNC\server\share\", r"server\share"),
+            (r"Z:\", r"server\share\folder"),
+            (r"Z:\nested\", r"server\share\folder\nested"),
+        ] {
+            let query = |_| Ok(MAPPING.into());
+            let share = SharePath::classify_folder(input, query).unwrap().unwrap();
+            let handles = share
+                .pin_chain(true, query, |parent, _, directory, physical, leaf| {
+                    assert!(directory);
+                    assert_eq!(parent.is_none(), physical == r"server\share");
+                    assert_eq!(leaf, physical == expected);
+                    Ok(physical.to_string())
+                })
+                .unwrap();
+            assert_eq!(handles.last().unwrap(), expected);
+        }
+        for input in [r"\\server\share\\", r"Z:\\", r"Z:\..\"] {
+            assert!(SharePath::classify_folder(input, |_| Ok(MAPPING.into())).is_err());
+        }
     }
 
     #[test]

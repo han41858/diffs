@@ -22,6 +22,8 @@ mod platform;
 #[path = "copy/text.rs"]
 pub mod text;
 use platform::{actual, id, Dir};
+#[cfg(windows)]
+pub(crate) use platform::{id as read_identity, revision_from_metadata as read_revision};
 pub use session::{TrashPlan, TrashResult};
 
 #[derive(Debug, PartialEq)]
