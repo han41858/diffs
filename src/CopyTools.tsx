@@ -48,7 +48,7 @@ const conflict = (item: Choice) => item.exists && !item.directory;
 export default function CopyTools({
   selection,
   renameCommand,
-  transferOnly,
+  trashUnavailable,
   targets,
   recursive,
   filtering,
@@ -66,7 +66,7 @@ export default function CopyTools({
 }: {
   selection: Selection;
   renameCommand: MenuCommand;
-  transferOnly: boolean;
+  trashUnavailable: boolean;
   targets: string[];
   recursive: boolean;
   filtering: boolean;
@@ -272,7 +272,7 @@ export default function CopyTools({
         targets={targets}
         selected={selectedCount}
         filtering={filtering}
-        disabled={blocked || transferOnly || !folderShortcutPlatform}
+        disabled={blocked || trashUnavailable || !folderShortcutPlatform}
         lock={onPrepareChange}
         clear={clear}
         refresh={refresh}
@@ -322,33 +322,31 @@ export default function CopyTools({
                   선택 취소
                 </button>
               </div>
-              {!transferOnly && (
-                <>
-                  <button
-                    type="button"
-                    disabled={!selectedCount || renameCommand.disabled}
-                    title={folderCommandTitle(
-                      '이름 변경',
-                      'rename',
-                      !selectedCount || renameCommand.disabled,
-                    )}
-                    onClick={renameCommand.run}
-                  >
-                    이름 변경
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!selectedCount || trash.disabled}
-                    title={folderCommandTitle(
-                      '휴지통으로 이동',
-                      'trash',
-                      !selectedCount || trash.disabled,
-                    )}
-                    onClick={trash.run}
-                  >
-                    휴지통으로 이동
-                  </button>
-                </>
+              <button
+                type="button"
+                disabled={!selectedCount || renameCommand.disabled}
+                title={folderCommandTitle(
+                  '이름 변경',
+                  'rename',
+                  !selectedCount || renameCommand.disabled,
+                )}
+                onClick={renameCommand.run}
+              >
+                이름 변경
+              </button>
+              {!trashUnavailable && (
+                <button
+                  type="button"
+                  disabled={!selectedCount || trash.disabled}
+                  title={folderCommandTitle(
+                    '휴지통으로 이동',
+                    'trash',
+                    !selectedCount || trash.disabled,
+                  )}
+                  onClick={trash.run}
+                >
+                  휴지통으로 이동
+                </button>
               )}
             </div>
             {renderMenu({

@@ -20,6 +20,7 @@ async function testShareFolders(browser, images) {
           starts: [],
           cancelled: [],
           writes: [],
+          renames: [],
         });
         window.isTauri = true;
         window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
@@ -116,6 +117,23 @@ async function testShareFolders(browser, images) {
                   !!args.moving,
                 ]);
                 throw Error('공유 쓰기 권한 거부');
+              case 'rename_entry':
+                mock.renames.push(args);
+                if (args.newName === 'occupied.txt')
+                  throw Error('이미 사용 중인 이름입니다.');
+                if (args.newName === 'lost.txt')
+                  throw Error('공유 이름 변경 결과를 확인할 수 없습니다.');
+                return {
+                  path: args.newName,
+                  patch: {
+                    rows: [
+                      { path: args.path, status: 'right', right: info },
+                      { path: args.newName, status: 'left', left: info },
+                    ],
+                    errors: [],
+                    removed: [],
+                  },
+                };
               case 'available_space':
                 return 4096;
               case 'file_type_icon':
@@ -123,7 +141,7 @@ async function testShareFolders(browser, images) {
               case 'double_click_interval':
                 return 500;
               default:
-                if (/^(prepare_|rename_|save_)/.test(command))
+                if (/^(prepare_|execute_trash$|save_)/.test(command))
                   mock.writes.push(command);
                 throw Error(`예상하지 않은 요청: ${command}`);
             }
@@ -169,14 +187,22 @@ async function testShareFolders(browser, images) {
 
     await page.waitForFunction(() => window.shareFolderMock.hasDrop());
     await page.evaluate(() => window.shareFolderMock.drop());
-    await page.getByText('공유 폴더 · 복사·이동만 지원').waitFor();
+    await page
+      .getByText('복구 가능한 휴지통 이동을 보장할 수 없습니다.')
+      .waitFor();
     assert.deepEqual(await nativeFolderPaths(page), [mapped, unc]);
-    await side('note.txt').click();
-    await page.keyboard.press('F2');
+    await side('note.txt').click({ button: 'right' });
+    const menu = page.getByRole('menu');
+    await menu.getByRole('menuitem', { name: /이름 변경/ }).waitFor();
+    assert.equal(
+      await menu.getByRole('menuitem', { name: /휴지통/ }).count(),
+      0,
+    );
+    await page.keyboard.press('Escape');
     await page.keyboard.press('Delete');
     assert.equal(await button('오른쪽으로 복사').isEnabled(), true);
     assert.equal(await button('오른쪽으로 이동').isEnabled(), true);
-    assert.equal(await button('이름 변경').count(), 0);
+    assert.equal(await button('이름 변경').isEnabled(), true);
     assert.equal(await button('휴지통으로 이동').count(), 0);
     assert.deepEqual(
       await page.evaluate(() => window.shareFolderMock.writes),
@@ -191,6 +217,49 @@ async function testShareFolders(browser, images) {
     ]);
     await page.keyboard.press('Escape');
     await page.locator('dialog[open]').waitFor({ state: 'hidden' });
+
+    const rename = page.getByRole('dialog', { name: '이름 변경' });
+    const name = rename.getByRole('textbox', { name: '새 이름' });
+    const confirm = rename.getByRole('button', { name: '확인', exact: true });
+    await page.keyboard.press('F2');
+    await name.fill('occupied.txt');
+    await confirm.click();
+    await rename.getByText('이미 사용 중인 이름입니다.').waitFor();
+    await name.fill('renamed.txt');
+    await confirm.click();
+    await rename.waitFor({ state: 'hidden' });
+    await side('renamed.txt').waitFor();
+    assert.equal(
+      await side('renamed.txt').getAttribute('aria-pressed'),
+      'true',
+    );
+
+    await page.keyboard.press('F2');
+    await name.fill('lost.txt');
+    await confirm.click();
+    await rename
+      .getByText('공유 이름 변경 결과를 확인할 수 없습니다.')
+      .waitFor();
+    assert.equal(await row('lost.txt').count(), 0);
+    await rename.getByRole('button', { name: '취소' }).click();
+    assert.deepEqual(
+      await page.evaluate(() =>
+        window.shareFolderMock.renames.map(({ roots, side, path, newName }) => [
+          roots,
+          side,
+          path,
+          newName,
+        ]),
+      ),
+      [
+        [[mapped, unc], 0, 'note.txt', 'occupied.txt'],
+        [[mapped, unc], 0, 'note.txt', 'renamed.txt'],
+        [[mapped, unc], 0, 'renamed.txt', 'lost.txt'],
+      ],
+    );
+    assert.deepEqual(await page.evaluate(() => window.shareFolderMock.writes), [
+      [mapped, unc, ['note.txt'], false],
+    ]);
     await button('좌우 바꾸기').click();
     await button('새로 고침').click();
     await page.waitForFunction(() => window.shareFolderMock.finish);

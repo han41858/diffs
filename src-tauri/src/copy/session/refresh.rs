@@ -153,8 +153,18 @@ impl Copies {
     pub(super) fn refresh_paths(
         &mut self,
         first: usize,
+        keys: std::collections::BTreeSet<String>,
+        rename: bool,
+    ) -> Result<Patch, String> {
+        self.refresh_paths_checked(first, keys, rename, |_, _| Ok(()))
+    }
+
+    pub(super) fn refresh_paths_checked(
+        &mut self,
+        first: usize,
         mut keys: std::collections::BTreeSet<String>,
         rename: bool,
+        verify: impl FnOnce(&[Side; 2], &Patch) -> Result<(), String>,
     ) -> Result<Patch, String> {
         let pair = self.pair.as_mut().ok_or("폴더 비교 결과가 없습니다.")?;
         for path in keys.clone() {
@@ -175,12 +185,18 @@ impl Copies {
                     continue;
                 }
             };
-            record_row(pair, first, &key, row.as_ref());
             if let Some(row) = row {
                 patch.rows.push(row);
             } else {
                 patch.removed.push(key);
             }
+        }
+        verify(pair, &patch)?;
+        for row in &patch.rows {
+            record_row(pair, first, &row.path, Some(row));
+        }
+        for path in &patch.removed {
+            record_row(pair, first, path, None);
         }
         patch.comparison_id = self.comparisons.finish_patch(keys)?;
         Ok(patch)

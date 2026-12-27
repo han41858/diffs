@@ -25,7 +25,12 @@ pub struct TrashResult {
 }
 
 fn check_roots(pair: &[Side; 2]) -> io::Result<()> {
-    super::require_local(pair).map_err(io::Error::other)?;
+    if pair.iter().any(|side| side.read.is_share()) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "공유 폴더가 포함된 비교에서는 복구 가능한 휴지통 이동을 보장할 수 없습니다.",
+        ));
+    }
     for i in 0..2 {
         let source = &pair[i];
         if Some(id(&Dir::root(&source.root)?.0)?) != source.identity {
@@ -259,6 +264,30 @@ mod tests {
         let patch = c.refresh_transfer(plan.id, &a, &b).unwrap();
         assert!(patch.removed.contains(&"folder/ok".into()));
         assert!(patch.errors.is_empty());
+    }
+
+    #[test]
+    fn an_unverified_share_trash_never_reaches_the_backend() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (a, b) = (root.join("a"), root.join("b"));
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&b).unwrap();
+        fs::write(a.join("item"), b"keep").unwrap();
+        let mut copies = Copies::default();
+        copies.compare(&a, &b).unwrap();
+        let share = |copies: &mut Copies, value| {
+            copies.pair.as_mut().unwrap()[0].read.simulated_share = value;
+        };
+        let prepare = |copies: &mut Copies| copies.prepare_trash(&a, &b, vec!["item".into()]);
+        share(&mut copies, Some(Default::default()));
+        assert!(prepare(&mut copies).err().unwrap().contains("휴지통"));
+        share(&mut copies, None);
+        let plan = prepare(&mut copies).unwrap();
+        share(&mut copies, Some(Default::default()));
+        let result = copies.trash_with(plan.id, |_, _, _, _| panic!("unexpected deletion"));
+        assert!(result.err().unwrap().contains("휴지통"));
+        assert_eq!(fs::read(a.join("item")).unwrap(), b"keep");
     }
 
     #[test]
