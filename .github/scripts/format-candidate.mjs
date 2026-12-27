@@ -46,16 +46,37 @@ const text = new Set([
   '.json',
   '.html',
 ]);
+const paths = process.argv.slice(2);
+const rust = paths[0] === '--rustfmt';
+if (rust) paths.shift();
 let dir;
 let prettier;
 try {
-  for (const path of process.argv.slice(2)) {
+  for (const path of paths) {
     const ext = extname(path).toLowerCase();
     if (!text.has(ext)) continue;
     if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) continue;
     const bytes = readFileSync(path);
     if (!bytes.length || bytes.includes(0) || !isUtf8(bytes)) continue;
-    if (
+    if (rust && ext === '.rs' && /^src-tauri\/(src|tests)\//.test(path)) {
+      // stdin keeps rustfmt from following mod declarations into unlisted files.
+      let formatted;
+      try {
+        formatted = execFileSync(
+          'rustfmt',
+          ['--edition', '2021', '--emit', 'stdout'],
+          {
+            input: bytes,
+            maxBuffer: 8 * 1024 * 1024,
+            timeout: 10000,
+            stdio: 'pipe',
+          },
+        );
+      } catch (cause) {
+        throw new Error('rustfmt 실패: ' + path, { cause });
+      }
+      if (!bytes.equals(formatted)) writeFileSync(path, formatted);
+    } else if (
       ext !== '.rs' &&
       /^(src\/|tests\/|\.github\/scripts\/|index\.html$)/.test(path)
     ) {
