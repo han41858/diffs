@@ -474,19 +474,28 @@ export async function testCopy(browser, url) {
     const track = progress.getByRole('progressbar', { name: '전송 진행률' });
     const toggle = progress.getByRole('button', { name: /^(일시중지|계속)$/ });
     const cancel = progress.getByRole('button', { name: '취소', exact: true });
+    const amount = progress.locator('.transfer-amount');
     async function transferLayout() {
       const boxes = await Promise.all(
-        [track, toggle, cancel].map((element) => element.boundingBox()),
+        [track, toggle, cancel, amount].map((element) => element.boundingBox()),
       );
       for (const box of boxes) {
         assert.ok(box && box.width > 0 && box.x >= 0);
         assert.ok(box.x + box.width <= page.viewportSize().width + 1);
       }
-      assert.ok(boxes[1].x + boxes[1].width <= boxes[2].x);
+      const [, pauseBox, cancelBox, amountBox] = boxes;
+      assert.ok(pauseBox.x + pauseBox.width <= cancelBox.x);
+      for (const control of [pauseBox, cancelBox]) {
+        assert.ok(
+          amountBox.x + amountBox.width <= control.x + 1 ||
+            amountBox.y + amountBox.height <= control.y + 1,
+          'Transfer amount must not overlap the controls',
+        );
+      }
       assert.equal(
         await page
           .locator(
-            '.folder-tools, .transfer, .transfer-amount, .transfer > footer, .transfer > footer > button',
+            '.folder-tools, .transfer, .transfer-info, .transfer-amount, .transfer > footer, .transfer > footer > button',
           )
           .evaluateAll((elements) =>
             elements.every(
@@ -714,6 +723,18 @@ export async function testCopy(browser, url) {
     await transferStatus.filter({ hasText: '준비 중…' }).waitFor();
     assert.equal(await track.evaluate((element) => element.value), 0);
     const wideLayout = await transferLayout();
+    // The transfer slot's 50em threshold is 600 CSS px at its 12px font size.
+    await page.setViewportSize({ ...viewport, width: 599 });
+    const belowBreakpoint = await transferLayout();
+    assert.ok(
+      belowBreakpoint[1].y >= belowBreakpoint[0].y + belowBreakpoint[0].height,
+    );
+    const wideEdge = { ...viewport, width: 601 };
+    await page.setViewportSize(wideEdge);
+    const wideEdgeLayout = await transferLayout();
+    assert.ok(
+      wideEdgeLayout[1].y < wideEdgeLayout[0].y + wideEdgeLayout[0].height,
+    );
     await page.setViewportSize(narrow);
     const narrowLayout = await transferLayout();
     assert.ok(wideLayout[1].y < wideLayout[0].y + wideLayout[0].height);
@@ -744,6 +765,7 @@ export async function testCopy(browser, url) {
         .waitFor();
     }
     for (const [size, layout] of [
+      [wideEdge, wideEdgeLayout],
       [viewport, wideLayout],
       [narrow, narrowLayout],
     ]) {
@@ -752,6 +774,7 @@ export async function testCopy(browser, url) {
         await reportProgress(sample);
         await assertTransferLayout(layout);
       }
+      if (size === wideEdge) continue;
       await reportProgress(samples[4]);
       await toggle.click();
       await transferStatus.filter({ hasText: '일시중지됨' }).waitFor();
