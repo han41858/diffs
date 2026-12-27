@@ -2747,6 +2747,9 @@ async function testFileTypeIcons(browser) {
 
     await pending('txt');
     await fallback('a000.TXT').first().waitFor();
+    await row('a000.TXT')
+      .getByRole('img', { name: '내용 다름', exact: true })
+      .waitFor();
     await assertRowStatus(row('a000.TXT'), '내용 다름');
     assert.deepEqual(await calls(), [{ extension: 'txt' }]);
     const before = await row('a000.TXT').boundingBox();

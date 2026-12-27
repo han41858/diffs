@@ -81,7 +81,7 @@ pub(super) fn lookup(extension: &str) -> Option<Vec<u8>> {
             ASSOCSTR_PROGID,
             PCWSTR(suffix.as_ptr()),
             PCWSTR::null(),
-            PWSTR(association.as_mut_ptr()),
+            Some(PWSTR(association.as_mut_ptr())),
             &mut length,
         )
         .is_err()
@@ -129,9 +129,15 @@ fn raster(icon: &Icon) -> Option<Vec<u8>> {
             ..Default::default()
         };
         let mut address: *mut c_void = ptr::null_mut();
-        surface.bitmap =
-            CreateDIBSection(Some(surface.dc), &info, DIB_RGB_COLORS, &mut address, None, 0)
-                .ok()?;
+        surface.bitmap = CreateDIBSection(
+            Some(surface.dc),
+            &info,
+            DIB_RGB_COLORS,
+            &mut address,
+            None,
+            0,
+        )
+        .ok()?;
         if address.is_null() {
             return None;
         }

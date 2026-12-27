@@ -13,18 +13,19 @@ pub(super) fn lookup(extension: &str) -> Option<Vec<u8>> {
     let reps = NSBitmapImageRep::imageRepsWithData(&tiff);
     let rep = (0..reps.count())
         .map(|index| reps.objectAtIndex(index))
-        .filter(|rep| {
-            (1..=64).contains(&rep.pixelsWide()) && (1..=64).contains(&rep.pixelsHigh())
-        })
+        .filter(|rep| (1..=64).contains(&rep.pixelsWide()) && (1..=64).contains(&rep.pixelsHigh()))
         .min_by_key(|rep| {
             let size = rep.pixelsWide().max(rep.pixelsHigh());
             (size < 32, size.abs_diff(32))
         })?;
     let selected = NSArray::from_retained_slice(&[rep]);
-    let png = NSBitmapImageRep::representationOfImageRepsInArray_usingType_properties(
-        &selected,
-        NSBitmapImageFileType::PNG,
-        &NSDictionary::new(),
-    )?;
+    // SAFETY: the empty properties dictionary contains no keys or values of an invalid type.
+    let png = unsafe {
+        NSBitmapImageRep::representationOfImageRepsInArray_usingType_properties(
+            &selected,
+            NSBitmapImageFileType::PNG,
+            &NSDictionary::new(),
+        )
+    }?;
     (png.len() <= 24 * 1024).then(|| png.to_vec())
 }
