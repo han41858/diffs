@@ -410,17 +410,15 @@ export async function testFolderRefresh(browser) {
       ]) {
         await dispatchFolderKey(page, key);
       }
-      for (const name of [
-        '오른쪽으로 복사',
-        '오른쪽으로 이동',
-        '이름 변경',
-        '휴지통으로 이동',
-      ]) {
-        assert.equal(
-          await page.getByRole('button', { name, exact: true }).isDisabled(),
-          true,
-        );
-      }
+      // Empty selections hide the toolbar. Check its native disabled state
+      // without waiting for hidden controls in the accessibility tree.
+      const actions = page.locator('.folder-actions');
+      assert.equal(await actions.isVisible(), false);
+      const mutations = actions.locator('.copy-action, :scope > button');
+      assert.equal(await mutations.count(), 4);
+      assert.equal(await actions.locator('button:enabled').count(), 0);
+      await early.locator('button.left').click({ button: 'right' });
+      assert.equal(await page.getByRole('menu').count(), 0);
       assert.equal(await page.locator('dialog[open]').count(), 0);
       await report({
         phase: 'scanning',
@@ -481,6 +479,9 @@ export async function testFolderRefresh(browser) {
         total: metadataTotal,
         rows: received,
       });
+      await statusText(
+        `파일 정보 비교 · ${received.length} / ${metadataTotal}`,
+      ).waitFor();
       await assertRowStatus(overlap, '파일과 폴더의 경로가 겹칩니다.');
       assert.equal(await overlap.count(), 1);
       await assertRowStatus(row('empty'), '왼쪽에만');
@@ -1398,6 +1399,7 @@ export async function testFolderRefresh(browser) {
         assert.ok(
           (await list.locator('[role="listitem"]').count()) < children.length,
         );
+        await assertRowStatus(row('src'), '파일 정보 확인 대기');
         const targetPath = children[48].path;
         const targetCell = row(targetPath).locator('button.left');
         await row(children[0].path).locator('button.left').focus();
@@ -1434,11 +1436,10 @@ export async function testFolderRefresh(browser) {
           total: final.length,
           rows: [second, confirmed],
         });
+        await statusText(`파일 정보 비교 · 2 / ${final.length}`).waitFor();
         await assertRowStatus(row(targetPath), '내용 다름');
-        await assertRowStatus(row('src'), '파일 정보 확인 대기');
         assert.ok(Math.abs((await targetCell.boundingBox()).y - y) < 1);
         await respond(final);
-        assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
         assert.equal(await row(targetPath).count(), 1);
         assert.equal(await focusPath(), targetPath);
         assert.ok(Math.abs((await targetCell.boundingBox()).y - y) < 1);
@@ -1463,8 +1464,10 @@ export async function testFolderRefresh(browser) {
         await assertRowStatus(row(targetPath), '내용 다름');
         await page.getByRole('button', { name: '새로 고침 취소' }).click();
         await settleScan([]);
-        assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
         await assertRowStatus(row(targetPath), '내용 다름');
+        // The parent lies outside the mounted window while its child has focus.
+        await list.evaluate((el) => (el.scrollTop = 0));
+        assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
       }
     } finally {
       await page.close();

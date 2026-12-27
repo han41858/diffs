@@ -614,6 +614,11 @@ function Listing({
       if (!element?.clientHeight) return;
       // Capture the latest position, including any navigation during a scan.
       const position = { top: element.scrollTop, left: element.scrollLeft };
+      // The progress controls can change height when the final list replaces the scan.
+      const listTop =
+        refinement && position.top > 0
+          ? element.getBoundingClientRect().top
+          : null;
       const anchors = refinement
         ? viewportRows(element).map((row) => ({
             path: row.dataset.rowPath!,
@@ -641,7 +646,10 @@ function Listing({
       restoreRefreshPosition.current = (rows, viewport) => {
         const anchor = anchors.find(({ path }) => rows.indexOf(path) >= 0);
         const shift = anchor
-          ? (rows.indexOf(anchor.path) - anchor.index) * viewport.height
+          ? (rows.indexOf(anchor.path) - anchor.index) * viewport.height +
+            (listTop === null
+              ? 0
+              : element.getBoundingClientRect().top - listTop)
           : 0;
         // A transition can finish after a newer wheel or keyboard input.
         if (
