@@ -2634,6 +2634,169 @@ async function testFolderRowIdentity(browser) {
   }
 }
 
+async function testFileTypeIcons(browser) {
+  const page = await browser.newPage({
+    viewport: { width: 1000, height: 510 },
+  });
+  try {
+    await page.addInitScript(() => {
+      const choices = ['/icons/left', '/icons/right'];
+      const info = { size: 3, modified: 1700000000000 };
+      const file = (path, status = 'same') => ({
+        path,
+        left: info,
+        right: info,
+        status,
+      });
+      const mock = (window.iconMock = { calls: [], pending: new Map() });
+      mock.finish = (extension, kind) => {
+        const { resolve, reject } = mock.pending.get(extension);
+        mock.pending.delete(extension);
+        if (kind === 'failure') {
+          reject(Error('type icon unavailable'));
+        } else if (kind === 'png') {
+          const canvas = document.createElement('canvas');
+          canvas.width = canvas.height = 32;
+          canvas.getContext('2d').fillRect(0, 0, 15, 15);
+          const base64 = canvas.toDataURL().split(',')[1];
+          resolve(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)).buffer);
+        } else {
+          const rgba = new Uint8Array(1 + 32 * 32 * 4).fill(128);
+          rgba[0] = 0x52;
+          resolve(rgba.buffer);
+        }
+      };
+      Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
+      window.isTauri = true;
+      window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+      window.__TAURI_INTERNALS__ = {
+        metadata: {
+          currentWindow: { label: 'main' },
+          currentWebview: { label: 'main' },
+        },
+        transformCallback: () => 0,
+        unregisterCallback() {},
+        async invoke(command, args) {
+          switch (command) {
+            case 'plugin:event|listen':
+              return 0;
+            case 'plugin:event|unlisten':
+            case 'cancel_comparison':
+              return;
+            case 'choose_source':
+            case 'plugin:dialog|open':
+              return choices.shift();
+            case 'directory':
+              return true;
+            case 'available_space':
+              return 4096;
+            case 'start_comparison':
+              return {
+                id: 'old-icons',
+                rows: [
+                  { path: 'dir', left_dir: true, status: 'left' },
+                  file('dir/nested.zip'),
+                  file('a000.TXT', 'pending'),
+                  ...Array.from({ length: 160 }, (_, i) =>
+                    file(`a${String(i + 1).padStart(3, '0')}.txt`),
+                  ),
+                  file('z00.bad'),
+                  file('z01.png'),
+                  file('z02'),
+                ],
+              };
+            case 'resolve_comparison':
+              return { id: args.id, row: file(args.path, 'changed') };
+            case 'replace_comparison':
+              return {
+                id: 'new-icons',
+                rows: [file('a000.TXT'), file('z00.bad'), file('z01.gif')],
+              };
+            case 'file_type_icon':
+              mock.calls.push(args);
+              return new Promise((resolve, reject) => {
+                mock.pending.set(args.extension, { resolve, reject });
+              });
+            default:
+              throw Error(`Unexpected Tauri command: ${command}`);
+          }
+        },
+      };
+    });
+    await page.goto(url);
+    for (const side of ['왼쪽', '오른쪽']) {
+      await page
+        .getByRole('button', { name: `${side} 비교 항목 선택` })
+        .click();
+    }
+    const list = page.locator('.folder .list');
+    const row = (path) => list.locator(`[data-row-path="${path}"]`);
+    const painted = (path) => row(path).locator('[data-system-icon]');
+    const fallback = (path) => row(path).locator('.file-type-icon > svg');
+    const pending = (extension) =>
+      page.waitForFunction(
+        (ext) => window.iconMock.pending.has(ext),
+        extension,
+      );
+    const finish = (extension, kind) =>
+      page.evaluate(
+        ([ext, kind]) => window.iconMock.finish(ext, kind),
+        [extension, kind],
+      );
+    const calls = () => page.evaluate(() => window.iconMock.calls);
+
+    await pending('txt');
+    await fallback('a000.TXT').first().waitFor();
+    await assertRowStatus(row('a000.TXT'), '내용 다름');
+    assert.deepEqual(await calls(), [{ extension: 'txt' }]);
+    const before = await row('a000.TXT').boundingBox();
+    await finish('txt', 'png');
+    await painted('a000.TXT').last().waitFor();
+    assert.equal(await painted('a000.TXT').count(), 2);
+    assert.deepEqual(await row('a000.TXT').boundingBox(), before);
+    assert.equal((await painted('a000.TXT').first().boundingBox()).width, 15);
+    assert.equal(await row('dir').locator('[data-icon-extension]').count(), 0);
+    assert.equal(await row('dir/nested.zip').count(), 0);
+    assert.equal(await painted('a160.txt').count(), 0);
+
+    await list.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+    await pending('bad');
+    await fallback('z02').first().waitFor();
+    await finish('bad', 'failure');
+    await pending('png');
+    await fallback('z00.bad').first().waitFor();
+    await setGlob(page, 'Include', '**/*.txt\n**/*.TXT');
+    await row('z01.png').waitFor({ state: 'detached' });
+    const path = page.getByRole('textbox', { name: '오른쪽 경로 입력' });
+    await path.fill('/icons/replaced');
+    await path.press('Enter');
+    await page.waitForFunction(
+      () =>
+        !document.querySelector('[data-row-path="a001.txt"]') &&
+        document.querySelector('[data-row-path="a000.TXT"]'),
+    );
+    await setGlob(page, 'Include', '');
+    await fallback('z01.gif').first().waitFor();
+    await painted('a000.TXT').first().waitFor();
+    assert.equal(await painted('z01.gif').count(), 0);
+    await finish('png', 'png');
+    await pending('gif');
+    assert.equal(await painted('z01.gif').count(), 0);
+    await finish('gif', 'rgba');
+    await painted('z01.gif').last().waitFor();
+    assert.equal(await painted('z01.gif').count(), 2);
+    await fallback('z00.bad').first().waitFor();
+    assert.deepEqual(await calls(), [
+      { extension: 'txt' },
+      { extension: 'bad' },
+      { extension: 'png' },
+      { extension: 'gif' },
+    ]);
+  } finally {
+    await page.close();
+  }
+}
+
 async function testProgressiveComparison(browser) {
   const page = await browser.newPage({
     viewport: { width: 1000, height: 510 },
@@ -3450,6 +3613,7 @@ try {
   await testFolderRefresh(browser);
   await testFolderRowIdentity(browser);
   await testProgressiveComparison(browser);
+  await testFileTypeIcons(browser);
   const page = await browser.newPage();
   page.setDefaultTimeout(12000);
   const errors = [];
@@ -4535,6 +4699,9 @@ try {
   await choose(0, 'a');
   await choose(1, 'b');
   await page.locator('.folder .list').waitFor();
+  await page.locator('.folder .file-type-icon > svg').first().waitFor();
+  assert.equal(await page.locator('.folder [data-icon-extension]').count(), 0);
+  assert.equal(await page.locator('.folder [data-system-icon]').count(), 0);
   const browserPaths = page.locator('.folder-path');
   assert.equal(await browserPaths.locator('input, button').count(), 0);
   await assertPaths('a', 'b');

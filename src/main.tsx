@@ -22,7 +22,6 @@ import {
   Check,
   ChevronRight,
   ChevronDown,
-  FileText,
   Folder,
   FolderOpen,
   ArrowLeft,
@@ -56,6 +55,7 @@ import RenameTools, {
 } from './RenameTools';
 import FolderPath from './FolderPath';
 import StatusIcon, { statusLabels } from './StatusIcon';
+import { FileTypeIcon, useVisibleFileTypeIcons } from './file-type-icons';
 import { PrecisionQueue, viewportRows, type PrecisionView } from './precision';
 import { capacity, spaceLabel } from './TransferProgress';
 import ImageView from './ImageView';
@@ -1478,7 +1478,11 @@ function Listing({
                             ) : (
                               <i />
                             )}
-                            {dir ? <Icon size={16} /> : <FileText size={15} />}
+                            {dir ? (
+                              <Icon size={16} />
+                            ) : (
+                              <FileTypeIcon name={f ? r.name : ''} />
+                            )}
                             <span>{r.name}</span>
                           </span>
                         )}
@@ -1542,6 +1546,7 @@ function Listing({
       visible,
     ],
   );
+  useVisibleFileTypeIcons(list, active, listContent);
   return (
     <>
       {toolbar}

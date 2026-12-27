@@ -10,6 +10,8 @@ use tauri::{Emitter, Manager};
 
 mod choose;
 mod entry_shell;
+#[cfg(any(windows, target_os = "macos"))]
+mod file_type_icons;
 
 #[tauri::command]
 async fn choose_source(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
@@ -78,6 +80,18 @@ async fn read_image_file(path: PathBuf) -> Result<tauri::ipc::Response, String> 
         .await
         .map_err(|e| e.to_string())??;
     Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+async fn file_type_icon(window: tauri::WebviewWindow, extension: String) -> tauri::ipc::Response {
+    #[cfg(any(windows, target_os = "macos"))]
+    let bytes = file_type_icons::load(window, extension).await;
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let bytes = {
+        let _ = (window, extension);
+        Vec::<u8>::new()
+    };
+    tauri::ipc::Response::new(bytes)
 }
 
 type Copies = std::sync::Arc<std::sync::Mutex<diffs::copy::Copies>>;
@@ -372,6 +386,7 @@ fn main() {
             approve_exit,
             read_image,
             read_image_file,
+            file_type_icon,
             compare,
             start_comparison,
             replace_comparison,
