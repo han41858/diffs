@@ -3,7 +3,13 @@ import { createPortal } from 'react-dom';
 
 export type MenuCommand = { disabled: boolean; run: () => void };
 export type EntryAction = 'open' | 'reveal' | 'path';
-type Item = { label: string; run: () => void };
+export type EntryMenuItem =
+  | {
+      label: string;
+      run: () => void;
+      shortcut: string | undefined;
+    }
+  | { label: string; run: () => void; shortcut?: never };
 
 export default function EntryMenu({
   label,
@@ -13,7 +19,7 @@ export default function EntryMenu({
 }: {
   label: string;
   position: { x: number; y: number };
-  items: Item[];
+  items: EntryMenuItem[];
   close: () => void;
 }) {
   const menu = useRef<HTMLDivElement>(null);
@@ -79,7 +85,7 @@ export default function EntryMenu({
         buttons[next]?.focus();
       }}
     >
-      {items.map(({ label, run }) => (
+      {items.map(({ label, run, shortcut }) => (
         <button
           key={label}
           type="button"
@@ -91,6 +97,7 @@ export default function EntryMenu({
           }}
         >
           {label}
+          {shortcut && <span aria-hidden="true"> · {shortcut}</span>}
         </button>
       ))}
     </div>,
