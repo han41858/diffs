@@ -667,6 +667,11 @@ export async function testFolderRefresh(browser) {
         const executions = () =>
           page.evaluate(() => window.folderRefreshMock.executions);
         async function assertTransferPaths(dialog) {
+          const details = dialog.locator('.copy-paths');
+          assert.equal(await details.getAttribute('open'), null);
+          assert.equal(await details.locator('p').first().isVisible(), false);
+          await details.getByText('경로 및 선택 범위').click();
+          await details.getByText(/^선택 [0-9]+개/).waitFor();
           for (const [index, label, glyph] of [
             [0, '출발 폴더', 'folder-output'],
             [1, '대상 폴더', 'folder-input'],
@@ -841,7 +846,7 @@ export async function testFolderRefresh(browser) {
         });
         await assertTransferTools('오른쪽', 4);
         await moveRight.click();
-        await dialog.getByText(moveNotice).waitFor();
+        assert.equal(await dialog.getByText(moveNotice).count(), 0);
         await dialog.getByText('이동할 파일 2개 · 6 B').waitFor();
         assert.deepEqual(await bounds(), wideBounds);
         assert.equal(await approve.isEnabled(), true);

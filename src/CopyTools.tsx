@@ -384,34 +384,32 @@ export default function CopyTools({
         <h2 id="copy-title">
           {request?.recursive ? '파일·폴더' : '파일'} {operation} 확인
         </h2>
-        <div className="copy-paths">
-          <p>
-            <FolderOutput size={16} aria-hidden="true" />
-            출발 폴더 <bdi>{from}</bdi>
-          </p>
-          <p>
-            <FolderInput size={16} aria-hidden="true" />
-            대상 폴더 <bdi>{to}</bdi>
-          </p>
-          {moving && <p>이동에 성공한 파일은 출발 폴더에서 제거됩니다.</p>}
-          {moving && request?.recursive && (
-            <p>전송을 마친 뒤 비어 있는 원본 폴더만 제거합니다.</p>
-          )}
-        </div>
         {request && (
           <>
-            {(request.recursive || request.filtering) && (
+            <p>
+              {request.recursive ? '선택한 항목을' : '파일을'} {destination}{' '}
+              경로로 {moving ? '옮깁니다.' : '복사합니다.'}
+            </p>
+            {request.filtering && (
+              <p>현재 필터에 해당하는 항목만 포함합니다.</p>
+            )}
+            <details className="copy-paths">
+              <summary>경로 및 선택 범위</summary>
               <p>
-                선택 {request.selected.length}개:{' '}
+                <FolderOutput size={16} aria-hidden="true" />
+                출발 폴더 <bdi>{from}</bdi>
+              </p>
+              <p>
+                <FolderInput size={16} aria-hidden="true" />
+                대상 폴더 <bdi>{to}</bdi>
+              </p>
+              <p>
+                선택 {request.selected.length}개 ·{' '}
                 <bdi>{request.selected.join(', ')}</bdi>
-                <br />
-                {request.filtering
-                  ? '현재 필터에 해당하는 항목만'
-                  : '필터 제한 없음'}
                 {request.recursive &&
                   ' · 접힌 하위 항목과 해당 범위의 빈 폴더 포함'}
               </p>
-            )}
+            </details>
             {error ? (
               <p role="alert">{error}</p>
             ) : !plan ? (
