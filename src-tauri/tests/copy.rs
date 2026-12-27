@@ -115,57 +115,73 @@ fn staged_compare_preserves_transfer_approval_rechecks_and_refresh() {
 
 #[test]
 fn copy_and_move_refresh_parent_mtimes_in_requested_order() {
-    use std::time::UNIX_EPOCH;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
-    let old = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-    let modified = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
-    let millis = |time: std::time::SystemTime| {
-        Some(time.duration_since(UNIX_EPOCH).unwrap().as_millis() as i64)
+    fn set_directory_mtime(path: &Path, stamp: SystemTime) {
+        #[cfg(unix)]
+        let dir = fs::File::open(path).unwrap();
+        #[cfg(windows)]
+        let dir = {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+            };
+            fs::File::options()
+                .access_mode(FILE_WRITE_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(path)
+                .unwrap()
+        };
+        dir.set_modified(stamp).unwrap();
+    }
+
+    let millis = |path: &Path| {
+        let stamp = fs::metadata(path).unwrap().modified().unwrap();
+        Some(stamp.duration_since(UNIX_EPOCH).unwrap().as_millis() as i64)
     };
+    let parents = ["parent/nested", "parent"];
     let key = "parent/nested/item";
     for moving in [false, true] {
         let (_tmp, a, b) = pair();
         for root in [&a, &b] {
-            fs::create_dir_all(root.join("parent/nested")).unwrap();
+            fs::create_dir_all(root.join(parents[0])).unwrap();
         }
         fs::write(a.join(key), b"content").unwrap();
-        for root in [&a, &b] {
-            let path = root.join("parent/nested");
-            #[cfg(unix)]
-            let dir = fs::File::open(path).unwrap();
-            #[cfg(windows)]
-            let dir = {
-                use std::os::windows::fs::OpenOptionsExt;
-                use windows_sys::Win32::Storage::FileSystem::{
-                    FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
-                };
-                fs::File::options()
-                    .access_mode(FILE_WRITE_ATTRIBUTES)
-                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-                    .open(path)
-                    .unwrap()
-            };
-            dir.set_modified(old).unwrap();
-        }
         let mut copies = Copies::default();
-        let id = if moving {
-            move_plan(&mut copies, &a, &b, &[key])
-        } else {
-            plan(&mut copies, &a, &b, &[key])
-        };
-        let result = copies
-            .execute(id, set(&[]), &Control::default(), |_| {})
+        let before = copies.compare(&a, &b).unwrap();
+        let plan = copies
+            .prepare_transfer(&a, &b, vec![key.into()], moving)
             .unwrap();
-        assert_eq!(result[0].status, if moving { "moved" } else { "copied" });
-        let patch = copies.refresh_transfer(id, &b, &a).unwrap();
-        assert!(patch.errors.is_empty(), "{:?}", patch.errors);
-        for path in ["parent", "parent/nested"] {
-            let row = patch.rows.iter().find(|row| row.path == path).unwrap();
-            assert_eq!(row.left_dir_modified, millis(modified(&b.join(path))));
-            assert_eq!(row.right_dir_modified, millis(modified(&a.join(path))));
+        assert_eq!(plan.files[0].error, None);
+        let result = copies
+            .execute(plan.id, set(&[]), &Control::default(), |_| {})
+            .unwrap();
+        assert_eq!(
+            result[0].status,
+            if moving { "moved" } else { "copied" },
+            "{result:?}"
+        );
+
+        // Transfers need not change every parent's mtime. Set distinct times
+        // after execution so stale values and reversed sides are detectable.
+        for (root, offset) in [(&a, 0), (&b, 100)] {
+            for (path, delta) in [(parents[0], 0), (parents[1], 10)] {
+                let stamp = UNIX_EPOCH + Duration::from_secs(1_700_000_000 + offset + delta);
+                set_directory_mtime(&root.join(path), stamp);
+            }
         }
-        assert_ne!(modified(&b.join("parent/nested")), old);
-        assert_eq!(modified(&a.join("parent/nested")) != old, moving);
+        let patch = copies.refresh_transfer(plan.id, &b, &a).unwrap();
+        assert!(patch.errors.is_empty(), "{:?}", patch.errors);
+        for path in parents {
+            let previous = before.iter().find(|row| row.path == path).unwrap();
+            let row = patch.rows.iter().find(|row| row.path == path).unwrap();
+            let (left, right) = (millis(&b.join(path)), millis(&a.join(path)));
+            assert_ne!(left, right, "{path}");
+            assert_ne!(left, previous.right_dir_modified, "{path}");
+            assert_ne!(right, previous.left_dir_modified, "{path}");
+            assert_eq!(row.left_dir_modified, left, "{path}");
+            assert_eq!(row.right_dir_modified, right, "{path}");
+        }
     }
 }
 

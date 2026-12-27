@@ -158,8 +158,8 @@ fn reports_each_directorys_own_mtime_without_changing_equality() {
             .unwrap()
             .set_modified(UNIX_EPOCH + Duration::from_secs(BASE + offset + 60))
             .unwrap();
-        set_directory_mtime(&root.join("parent"), BASE + offset);
         set_directory_mtime(&root.join("parent/empty"), BASE + offset + 10);
+        set_directory_mtime(&root.join("parent"), BASE + offset);
     }
     for path in ["only", "collision"] {
         fs::create_dir(a.join(path)).unwrap();
@@ -178,7 +178,10 @@ fn reports_each_directorys_own_mtime_without_changing_equality() {
     ] {
         let row = rows.iter().find(|row| row.path == path).unwrap();
         assert_eq!(row.status, status, "{path}");
-        assert_eq!([row.left_dir_modified, row.right_dir_modified], [left, right]);
+        assert_eq!(
+            [row.left_dir_modified, row.right_dir_modified],
+            [left, right]
+        );
     }
     let collision = rows.iter().find(|row| row.path == "collision").unwrap();
     assert!(collision.left_dir && collision.left.is_none() && collision.right.is_some());
