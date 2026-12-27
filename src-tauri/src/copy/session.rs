@@ -68,22 +68,36 @@ fn comparison_pair(roots: &[ReadRoot; 2]) -> [Side; 2] {
     roots.each_ref().map(|read| Side {
         root: read.path.clone(),
         read: read.clone(),
-        // Write-specific root checks never open a share, nor can they veto a read.
-        identity: if read.is_share() {
-            None
-        } else {
-            super::Dir::root(&read.path)
-                .and_then(|dir| super::id(&dir.0))
-                .ok()
-        },
+        // A failed identity check disables transfers without preventing comparison.
+        identity: read.transfer_dir().and_then(|dir| super::id(&dir.0)).ok(),
         entries: HashMap::new(),
         directories: HashMap::new(),
     })
 }
 
+fn pin_transfer(pair: &[Side; 2]) -> Result<Option<[super::Dir; 2]>, String> {
+    if !pair.iter().any(|s| s.read.is_share()) {
+        return Ok(None);
+    }
+    let open = |side: &Side| {
+        let dir = side.read.transfer_dir()?;
+        if Some(super::id(&dir.0)?) != side.identity {
+            return Err(super::changed_error());
+        }
+        Ok(dir)
+    };
+    let [a, b] = pair
+        .each_ref()
+        .map(|side| open(side).map_err(super::describe_error));
+    let dirs = [a?, b?];
+    #[cfg(windows)]
+    super::platform::check_disjoint(&dirs).map_err(super::describe_error)?;
+    Ok(Some(dirs))
+}
+
 fn require_local(pair: &[Side; 2]) -> Result<(), String> {
     if pair.iter().any(|side| side.read.is_share()) {
-        Err("네트워크 공유가 포함된 폴더 비교에서는 파일 작업을 할 수 없습니다.".into())
+        Err("네트워크 공유에서는 복사와 이동만 지원합니다.".into())
     } else {
         Ok(())
     }
@@ -412,7 +426,7 @@ impl Copies {
         } else {
             return Err(stale.into());
         };
-        require_local(pair)?;
+        let _pins = pin_transfer(pair)?;
         let src = &pair[source];
         let dest = &pair[1 - source];
         let mut items = vec![];
@@ -508,6 +522,7 @@ impl Copies {
             rejected,
         } = self.pending.take().ok_or(stale)?;
         let pair = self.pair.as_ref().ok_or(stale)?;
+        let _pins = pin_transfer(pair)?;
         // Retire in-flight verdicts. Only the patch can reopen the untouched
         // portion of the snapshot under a new comparison ID.
         self.comparisons.interrupt_for_transfer()?;
@@ -519,8 +534,8 @@ impl Copies {
             })
             .collect();
         let (results, created) = execute(
-            &pair[source].root,
-            &pair[1 - source].root,
+            &pair[source].read,
+            &pair[1 - source].read,
             moving,
             requests,
             &folders,
@@ -553,7 +568,7 @@ fn missing_parents(path: &str, present: usize) -> Vec<String> {
 }
 
 fn check_folder(src: &Side, dest: &Side, choice: &mut Choice) -> Result<Folder, String> {
-    let folder = Folder::inspect(&src.root, &dest.root, &choice.path).map_err(|e| {
+    let folder = Folder::inspect(&src.read, &dest.read, &choice.path).map_err(|e| {
         choice.changed = super::external_change(&e);
         super::describe_error(e)
     })?;
@@ -583,7 +598,7 @@ fn check_file(src: &Side, dest: &Side, choice: &mut Choice) -> Result<Preview, S
         .ok_or("비교한 파일만 전송할 수 있습니다.")?
         .as_ref()
         .ok_or(unreadable)?;
-    let p = inspect(&src.root, &dest.root, &choice.path, None)
+    let p = inspect(&src.read, &dest.read, &choice.path, None)
         .map_err(|e| {
             choice.changed = super::external_change(&e);
             format!(
@@ -608,4 +623,119 @@ fn check_file(src: &Side, dest: &Side, choice: &mut Choice) -> Result<Preview, S
         return Err("비교 이후 파일이 변경되었습니다.".into());
     }
     Ok(p)
+}
+
+#[cfg(test)]
+mod share_tests {
+    use super::*;
+    use crate::transfer::{Action, Control};
+    use std::{fs, io::ErrorKind};
+
+    #[test]
+    fn shared_moves_preserve_sources_until_publication_is_verified() {
+        for scenario in [
+            "copy",
+            "move",
+            "cancel",
+            "denied",
+            "disconnected",
+            "replaced",
+            "lost_after_publish",
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().canonicalize().unwrap();
+            let a = root.join("a");
+            let b = root.join("b");
+            fs::create_dir_all(a.join("nested")).unwrap();
+            fs::create_dir_all(b.join("nested")).unwrap();
+            let key = "nested/item";
+            fs::write(a.join(key), b"source").unwrap();
+            fs::write(b.join(key), b"previous").unwrap();
+            let mut copies = Copies::default();
+            copies.compare(&a, &b).unwrap();
+            let state = Arc::new(Mutex::new(None));
+            let pair = copies.pair.as_mut().unwrap();
+            pair[1].read.simulated_share = Some(state.clone());
+            if scenario == "move" {
+                pair[0].read.simulated_share = Some(Arc::default());
+            }
+            assert!(require_local(pair).is_err());
+            let plan = copies
+                .prepare_transfer(&a, &b, vec![key.into()], scenario != "copy")
+                .unwrap();
+            assert!(plan.files[0].exists);
+            let control = Control::default();
+            let results = copies
+                .execute(plan.id, HashSet::from([key.into()]), &control, |p| {
+                    if p.committed > 0 {
+                        if scenario == "lost_after_publish" {
+                            *state.lock().unwrap() = Some(ErrorKind::ConnectionReset);
+                        }
+                    } else if p.bytes > 0 {
+                        match scenario {
+                            "cancel" => control.change(plan.id, Action::Cancel).unwrap(),
+                            "denied" => *state.lock().unwrap() = Some(ErrorKind::PermissionDenied),
+                            "disconnected" => {
+                                *state.lock().unwrap() = Some(ErrorKind::ConnectionReset)
+                            }
+                            "replaced" => fs::write(b.join(key), b"replacement").unwrap(),
+                            _ => (),
+                        }
+                    }
+                })
+                .unwrap();
+            let expected = match scenario {
+                "copy" => "copied",
+                "move" => "moved",
+                "cancel" => "cancelled",
+                _ => "failed",
+            };
+            assert_eq!(results[0].status, expected, "{scenario}: {:?}", results[0]);
+            if scenario == "move" {
+                assert!(!a.join(key).exists());
+            } else {
+                assert_eq!(fs::read(a.join(key)).unwrap(), b"source");
+            }
+            let bytes: &[u8] = match scenario {
+                "copy" | "move" | "lost_after_publish" => b"source",
+                "replaced" => b"replacement",
+                _ => b"previous",
+            };
+            assert_eq!(fs::read(b.join(key)).unwrap(), bytes);
+            assert_eq!(fs::read_dir(b.join("nested")).unwrap().count(), 1);
+            *state.lock().unwrap() = None;
+            let patch = copies.refresh_transfer(plan.id, &a, &b).unwrap();
+            if matches!(scenario, "move" | "copy") {
+                assert!(patch
+                    .rows
+                    .iter()
+                    .any(|r| r.path == "nested" && r.right_dir_modified.is_some()));
+            }
+        }
+    }
+
+    #[test]
+    fn shared_folder_move_creates_and_refreshes_nested_empty_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (a, b) = (root.join("a"), root.join("b"));
+        fs::create_dir_all(a.join("one/empty")).unwrap();
+        fs::create_dir(&b).unwrap();
+        let mut copies = Copies::default();
+        copies.compare(&a, &b).unwrap();
+        copies.pair.as_mut().unwrap()[0].read.simulated_share = Some(Arc::default());
+        let plan = copies
+            .prepare_transfer(&a, &b, vec!["one".into(), "one/empty".into()], true)
+            .unwrap();
+        let results = copies
+            .execute(plan.id, HashSet::new(), &Control::default(), |_| {})
+            .unwrap();
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|r| r.status == "moved"), "{results:?}");
+        assert!(!a.join("one").exists());
+        assert!(b.join("one/empty").is_dir());
+        let patch = copies.refresh_transfer(plan.id, &a, &b).unwrap();
+        assert_eq!(patch.rows.len(), 2);
+        assert!(patch.rows.iter().all(|row| row.right_dir && !row.left_dir));
+    }
 }

@@ -1,10 +1,10 @@
 //! Apply metadata only to our staging file or a directory created in this batch.
 use super::{changed_error, id, Dir, Outcome};
+use crate::scan::ReadRoot;
 use std::{
     collections::BTreeMap,
     fs::{File, FileTimes, Metadata},
     io,
-    path::Path,
 };
 
 #[cfg(target_os = "macos")]
@@ -111,7 +111,7 @@ impl Created {
     pub fn paths(&self) -> impl Iterator<Item = &String> {
         self.0.keys()
     }
-    pub fn finish(&self, root: &Path, results: &mut [Outcome]) {
+    pub fn finish(&self, root: &ReadRoot, results: &mut [Outcome]) {
         if self.0.is_empty() {
             return;
         }
@@ -131,7 +131,7 @@ impl Created {
         for (path, (handle, source)) in self.0.iter().rev() {
             let mut notes = vec![];
             let result = (|| {
-                let mut current = Dir::root(root)?;
+                let mut current = root.transfer_dir()?;
                 for part in path.split('/') {
                     current = current.child(part, false)?;
                 }

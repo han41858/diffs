@@ -108,6 +108,14 @@ async function testShareFolders(browser, images) {
               case 'read_image':
                 if (args.key !== 'pixel.png') throw Error('비교 키 누락');
                 return Uint8Array.from(image).buffer;
+              case 'prepare_copy':
+                mock.writes.push([
+                  args.from,
+                  args.to,
+                  args.paths,
+                  !!args.moving,
+                ]);
+                throw Error('공유 쓰기 권한 거부');
               case 'available_space':
                 return 4096;
               case 'file_type_icon':
@@ -161,18 +169,28 @@ async function testShareFolders(browser, images) {
 
     await page.waitForFunction(() => window.shareFolderMock.hasDrop());
     await page.evaluate(() => window.shareFolderMock.drop());
-    await page.getByText('공유 폴더 · 읽기 전용 (파일 작업 불가)').waitFor();
+    await page.getByText('공유 폴더 · 복사·이동만 지원').waitFor();
     assert.deepEqual(await nativeFolderPaths(page), [mapped, unc]);
     await side('note.txt').click();
     await page.keyboard.press('F2');
     await page.keyboard.press('Delete');
-    await page.keyboard.press('Control+r');
+    assert.equal(await button('오른쪽으로 복사').isEnabled(), true);
+    assert.equal(await button('오른쪽으로 이동').isEnabled(), true);
+    assert.equal(await button('이름 변경').count(), 0);
+    assert.equal(await button('휴지통으로 이동').count(), 0);
     assert.deepEqual(
       await page.evaluate(() => window.shareFolderMock.writes),
       [],
     );
     assert.equal(await page.locator('dialog[open]').count(), 0);
 
+    await page.keyboard.press('Control+r');
+    await page.getByText('공유 쓰기 권한 거부').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.shareFolderMock.writes), [
+      [mapped, unc, ['note.txt'], false],
+    ]);
+    await page.keyboard.press('Escape');
+    await page.locator('dialog[open]').waitFor({ state: 'hidden' });
     await button('좌우 바꾸기').click();
     await button('새로 고침').click();
     await page.waitForFunction(() => window.shareFolderMock.finish);

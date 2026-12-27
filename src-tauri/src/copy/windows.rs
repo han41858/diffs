@@ -11,7 +11,34 @@ use std::{
 };
 use windows_sys::Win32::Storage::FileSystem::*;
 
-pub struct Dir(pub File, PathBuf, Vec<Arc<File>>);
+use crate::{
+    image::platform::{open_relative, Access},
+    selected_file::folder::ShareFolder,
+};
+
+pub struct Dir(pub File, PathBuf, Vec<Arc<File>>, Option<String>);
+
+pub(super) fn check_disjoint(dirs: &[Dir; 2]) -> io::Result<()> {
+    for (a, b) in [(&dirs[0], &dirs[1]), (&dirs[1], &dirs[0])] {
+        let root = id(&a.0)?;
+        for ancestor in b.2.iter().map(Arc::as_ref).chain([&b.0]) {
+            if id(ancestor)? == root {
+                return Err(io::Error::other(
+                    "같거나 포함 관계인 폴더 사이에는 전송할 수 없습니다.",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn reliable_id(file: &File) -> io::Result<()> {
+    let info = file_info(file)?;
+    if info.nFileIndexHigh == 0 && info.nFileIndexLow == 0 {
+        return Err(super::changed_error());
+    }
+    Ok(())
+}
 
 fn file_info(f: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
@@ -120,7 +147,7 @@ impl Dir {
         }
         let volume = volume_root(drive).map_err(|_| invalid())?;
         let root = PathBuf::from(format!(r"\\?\GLOBALROOT{volume}"));
-        let mut dir = Self(checked(&root, true, false)?, root, vec![]);
+        let mut dir = Self(checked(&root, true, false)?, root, vec![], None);
         for part in parts {
             let Component::Normal(name) = part else {
                 return Err(invalid());
@@ -133,7 +160,55 @@ impl Dir {
         }
         Ok(dir)
     }
+    pub(super) fn share(share: &ShareFolder) -> io::Result<Self> {
+        let (mut chain, physical) = share.transfer_root()?;
+        for dir in &chain {
+            reliable_id(dir)?;
+        }
+        let root = chain.pop().ok_or_else(super::changed_error)?;
+        Ok(Self(
+            root,
+            PathBuf::new(),
+            chain.into_iter().map(Arc::new).collect(),
+            Some(physical),
+        ))
+    }
+
+    fn relative(&self, name: &str, directory: bool, mode: Access) -> io::Result<File> {
+        let physical = self.3.as_ref().ok_or_else(super::changed_error)?;
+        if !valid_name(name) {
+            return Err(super::changed_error());
+        }
+        let file = open_relative(Some(&self.0), name, directory, !directory, false, mode)?;
+        let checked = ShareFolder::check_child(&file, &format!(r"{physical}\{name}"), directory)
+            .and_then(|_| reliable_id(&file));
+        if let Err(error) = checked {
+            if mode == Access::Create && !directory && Self::dispose(&file).is_err() {
+                return Err(io::Error::other(format!(
+                    "{error} · 공유 임시 파일 정리 확인 불가"
+                )));
+            }
+            return Err(error);
+        }
+        Ok(file)
+    }
+
     pub fn child(&self, name: &str, create: bool) -> io::Result<Self> {
+        if let Some(physical) = &self.3 {
+            let f = self.relative(
+                name,
+                true,
+                if create { Access::Create } else { Access::Read },
+            )?;
+            let mut ancestors = self.2.clone();
+            ancestors.push(Arc::new(self.0.try_clone()?));
+            return Ok(Self(
+                f,
+                PathBuf::new(),
+                ancestors,
+                Some(format!(r"{physical}\{name}")),
+            ));
+        }
         let path = self.1.join(name);
         if create {
             fs::create_dir(&path)?;
@@ -141,10 +216,30 @@ impl Dir {
         let f = checked(&path, true, create)?;
         let mut ancestors = self.2.clone();
         ancestors.push(Arc::new(self.0.try_clone()?));
-        Ok(Self(f, path, ancestors))
+        Ok(Self(f, path, ancestors, None))
     }
     pub fn file(&self, name: &str) -> io::Result<File> {
+        if self.3.is_some() {
+            return self.relative(name, false, Access::Read);
+        }
         checked(&self.1.join(name), false, false)
+    }
+    pub(super) fn verified_target(&self, name: &str) -> io::Result<File> {
+        if self.3.is_some() {
+            return self.relative(name, false, Access::Verify);
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(self.1.join(name))?;
+        if file.metadata()?.file_attributes()
+            & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)
+            != 0
+        {
+            return Err(super::changed_error());
+        }
+        Ok(file)
     }
     pub(super) fn writable_file(&self, name: &str) -> io::Result<File> {
         checked(&self.1.join(name), false, true)
@@ -236,11 +331,15 @@ impl Dir {
     }
     fn remove(&self, name: &str, expected: &str, directory: bool) -> io::Result<()> {
         const DELETE_ACCESS: u32 = 0x0001_0000;
-        let file = OpenOptions::new()
-            .access_mode(DELETE_ACCESS | FILE_READ_ATTRIBUTES)
-            .share_mode(FILE_SHARE_READ)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-            .open(self.1.join(name))?;
+        let file = if self.3.is_some() {
+            self.relative(name, directory, Access::Remove)?
+        } else {
+            OpenOptions::new()
+                .access_mode(DELETE_ACCESS | FILE_READ_ATTRIBUTES)
+                .share_mode(FILE_SHARE_READ)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+                .open(self.1.join(name))?
+        };
         let metadata = file.metadata()?;
         if metadata.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE) != 0
             || (if directory {
@@ -256,6 +355,24 @@ impl Dir {
         {
             return Err(super::changed_error());
         }
+        Self::dispose(&file).map_err(|error| {
+            if self.3.is_some()
+                && !matches!(
+                    error.kind(),
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::DirectoryNotEmpty
+                )
+            {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("공유 원본 제거 여부 불확실 · 새로 고침하세요. {error}"),
+                )
+            } else {
+                error
+            }
+        })
+    }
+
+    fn dispose(file: &File) -> io::Result<()> {
         let mut disposition = FILE_DISPOSITION_INFO::default();
         disposition.DeleteFile = true as _;
         // SAFETY: the checked handle and the disposition buffer live through the call.
@@ -272,6 +389,53 @@ impl Dir {
         }
         Ok(())
     }
+    fn publish_share(
+        &self,
+        name: &str,
+        replace: bool,
+        write: impl FnOnce(&mut File) -> io::Result<()>,
+    ) -> io::Result<File> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let stage = format!(
+            ".diffs-{}-{}-{}.tmp",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let mut file = self.relative(&stage, false, Access::Create)?;
+        if let Err(error) = write(&mut file) {
+            let _ = set_attributes(&file, FILE_ATTRIBUTE_NORMAL);
+            if Self::dispose(&file).is_err() {
+                return Err(io::Error::other(format!(
+                    "{error} · 공유 임시 파일 정리 확인 불가"
+                )));
+            }
+            return Err(error);
+        }
+        // Never delete by path. On a lost rename response the handle may already
+        // refer to the final file. Only discard a confirmed staging entry.
+        if let Err(error) = rename_sibling(&file, name, replace) {
+            if self
+                .relative(&stage, false, Access::Read)
+                .is_ok_and(|stage_file| matches!((id(&stage_file),id(&file)),(Ok(a),Ok(b)) if a==b))
+            {
+                let _ = set_attributes(&file, FILE_ATTRIBUTE_NORMAL);
+                if Self::dispose(&file).is_ok() {
+                    return Err(error);
+                }
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("공유 대상 반영 여부 불확실 · 원본 유지 · 새로 고침하세요. {error}"),
+            ));
+        }
+        Ok(file)
+    }
+
     pub fn publish(
         &self,
         name: &str,
@@ -279,6 +443,9 @@ impl Dir {
         write: impl FnOnce(&mut File) -> io::Result<()>,
     ) -> io::Result<File> {
         use std::os::windows::ffi::OsStrExt;
+        if self.3.is_some() {
+            return self.publish_share(name, replace, write);
+        }
         // tempfile::persist resets all attributes to NORMAL before moving.
         let mut tmp = tempfile::Builder::new()
             .prefix(".diffs-")
@@ -376,4 +543,85 @@ fn directory_snapshot_uses_current_handle_even_with_old_listing_metadata() {
         snapshot.revision.unwrap(),
         revision(&checked(&path, true, false).unwrap()).unwrap()
     );
+}
+
+// A single component with a null root means rename in the same directory.
+// The server receives one rename, never a remove followed by a copy.
+fn rename_sibling(file: &File, name: &str, replace: bool) -> io::Result<()> {
+    use std::{
+        mem::{offset_of, size_of},
+        os::windows::io::RawHandle,
+        ptr,
+    };
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtSetInformationFile(
+            file: RawHandle,
+            status: *mut [usize; 2],
+            info: *const std::ffi::c_void,
+            size: u32,
+            class: u32,
+        ) -> i32;
+    }
+    if !valid_name(name) {
+        return Err(super::changed_error());
+    }
+    let wide: Vec<_> = name.encode_utf16().collect();
+    let bytes = (offset_of!(FILE_RENAME_INFO, FileName) + wide.len() * 2)
+        .max(size_of::<FILE_RENAME_INFO>());
+    let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
+    let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    let mut status = [0usize; 2];
+    // SAFETY: aligned zeroed header (including the root handle) and counted
+    // UTF-16 name fit storage. The synchronous status block has two pointer slots.
+    let result = unsafe {
+        (*info).Anonymous.ReplaceIfExists = replace as _;
+        (*info).FileNameLength = (wide.len() * 2) as u32;
+        ptr::copy_nonoverlapping(
+            wide.as_ptr(),
+            ptr::addr_of_mut!((*info).FileName).cast::<u16>(),
+            wide.len(),
+        );
+        NtSetInformationFile(
+            file.as_raw_handle(),
+            &mut status,
+            info.cast(),
+            bytes as u32,
+            10,
+        )
+    };
+    if result < 0 {
+        return Err(crate::image::platform::nt_error(result));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn relative_staging_never_clobbers_an_unapproved_target() {
+    use std::io::Write;
+    let tmp = tempfile::tempdir().unwrap();
+    let parent = Dir::root(&tmp.path().canonicalize().unwrap()).unwrap();
+    let dir = open_relative(
+        Some(&parent.0),
+        "nested",
+        true,
+        false,
+        false,
+        Access::Create,
+    )
+    .unwrap();
+    let mut file =
+        open_relative(Some(&dir), "stage.tmp", false, false, false, Access::Create).unwrap();
+    file.write_all(b"new").unwrap();
+    file.sync_all().unwrap();
+    let target = tmp.path().join("nested").join("item.txt");
+    fs::write(&target, b"old").unwrap();
+    assert!(rename_sibling(&file, "item.txt", false).is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"old");
+    rename_sibling(&file, "item.txt", true).unwrap();
+    drop(file);
+    assert_eq!(fs::read(&target).unwrap(), b"new");
+    let child = parent.child("nested", false).unwrap();
+    assert!(check_disjoint(&[parent, child]).is_err());
 }

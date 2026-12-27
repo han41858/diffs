@@ -111,6 +111,7 @@ mod platform {
     pub(crate) struct ShareFolder {
         share: SharePath,
         identity: String,
+        original: std::sync::Arc<File>,
     }
 
     impl ShareFolder {
@@ -122,7 +123,11 @@ mod platform {
             };
             let chain = pin_folder(&share, false).map_err(Error::message)?;
             let identity = read_identity(chain.last().unwrap()).map_err(message)?;
-            Ok(Some(Self { share, identity }))
+            Ok(Some(Self {
+                share,
+                identity,
+                original: std::sync::Arc::new(chain.into_iter().last().unwrap()),
+            }))
         }
 
         fn root(&self, list: bool) -> Result<Vec<File>, String> {
@@ -131,6 +136,26 @@ mod platform {
                 return Err(Error::Changed.message().into());
             }
             Ok(chain)
+        }
+
+        pub(crate) fn check_child(file: &File, physical: &str, directory: bool) -> io::Result<()> {
+            use crate::selected_file::{path::verify_physical, windows::physical_name};
+            physical_name(file)
+                .and_then(|actual| verify_physical(&actual, physical, directory))
+                .map_err(|e| io::Error::other(e.message()))
+        }
+
+        pub(crate) fn transfer_root(&self) -> io::Result<(Vec<File>, String)> {
+            // A fresh connection with the same path must not silently replace
+            // a disconnected session handle.
+            if read_identity(&self.original)? != self.identity {
+                return Err(io::Error::other(Error::Changed.message()));
+            }
+            Self::check_child(&self.original, &self.share.physical(), true)?;
+            Ok((
+                self.root(false).map_err(io::Error::other)?,
+                self.share.physical(),
+            ))
         }
 
         pub(crate) fn verify(&self) -> Result<(), String> {

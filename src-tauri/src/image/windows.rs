@@ -53,13 +53,18 @@ struct IoStatusBlock {
 
 #[link(name = "ntdll")]
 unsafe extern "system" {
-    fn NtOpenFile(
+    fn NtCreateFile(
         handle: *mut RawHandle,
         desired_access: u32,
         object_attributes: *mut ObjectAttributes,
         io_status: *mut IoStatusBlock,
+        allocation_size: *const i64,
+        file_attributes: u32,
         share_access: u32,
-        open_options: u32,
+        disposition: u32,
+        options: u32,
+        ea: *const u8,
+        ea_length: u32,
     ) -> i32;
     fn RtlNtStatusToDosError(status: i32) -> u32;
 }
@@ -126,6 +131,28 @@ pub(crate) fn open_at_with_listing(
     allow_delete: bool,
     list: bool,
 ) -> io::Result<File> {
+    open_relative(parent, name, directory, allow_delete, list, Access::Read)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Access {
+    Read,
+    Create,
+    Remove,
+    Verify,
+}
+
+pub(crate) fn open_relative(
+    parent: Option<&File>,
+    name: &str,
+    directory: bool,
+    allow_delete: bool,
+    list: bool,
+    mode: Access,
+) -> io::Result<File> {
+    if mode != Access::Read && (parent.is_none() || !valid_name(name)) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     let mut wide: Vec<u16> = name.encode_utf16().collect();
     let length = u16::try_from(wide.len() * size_of::<u16>()).map_err(|_| invalid())?;
@@ -150,16 +177,42 @@ pub(crate) fn open_at_with_listing(
     } else {
         FILE_READ_DATA
     };
-    // SAFETY: the native structs, counted UTF-16 buffer, output storage and borrowed
-    // parent remain valid for this call. NtOpenFile only opens existing objects.
+    const DELETE: u32 = 0x10000;
+    const WRITE_ATTRIBUTES: u32 = 0x100;
+    const WRITE_DATA: u32 = 2;
+    const FILE_OPEN: u32 = 1;
+    const FILE_CREATE: u32 = 2;
+    let extra = match mode {
+        Access::Create if directory => WRITE_ATTRIBUTES,
+        Access::Create => WRITE_ATTRIBUTES | WRITE_DATA | DELETE,
+        Access::Remove => DELETE,
+        _ => 0,
+    };
+    let sharing = match mode {
+        Access::Create if !directory => FILE_SHARE_READ,
+        Access::Remove | Access::Verify => FILE_SHARE_READ,
+        _ => FILE_SHARE_READ | FILE_SHARE_WRITE | if allow_delete { 4 } else { 0 },
+    };
+    let (disposition, kind) = if mode == Access::Create {
+        (FILE_CREATE, if directory { 1 } else { 0x40 })
+    } else {
+        (FILE_OPEN, 0)
+    };
+    // SAFETY: the counted name, borrowed parent and output storage live through
+    // synchronous I/O. FILE_CREATE never truncates or opens an existing entry.
     let status = unsafe {
-        NtOpenFile(
+        NtCreateFile(
             &mut handle,
-            access | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            access | extra | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
             &mut attributes,
             io_status.as_mut_ptr(),
-            FILE_SHARE_READ | FILE_SHARE_WRITE | if allow_delete { 0x0004 } else { 0 },
-            FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
+            ptr::null(),
+            0,
+            sharing,
+            disposition,
+            FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT | kind,
+            ptr::null(),
+            0,
         )
     };
     if status < 0 {
@@ -168,7 +221,7 @@ pub(crate) fn open_at_with_listing(
     if handle.is_null() {
         return Err(invalid());
     }
-    // SAFETY: successful NtOpenFile transfers one owned handle. File now closes it
+    // SAFETY: successful NtCreateFile transfers one owned handle. File now closes it
     // exactly once, including when one of the checks below fails.
     let file = unsafe { File::from_raw_handle(handle) };
     // SAFETY: the File keeps this borrowed handle live for GetFileType.

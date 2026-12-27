@@ -48,7 +48,7 @@ pub(super) fn query(drive: u8) -> Result<String, Error> {
     }
 }
 
-fn physical_name(file: &File) -> Result<String, Error> {
+pub(super) fn physical_name(file: &File) -> Result<String, Error> {
     // FileNetworkPhysicalNameInformation reports the SMB redirector's actual
     // server/share, including a DFS referral's destination. A provider that
     // cannot report a physical name is not accepted.

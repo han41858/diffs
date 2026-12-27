@@ -50,20 +50,28 @@ impl Drop for StopOnUnwind<'_> {
 #[derive(Clone)]
 pub(crate) struct ReadRoot {
     pub(crate) path: std::path::PathBuf,
+    #[cfg(test)]
+    pub(crate) simulated_share: Option<std::sync::Arc<std::sync::Mutex<Option<io::ErrorKind>>>>,
     #[cfg(windows)]
-    share: Option<crate::selected_file::folder::ShareFolder>,
+    pub(crate) share: Option<crate::selected_file::folder::ShareFolder>,
 }
 
 impl ReadRoot {
     pub(crate) fn discover(path: &Path) -> Result<Self, String> {
         Ok(Self {
             path: path.into(),
+            #[cfg(test)]
+            simulated_share: None,
             #[cfg(windows)]
             share: crate::selected_file::folder::ShareFolder::discover(path)?,
         })
     }
 
     pub(crate) fn is_share(&self) -> bool {
+        #[cfg(test)]
+        if self.simulated_share.is_some() {
+            return true;
+        }
         #[cfg(windows)]
         return self.share.is_some();
         #[cfg(not(windows))]

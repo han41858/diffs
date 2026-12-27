@@ -391,11 +391,11 @@ function Listing({
   preparing,
   inspectEntry,
   feedback,
-  readOnly,
+  sharedFolder,
 }: {
   roots: [string, string];
   rows: Row[];
-  readOnly: boolean;
+  sharedFolder: boolean;
   partial: boolean;
   failedPaths: ReadonlySet<string>;
   active: boolean;
@@ -1039,7 +1039,7 @@ function Listing({
     );
     add('이름 변경', rename, 'rename');
     if (mac || windows) add('휴지통으로 이동', commands.trash, 'trash');
-    if (selection.paths.size === 1) {
+    if (!sharedFolder && selection.paths.size === 1) {
       if (mac || windows) {
         if (!sourceFolder(contextRow, target.side))
           items.push({
@@ -1143,23 +1143,11 @@ function Listing({
             onChange={(exclude) => saveSettings({ ...settings, exclude })}
           />
         </div>
-        {native && readOnly && (
-          <>
-            <span>공유 폴더 · 읽기 전용 (파일 작업 불가)</span>
-            <FolderShortcutListener
-              active={active}
-              blocked={commandsBlocked}
-              beforeRun={cancelCollapse}
-              commands={{
-                refresh: { disabled: commandsBlocked, run: requestRefresh },
-              }}
-            />
-          </>
-        )}
-        {native && !readOnly && (
+        {native && sharedFolder && <span>공유 폴더 · 복사·이동만 지원</span>}
+        {native && (
           <RenameTools
             target={renameTarget}
-            disabled={commandsBlocked}
+            disabled={commandsBlocked || sharedFolder}
             rename={rename}
             onPrepareChange={onPrepareChange}
             restoreFocus={restoreListFocus}
@@ -1168,6 +1156,7 @@ function Listing({
               <CopyTools
                 selection={selection}
                 renameCommand={renameCommand}
+                transferOnly={sharedFolder}
                 targets={targets}
                 recursive={recursive}
                 filtering={filtering}
@@ -2453,7 +2442,7 @@ function App() {
           <Listing
             key={listingRevision}
             roots={[pair[0]!.path, pair[1]!.path]}
-            readOnly={Boolean(pair[0]?.share || pair[1]?.share)}
+            sharedFolder={Boolean(pair[0]?.share || pair[1]?.share)}
             rows={listingRows}
             partial={!rows}
             failedPaths={failedPaths}

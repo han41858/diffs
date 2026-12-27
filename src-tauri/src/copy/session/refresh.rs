@@ -27,7 +27,7 @@ impl Side {
     // Use the same pinned directories and no-follow opens as the transfer.
     fn entry(&self, key: &str, rename: bool) -> io::Result<Entry> {
         validate(&self.root, key)?;
-        let mut dir = Dir::root(&self.root)?;
+        let mut dir = self.read.transfer_dir()?;
         if Some(&id(&dir.0)?) != self.identity.as_ref() {
             return Err(io::Error::other("비교한 폴더가 변경되었습니다."));
         }
