@@ -40,7 +40,7 @@ GitHub의 기능 이름은 원어로 적어 한글 표현과 구분합니다.
 
 ### Windows 네이티브 검사
 
-Rust 검사 대상이면 `Windows Rust 테스트`(`windows`)가 `windows-2025` x64에서 macOS 검사와 병렬로 `cargo test --locked --no-default-features`를 실행합니다. 비교 엔진과 파일 읽기 테스트가 끝나면 `cargo check --locked`로 Tauri 명령과 시스템 파일 아이콘 조회를 포함한 Windows 연동 코드를 컴파일 검사합니다. WebView2 화면이나 앱 패키징은 실행하지 않습니다. 문서 또는 UI만 바뀐 것으로 확인되면 Windows 러너를 배정하지 않습니다.
+Rust 검사 대상이면 `Windows Rust 테스트`(`windows`)가 `windows-2025` x64에서 macOS 검사와 병렬로 `cargo test --locked --no-default-features`를 실행합니다. 비교 엔진과 파일 읽기 테스트가 끝나면 패키징과 동일하게 원본 PNG에서 앱 아이콘을 생성합니다. 이어서 `cargo check --locked`로 Tauri 명령과 시스템 파일 아이콘 조회를 포함한 Windows 연동 코드를 컴파일 검사합니다. WebView2 화면이나 앱 패키징은 실행하지 않습니다. 문서 또는 UI만 바뀐 것으로 확인되면 Windows 러너를 배정하지 않습니다.
 
 Windows 테스트가 실패하면 프리뷰를 생성하지 않으며 필수 검사 워크플로가 실패해 자동 개발 엔진이 머지를 중단합니다. GitHub 룰셋의 필수 Job은 위 두 개로 유지되므로 수동 머지 시에도 Windows 검사 결과를 확인합니다.
 
