@@ -125,10 +125,48 @@ Diffs는 `dependencies.githubCompletion`을 사용합니다. 서명된 중단 �
 ### 편집과 독립 리뷰
 
 - `src/`, `src-tauri/src/` 아래에서 허용하는 확장자는 `.ts`, `.tsx`, `.css`, `.rs`, `.md`입니다. 문서는 별도로 `README.md`와 `docs/development-spec.md`를 허용합니다. 숨김 경로, 도구 설정 패턴, 250자를 넘는 경로는 제외합니다.
-- `src-tauri/tests/` 바로 아래에는 Rust 테스트를 추가할 수 있습니다. `tests/`에서는 기존 `browser.mjs`와 `copy.mjs` 내용만 수정합니다. 새 파일과 삭제·이름 변경은 차단합니다.
+- `src-tauri/tests/` 바로 아래에는 Rust 테스트를 추가할 수 있습니다. `tests/`에서는 [정책의 `edits.extraFiles`](../.github/ai-development.json)에 열거한 기존 기능별 시나리오만 수정합니다. 새 파일과 삭제·이름 변경은 차단합니다.
 - 보호 파일 중 `tests/tree.test.mjs`만 독립 리뷰 모델이 후보 HEAD에서 요청해 읽을 수 있습니다. 개발 모델의 직접 조회와 두 모델의 편집은 차단합니다.
 
-워크플로, 정책·검증 파일, 의존성, Tauri 권한과 빌드 설정은 별도 PR로 검토합니다. 게시 전 네트워크가 차단된 Node 24 컨테이너에서 변경된 `src/`의 TypeScript·TSX·CSS와 `tests/browser.mjs`, `tests/copy.mjs`에 [후보 포맷 스크립트](../.github/scripts/format-candidate.mjs)로 Prettier를 적용합니다. Rust와 README, 개발 명세에는 누락된 마지막 줄바꿈만 추가합니다. 공통 엔진은 변경 범위를 다시 확인하고 폴더 트리 회귀 테스트를 거친 결과를 커밋합니다. 필수 검사에서 `npm run format:check`와 `src-tauri`의 `cargo fmt --all --check`로 포맷 위반을 차단합니다. 전체 웹 빌드·브라우저 테스트·Windows 및 macOS Rust 테스트·macOS 컴파일 검사는 PR CI가 담당합니다.
+워크플로, 정책·검증 파일, 의존성, Tauri 권한과 빌드 설정은 별도 PR로 검토합니다. 게시 전 네트워크가 차단된 Node 24 컨테이너에서 변경된 `src/`의 TypeScript·TSX·CSS와 허용된 테스트 모듈에 [후보 포맷 스크립트](../.github/scripts/format-candidate.mjs)로 Prettier를 적용합니다. Rust와 README, 개발 명세에는 누락된 마지막 줄바꿈만 추가합니다. 공통 엔진은 변경 범위를 다시 확인하고 모든 `tests/*.mjs` 구문 검사와 외부 의존성이 필요 없는 트리·경로 분류·초안·문서·프리뷰 단위 검사를 통과한 결과를 커밋합니다. 필수 검사에서 `npm run format:check`와 `src-tauri`의 `cargo fmt --all --check`로 포맷 위반을 차단합니다. 전체 웹 빌드·브라우저 테스트·Windows 및 macOS Rust 테스트·macOS 컴파일 검사는 PR CI가 담당합니다.
+
+새 단위 테스트는 `unit` 명령에 추가합니다. 설치된 npm 패키지가 필요하면 [CI 정책 검사](../tests/ci.mjs)의 `installedOnly`에 의존성을 명시합니다. CI는 `tests/`와 `.github/scripts/` 바로 아래의 `*.test.mjs`가 두 목록 중 한 곳에만 있는지 확인합니다.
+
+`node --check`는 각 파일의 구문만 검사합니다. 모듈 사이의 `import`·`export` 이름 불일치나 누락된 모듈은 현재 격리 검사에서 잡지 못합니다. 시나리오를 옮기면 로컬에서 전체 브라우저 검사를 실행하고 PR CI에서도 확인합니다.
+
+### 브라우저 시나리오와 격리 이미지
+
+`npm run test:browser`는 [실행기](../tests/browser.mjs)에서 전체 검사를 같은 순서로 실행합니다. 기능 변경 시 아래 모듈을 먼저 확인합니다. 실행기와 [공통 도우미](../tests/browser-helpers.mjs), 네이티브 드롭 모의 코드는 자동 편집 범위 밖입니다. 새 모듈을 도입할 때는 실행 연결과 편집 목록, CI 경로 분류, 회귀 검사를 함께 검토합니다.
+
+| 기능 | `tests/`의 시나리오 |
+| --- | --- |
+| 최근 항목과 경로 변경, 네이티브 쌍 드롭 | `folder-path.mjs`, `drop-pairs.mjs` |
+| 폴더 새로 고침, 필터와 정렬, 단축키 | `folder-refresh.mjs`, `folder-filter.mjs`, `shortcuts.mjs` |
+| 가상 목록·아이콘·행 렌더링, 정밀 판정 | `folder-rows.mjs`, `precision.mjs` |
+| 폴더에서 상세 보기로 이동하는 통합 흐름, 이미지, 텍스트 | `folder.mjs`, `image.mjs`, `text.mjs` |
+| 파일 작업과 전송 | `copy.mjs` |
+
+[검증 이미지](../.github/check-image/Dockerfile)는 로컬 실험용입니다. 활성 정책은 Node 이미지를 유지합니다. 신뢰하는 커밋에서 Linux x64 Docker로 아래 명령을 실행합니다. 빌드는 네트워크를 사용하며 두 패키지 명세만 이미지에 복사합니다. 검사는 원본을 읽기 전용으로 마운트하고 임시 복사본에서 실행합니다.
+
+```sh
+docker build -f .github/check-image/Dockerfile -t diffs-check:local .
+candidate=$(mktemp -d)
+git archive HEAD | tar -x -C "$candidate"
+docker run --rm --network none --read-only --cap-drop=ALL \
+  --security-opt=no-new-privileges --pids-limit 384 --cpus 2 --memory 3g \
+  --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,nosuid,nodev,size=1g \
+  -e HOME=/tmp -e CI=true -v "$candidate:/candidate:ro" -w /candidate \
+  --entrypoint /bin/sh diffs-check:local -ec \
+  'cp -R . /tmp/project && cd /tmp/project && sh .github/scripts/check-browser.sh'
+```
+
+[빌드와 브라우저 검사](../.github/scripts/check-browser.sh)는 패키지 명세가 다르면 중단합니다. 의존성이나 Chromium을 갱신하면 이미지를 다시 빌드해 검증합니다. 게시 승인을 받은 뒤에만 검토된 이미지를 게시하고 별도 정책 변경에서 실제 레지스트리 다이제스트로 `image`를 고정합니다. 이때 `checks`에 `browser` 단계로 `sh .github/scripts/check-browser.sh`를 추가하고 제한 시간과 [정책 회귀 검사](../tests/ci.mjs)를 함께 조정합니다. 설치와 네트워크 접근은 후보 검사에서 허용하지 않습니다.
+
+### 개선 효과 확인
+
+정책 적용 후 새로 생성된 같은 저장소의 `ai/issue-번호` → `dev` PR을 생성 순서로 10건 확인합니다. 수동 인계 PR은 별도 집계합니다. 각 PR의 커밋과 CI 실행을 대조하고 취소·생략된 실행을 제외한 첫 필수 검사 결과를 집계합니다. 재실행은 첫 시도를 덮어쓰지 않습니다. 실행 기록이 없거나 진행 중이면 미확인으로 두고 확인된 분모를 표시합니다. 목표는 10건 중 8건 이상 첫 검사 통과입니다.
+
+브라우저·포맷·기준 충돌 등 실패 지점과 수동 재개 횟수도 기록합니다. 개발 한도와 파일 분리의 효과를 구분하기 위해 `budget_exhausted`(예산 소진), `base_moved`(기준 변경), `base_conflict`(병합 충돌)로 중단된 횟수를 각각 집계합니다. 같은 실행 ID와 시도 번호에서 반복 보고된 같은 사유는 한 번만 셉니다. [사용량 기준](ai-automation-usage.md)에 따라 이슈별 요청 수와 관측 범위를 함께 비교합니다. 한도 소진으로 PR까지 도달하지 못한 이슈는 첫 검사 통과율과 별도로 확인합니다.
 
 ### 독립 리뷰 결과
 
@@ -184,7 +222,7 @@ Issue 상태 댓글과 Actions 실행 요약에서 PR 번호와 HEAD를 먼저 �
 
 모델 요청 한 건의 입력 상한은 900,000바이트이며 응답 한 건의 출력 상한은 32,000토큰입니다. 요청당 제한 시간은 900초입니다. `output_limit`으로 중단되면 마지막 응답의 출력 토큰 수와 작업 범위를 확인합니다.
 
-v3는 남은 요청에서 독립 리뷰 1회를 확보합니다. 이슈당 요청은 최대 55회이며 개발 12턴과 리뷰 10턴 한도를 함께 적용합니다. 사용량 응답이 누락돼도 요청 횟수와 입출력 상한은 유지합니다.
+v3는 남은 요청에서 독립 리뷰 1회를 확보합니다. 이슈당 요청은 최대 55회이며 개발 20턴과 리뷰 10턴 한도를 함께 적용합니다. 사용량 응답이 누락돼도 요청 횟수와 입출력 상한은 유지합니다.
 
 요청·보완·재시도·처리 시간 상한은 설정의 `limits`에서 관리합니다. 사람 확인이나 중단으로 끝난 실행도 성공으로 표시될 수 있습니다. 로그의 `automation_halt`에서 단계와 사유 코드, 입력 한도(바이트) 또는 출력 한도(토큰)를 확인합니다. Issue 댓글과 실행 요약에서 현재 단계, 승인, 모델 사용량과 중단 사유를 확인합니다. 상태 서명을 수정하거나 예산을 초기화하지 않습니다. [복구 절차](https://github.com/han41858/ai-dev-workflows/blob/9d24da7be8d4797828752fe535963f8dd1e7d4f4f474e8517fe946d0dd3ead00/docs/troubleshooting.md)를 따릅니다.
 

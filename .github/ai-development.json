@@ -12,9 +12,33 @@
   },
   "edits": {
     "extensions": [".ts", ".tsx", ".css", ".rs", ".md"],
-    "extraFiles": ["tests/browser.mjs", "tests/copy.mjs"],
+    "extraFiles": [
+      "tests/copy.mjs",
+      "tests/drop-pairs.mjs",
+      "tests/folder.mjs",
+      "tests/folder-filter.mjs",
+      "tests/folder-path.mjs",
+      "tests/folder-refresh.mjs",
+      "tests/folder-rows.mjs",
+      "tests/image.mjs",
+      "tests/precision.mjs",
+      "tests/shortcuts.mjs",
+      "tests/text.mjs"
+    ],
     "patterns": {
-      "tests/": ["browser.mjs", "copy.mjs"],
+      "tests/": [
+        "copy.mjs",
+        "drop-pairs.mjs",
+        "folder.mjs",
+        "folder-filter.mjs",
+        "folder-path.mjs",
+        "folder-refresh.mjs",
+        "folder-rows.mjs",
+        "image.mjs",
+        "precision.mjs",
+        "shortcuts.mjs",
+        "text.mjs"
+      ],
       "src-tauri/tests/": ["*.rs"]
     },
     "existingOnly": ["tests/"],
@@ -50,21 +74,23 @@
   },
   "checks": [
     {
-      "name": "tree",
-      "command": "node --test tests/tree.test.mjs",
+      "name": "syntax",
+      "command": "for file in tests/*.mjs; do node --check \"$file\" || exit 1; done",
+      "timeoutSeconds": 60
+    },
+    {
+      "name": "unit",
+      "command": "node --test tests/tree.test.mjs tests/changed-paths.test.mjs tests/ci-draft.test.mjs tests/docs.test.mjs tests/preview-request.test.mjs .github/scripts/preview.test.mjs",
       "timeoutSeconds": 60
     }
   ],
   "ci": {
     "workflow": "ci.yml",
-    "jobs": [
-      "화면 빌드 및 브라우저 테스트",
-      "Rust 테스트 및 macOS 앱 검사"
-    ]
+    "jobs": ["화면 빌드 및 브라우저 테스트", "Rust 테스트 및 macOS 앱 검사"]
   },
   "sequential": true,
   "limits": {
-    "turns": 12,
+    "turns": 20,
     "reviewTurns": 10,
     "outputTokens": 32000,
     "inputBytes": 900000,

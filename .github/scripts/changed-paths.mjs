@@ -6,7 +6,9 @@ function kind(path) {
   if (/^(?:README|AGENTS|docs\/[\w-]+)\.md$/.test(path)) return 'docs';
   if (
     /^src\/(?:[\w-]+\/)*[\w.-]+\.(?:tsx?|css)$/.test(path) ||
-    path === 'tests/browser.mjs'
+    /^tests\/(?:browser|browser-helpers|copy|drop-pairs|folder|folder-filter|folder-path|folder-refresh|folder-rows|image|precision|shortcuts|text)\.mjs$/.test(
+      path,
+    )
   )
     return 'ui';
   if (/^src-tauri\/(?:src|tests)\/(?:[\w-]+\/)*[\w-]+\.rs$/.test(path))
