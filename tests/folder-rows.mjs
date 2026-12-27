@@ -28,7 +28,14 @@ export async function testFolderRowIdentity(browser) {
   };
   const rows = [
     { ...stable, path: 'a-first.ts' },
-    { ...stable, path: 'dir', left_dir: true, right_dir: true },
+    {
+      path: 'dir',
+      left_dir: true,
+      right_dir: true,
+      left_dir_modified: 1700000000000,
+      right_dir_modified: 1700200000000,
+      status: 'same',
+    },
     { ...stable, path: 'dir/child.ts' },
     { path: 'empty', left_dir: true, right_dir: true, status: 'same' },
     stable,

@@ -104,16 +104,23 @@ pub(crate) fn compared_revision(path: &Path, m: &std::fs::Metadata) -> Option<St
     }
 }
 
-pub(crate) fn compared_directory_revision(path: &Path, m: &std::fs::Metadata) -> Option<String> {
+pub(crate) fn compared_directory(path: &Path, m: &std::fs::Metadata) -> crate::scan::DirectoryInfo {
     #[cfg(unix)]
     {
         let _ = path;
-        Some(platform::revision(m))
+        crate::scan::DirectoryInfo {
+            revision: Some(platform::revision(m)),
+            modified: crate::directory_modified(m),
+        }
     }
     #[cfg(windows)]
     {
-        let _ = m;
-        platform::compared_directory_revision(path).ok()
+        // Directory enumeration can return a cached last-write time. Prefer
+        // the same no-follow handle used to capture the transfer revision.
+        platform::compared_directory(path).unwrap_or_else(|_| crate::scan::DirectoryInfo {
+            revision: None,
+            modified: crate::directory_modified(m),
+        })
     }
 }
 

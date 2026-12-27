@@ -24,7 +24,14 @@ function directoryOn(node: Row, side: TreeSort['side']) {
   return side === 'left' ? node.left_dir : node.right_dir;
 }
 
+export function modifiedOn(node: Row, side: TreeSort['side']) {
+  if (directoryOn(node, side))
+    return side === 'left' ? node.left_dir_modified : node.right_dir_modified;
+  return node[side]?.modified;
+}
+
 function sortValue(node: Entry, { side, column }: TreeSort) {
+  if (column === 'modified') return modifiedOn(node, side);
   if (column === 'size' && directoryOn(node, side))
     return node.folderBytes?.[side] ?? undefined;
   if (column !== 'name') return node[side]?.[column];

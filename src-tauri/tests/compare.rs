@@ -119,6 +119,82 @@ fn compares_bytes_and_relative_paths() {
 }
 
 #[test]
+fn reports_each_directorys_own_mtime_without_changing_equality() {
+    use std::{
+        path::Path,
+        time::{Duration, UNIX_EPOCH},
+    };
+
+    fn set_directory_mtime(path: &Path, seconds: u64) {
+        #[cfg(unix)]
+        let dir = File::open(path).unwrap();
+        #[cfg(windows)]
+        let dir = {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+            };
+            File::options()
+                .access_mode(FILE_WRITE_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(path)
+                .unwrap()
+        };
+        dir.set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    }
+
+    const BASE: u64 = 1_700_000_000;
+    let a = tempdir().unwrap();
+    let b = tempdir().unwrap();
+    let (a, b) = (a.path(), b.path());
+    for (root, offset) in [(a, 0), (b, 100)] {
+        fs::create_dir_all(root.join("parent/empty")).unwrap();
+        let file = root.join("parent/item");
+        fs::write(&file, b"same").unwrap();
+        File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(BASE + offset + 60))
+            .unwrap();
+        set_directory_mtime(&root.join("parent/empty"), BASE + offset + 10);
+        set_directory_mtime(&root.join("parent"), BASE + offset);
+    }
+    for path in ["only", "collision"] {
+        fs::create_dir(a.join(path)).unwrap();
+        set_directory_mtime(&a.join(path), BASE + 20);
+    }
+    fs::write(b.join("collision"), b"file").unwrap();
+
+    let ms = |seconds| Some(((BASE + seconds) * 1000) as i64);
+    let rows = compare(a, b).unwrap();
+    for (path, left, right, status) in [
+        ("parent", ms(0), ms(100), "same"),
+        ("parent/empty", ms(10), ms(110), "same"),
+        ("parent/item", None, None, "same"),
+        ("only", ms(20), None, "left"),
+        ("collision", ms(20), None, "error"),
+    ] {
+        let row = rows.iter().find(|row| row.path == path).unwrap();
+        assert_eq!(row.status, status, "{path}");
+        assert_eq!(
+            [row.left_dir_modified, row.right_dir_modified],
+            [left, right]
+        );
+    }
+    let collision = rows.iter().find(|row| row.path == "collision").unwrap();
+    assert!(collision.left_dir && collision.left.is_none() && collision.right.is_some());
+
+    set_directory_mtime(&a.join("parent"), BASE + 200);
+    let refreshed = compare(b, a).unwrap();
+    let parent = refreshed.iter().find(|row| row.path == "parent").unwrap();
+    assert_eq!(parent.status, "same");
+    assert_eq!(parent.left_dir_modified, ms(100));
+    assert_eq!(parent.right_dir_modified, ms(200));
+}
+
+#[test]
 fn metadata_snapshot_supports_priority_paths_and_rejects_stale_requests() {
     use diffs::copy::Copies;
     use std::sync::Mutex;
