@@ -364,8 +364,15 @@ export async function testFolderRefresh(browser) {
         const mock = window.folderRefreshMock;
         return mock.calls.length === 2 && mock.cancelled.includes('1');
       });
-      await report({ phase: 'scanning', left: 12, right: 8 });
+      await report({ phase: 'scanning', left: 0, right: 0 });
+      await report({
+        phase: 'scanning',
+        left: 12,
+        right: 8,
+        entries: [{ side: 'left', path: 'src', directory: true }],
+      });
       await statusText(/^폴더 탐색 중 · 발견한 파일 20개$/).waitFor();
+      assert.equal(await list.count(), 0);
       assert.equal(await progress.getAttribute('value'), null);
       await report({ phase: 'metadata', completed: 3, total: 8 });
       await statusText(/^파일 정보 비교 · 3 \/ 8 · 37%$/).waitFor();

@@ -61,12 +61,36 @@ pub struct ComparisonProgress {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanSide {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ScanEntry {
+    pub side: ScanSide,
+    pub path: String,
+    pub directory: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "phase", rename_all = "snake_case")]
 pub enum ComparisonPhase {
     Started,
-    Scanning { left: usize, right: usize },
-    Metadata { completed: usize, total: usize },
+    Scanning {
+        left: usize,
+        right: usize,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        entries: Vec<ScanEntry>,
+    },
+    Metadata {
+        completed: usize,
+        total: usize,
+    },
 }
+
+pub(crate) type ProgressReport<'a> = dyn FnMut(ComparisonPhase, &[Row]) + 'a;
 
 #[derive(Serialize)]
 pub struct PrecisionResult {
@@ -242,13 +266,13 @@ impl Comparison {
         checkpoint: &(impl Fn() -> io::Result<()> + Sync),
     ) -> Result<Self, String> {
         let roots = [ReadRoot::discover(left)?, ReadRoot::discover(right)?];
-        Self::scan_prepared(roots, checkpoint, |_, _| {})
+        Self::scan_prepared(roots, checkpoint, None)
     }
 
     pub(crate) fn scan_prepared(
         roots: [ReadRoot; 2],
         checkpoint: &(impl Fn() -> io::Result<()> + Sync),
-        progress: impl FnMut(ComparisonPhase, &[Row]),
+        progress: Option<&mut ProgressReport<'_>>,
     ) -> Result<Self, String> {
         let rows = metadata_rows(&roots, checkpoint, progress)?;
         Ok(Self { roots, rows })

@@ -1,7 +1,7 @@
 use super::{ancestors, execute, folders::Folder, inspect, Outcome, Preview, Request};
 use crate::comparison::{
     CompareRequest, CompareSessions, Comparison, ComparisonPhase, ComparisonProgress,
-    ComparisonResult,
+    ComparisonResult, ProgressReport,
 };
 mod refresh;
 mod rename;
@@ -238,6 +238,7 @@ impl CompareRequest {
         };
         let checkpoint = || self.checkpoint();
         let id = self.id();
+        let reporting = progress.is_some();
         let mut report = |phase, rows: &[crate::Row]| {
             if let Some(progress) = &mut progress {
                 progress(ComparisonProgress {
@@ -260,6 +261,7 @@ impl CompareRequest {
         };
         let roots = [root(old_left, paths[0])?, root(old_right, paths[1])?];
         let mut pair = comparison_pair(&roots);
+        let report = reporting.then_some(&mut report as &mut ProgressReport<'_>);
         let comparison = Comparison::scan_prepared(roots, &checkpoint, report)?;
         for row in &comparison.rows {
             checkpoint().map_err(|e| e.to_string())?;
@@ -344,7 +346,7 @@ impl Copies {
         };
         // A failed scan must not retire the live precision session or baseline.
         let mut pair = comparison_pair(&roots);
-        let comparison = Comparison::scan_prepared(roots, &|| Ok(()), |_, _| {})?;
+        let comparison = Comparison::scan_prepared(roots, &|| Ok(()), None)?;
         record_rows(&mut pair, &comparison.rows);
         let rows = comparison.rows.clone();
         let mut copies = copies.lock().map_err(|_| lock_error)?;
@@ -389,8 +391,7 @@ impl Copies {
         let roots = [ReadRoot::discover(left)?, ReadRoot::discover(right)?];
         let mut pair = comparison_pair(&roots);
         let checkpoint = || Ok(());
-        let rows =
-            Comparison::scan_prepared(roots, &checkpoint, |_, _| {})?.complete(&checkpoint)?;
+        let rows = Comparison::scan_prepared(roots, &checkpoint, None)?.complete(&checkpoint)?;
         record_rows(&mut pair, &rows);
         self.pair = Some(pair);
         Ok(rows)

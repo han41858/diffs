@@ -164,9 +164,15 @@ export function cancelComparison(id: string) {
   if (native) void invoke('cancel_comparison', { id }).catch(() => {});
 }
 
+export type ScanEntry = {
+  side: 'left' | 'right';
+  path: string;
+  directory: boolean;
+};
+
 export type ComparisonProgress = { id: string } & (
   | { phase: 'started' }
-  | { phase: 'scanning'; left: number; right: number }
+  | { phase: 'scanning'; left: number; right: number; entries?: ScanEntry[] }
   | { phase: 'metadata'; completed: number; total: number; rows?: Row[] }
 );
 
@@ -193,7 +199,7 @@ async function startNativeComparison(
     session ??= event.id;
     if (event.id !== session) return;
     if (signal.aborted) cancel();
-    // The caller also uses the first event to order native registration.
+    // Forward scan and metadata deltas intact. The first event orders registration.
     report(event);
   };
   signal.addEventListener('abort', cancel, { once: true });

@@ -1,5 +1,8 @@
 //! Bounded discovery of the two comparison roots.
-use crate::{comparison::ComparisonPhase, copy, directory, reparse, PROGRESS_BATCH};
+use crate::{
+    comparison::{ComparisonPhase, ScanEntry, ScanSide},
+    copy, directory, reparse, PROGRESS_BATCH,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
@@ -117,10 +120,13 @@ impl ReadRoot {
 
 pub(super) type Scanned = (Inventory, BTreeMap<String, crate::Info>);
 
+// A candidate without a validated kind advances only the file count.
+pub(crate) type Discovery<'a> = dyn FnMut(usize, &str, Option<bool>) + 'a;
+
 pub(super) fn scan_prepared(
     roots: &[ReadRoot; 2],
     checkpoint: &(impl Fn() -> io::Result<()> + Sync),
-    progress: impl FnMut(ComparisonPhase),
+    progress: Option<impl FnMut(ComparisonPhase)>,
 ) -> Result<[Scanned; 2], String> {
     scan_pair(checkpoint, progress, |side, control, report| {
         let root = &roots[side];
@@ -147,17 +153,24 @@ fn scan_roots(
     progress: impl FnMut(ComparisonPhase),
 ) -> Result<[Inventory; 2], String> {
     let roots = [ReadRoot::discover(roots[0])?, ReadRoot::discover(roots[1])?];
-    Ok(scan_prepared(&roots, checkpoint, progress)?.map(|(listing, _)| listing))
+    Ok(scan_prepared(&roots, checkpoint, Some(progress))?.map(|(listing, _)| listing))
 }
 
 fn scan_pair<T: Send, C: Fn() -> io::Result<()> + Sync>(
     checkpoint: &C,
-    mut progress: impl FnMut(ComparisonPhase),
-    walk: impl Fn(usize, &ScanControl<'_, C>, &mut dyn FnMut(usize)) -> Result<T, String> + Sync,
+    mut progress: Option<impl FnMut(ComparisonPhase)>,
+    walk: impl Fn(usize, &ScanControl<'_, C>, Option<&mut Discovery<'_>>) -> Result<T, String> + Sync,
 ) -> Result<[T; 2], String> {
     use ComparisonPhase::Scanning;
 
-    progress(Scanning { left: 0, right: 0 });
+    let reporting = progress.is_some();
+    if let Some(progress) = &mut progress {
+        progress(Scanning {
+            left: 0,
+            right: 0,
+            entries: Vec::new(),
+        });
+    }
     checkpoint().map_err(|e| e.to_string())?;
     let control = ScanControl {
         checkpoint,
@@ -173,12 +186,38 @@ fn scan_pair<T: Send, C: Fn() -> io::Result<()> + Sync>(
             let walk = &walk;
             thread::Builder::new().spawn_scoped(scope, move || {
                 let _guard = StopOnUnwind(&control.failure);
-                let result = walk(side, control, &mut |count| {
-                    let _ = sender.send((side, count));
-                });
+                let mut count = 0;
+                let mut sent_count = 0;
+                let mut sent_entry = false;
+                let mut entries = Vec::new();
+                let flush = |count, entries: &mut Vec<ScanEntry>| {
+                    let _ = sender.send((side, count, std::mem::take(entries)));
+                };
+                let mut discover = |files, path: &str, directory: Option<bool>| {
+                    count = files;
+                    if let Some(directory) = directory {
+                        entries.push(ScanEntry {
+                            side: [ScanSide::Left, ScanSide::Right][side],
+                            path: path.into(),
+                            directory,
+                        });
+                    }
+                    if (!sent_entry && !entries.is_empty())
+                        || entries.len() == PROGRESS_BATCH
+                        || count - sent_count >= PROGRESS_BATCH
+                    {
+                        sent_entry |= !entries.is_empty();
+                        flush(count, &mut entries);
+                        sent_count = count;
+                    }
+                };
+                let report = reporting.then_some(&mut discover as &mut Discovery<'_>);
+                let result = walk(side, control, report);
                 // Publish the original failure before a peer can stop because of it.
                 if let Err(error) = &result {
                     let _ = control.failure.set(error.clone());
+                } else if count != sent_count || !entries.is_empty() {
+                    flush(count, &mut entries);
                 }
                 result
             })
@@ -192,17 +231,18 @@ fn scan_pair<T: Send, C: Fn() -> io::Result<()> + Sync>(
         drop(sender);
 
         let mut found = [0, 0];
-        for (side, count) in receiver {
+        for (side, count, entries) in receiver {
             if let Err(error) = control.checkpoint() {
                 let _ = control.failure.set(error.to_string());
                 // Dropping the receiver also releases any blocked sender.
                 break;
             }
-            if count > found[side] {
-                found[side] = count;
+            found[side] = count;
+            if let Some(progress) = &mut progress {
                 progress(Scanning {
                     left: found[0],
                     right: found[1],
+                    entries,
                 });
             }
         }
@@ -217,18 +257,14 @@ fn scan_pair<T: Send, C: Fn() -> io::Result<()> + Sync>(
 fn scan_root(
     root: &Path,
     checkpoint: &impl Fn() -> io::Result<()>,
-    report_files: &mut dyn FnMut(usize),
+    mut report: Option<&mut Discovery<'_>>,
 ) -> Result<Inventory, String> {
     checkpoint().map_err(|e| e.to_string())?;
     if !directory(root)? {
         return Err("폴더를 선택하세요.".into());
     }
     let mut inventory = Inventory::default();
-    scan(root, root, &mut inventory, checkpoint, report_files)?;
-    let count = inventory.files.len();
-    if count % PROGRESS_BATCH != 0 {
-        report_files(count);
-    }
+    scan(root, root, &mut inventory, checkpoint, &mut report)?;
     Ok(inventory)
 }
 
@@ -237,7 +273,7 @@ fn scan(
     dir: &Path,
     inventory: &mut Inventory,
     checkpoint: &impl Fn() -> io::Result<()>,
-    report_files: &mut dyn FnMut(usize),
+    report: &mut Option<&mut Discovery<'_>>,
 ) -> Result<(), String> {
     // Fail the scan as a whole if directory membership is unknown.
     let fail = |e: io::Error| format!("{}: {e}", dir.display());
@@ -256,19 +292,32 @@ fn scan(
             .to_str()
             .ok_or("UTF-8 경로가 아닙니다.")?;
         let key = relative.replace(std::path::MAIN_SEPARATOR, "/");
-        if entry.file_type().map_err(fail)?.is_dir() {
+        let file_type = entry.file_type().map_err(fail)?;
+        if file_type.is_dir() {
             let metadata = entry.metadata().map_err(fail)?;
             if metadata.is_dir() && !reparse(&metadata) {
-                inventory
-                    .dirs
-                    .insert(key, copy::compared_directory(&path, &metadata));
-                scan(root, &path, inventory, checkpoint, report_files)?;
+                let info = copy::compared_directory(&path, &metadata);
+                if let Some(report) = report.as_deref_mut() {
+                    if !inventory.dirs.contains_key(&key) {
+                        report(inventory.files.len(), &key, Some(true));
+                    }
+                }
+                inventory.dirs.insert(key, info);
+                scan(root, &path, inventory, checkpoint, report)?;
                 continue;
             }
         }
-        if inventory.files.insert(key) && inventory.files.len() % PROGRESS_BATCH == 0 {
-            report_files(inventory.files.len());
+        if let Some(report) = report.as_deref_mut() {
+            if !inventory.files.contains(&key) {
+                let regular = file_type.is_file();
+                // Windows DirEntry metadata uses cached enumeration attributes.
+                #[cfg(windows)]
+                let regular =
+                    regular && entry.metadata().is_ok_and(|m| m.is_file() && !reparse(&m));
+                report(inventory.files.len() + 1, &key, regular.then_some(false));
+            }
         }
+        inventory.files.insert(key);
     }
     Ok(())
 }
@@ -352,7 +401,7 @@ mod tests {
     }
 
     fn serial(roots: [&Path; 2]) -> [Inventory; 2] {
-        roots.map(|root| scan_root(root, &|| Ok(()), &mut |_| {}).unwrap())
+        roots.map(|root| scan_root(root, &|| Ok(()), None).unwrap())
     }
 
     #[test]
@@ -361,9 +410,20 @@ mod tests {
         let roots = fixture(temp.path(), 3, 50);
         let roots = roots.each_ref().map(PathBuf::as_path);
         let rendezvous = Rendezvous::new();
+        let mut counts = [0, 0];
         let inventories = scan_pair(
             &|| Ok(()),
-            |_| {},
+            Some(|phase| {
+                if let ComparisonPhase::Scanning {
+                    left,
+                    right,
+                    entries,
+                } = phase
+                {
+                    counts = [left, right];
+                    assert!(entries.iter().all(|entry| entry.path != "link"));
+                }
+            }),
             |side, control, report| {
                 let _active = rendezvous.enter(side);
                 scan_root(roots[side], &|| control.checkpoint(), report)
@@ -372,6 +432,7 @@ mod tests {
         .unwrap();
         rendezvous.assert_joined();
         assert_eq!(inventories, serial(roots));
+        assert_eq!(counts, inventories.each_ref().map(|side| side.files.len()));
         assert!(inventories[0].files.contains("left-only"));
         assert!(inventories[1].files.contains("right-only"));
         assert!(inventories
@@ -402,7 +463,7 @@ mod tests {
         let roots = fixture(temp.path(), 2, 2);
         let roots = roots.each_ref().map(PathBuf::as_path);
         let missing = temp.path().join("missing");
-        let root_error = scan_root(&missing, &|| Ok(()), &mut |_| {}).unwrap_err();
+        let root_error = scan_root(&missing, &|| Ok(()), None).unwrap_err();
         let expected_inventory = serial(roots);
         for fail_side in [None, Some(0), Some(1)] {
             let rendezvous = Rendezvous::new();
@@ -420,22 +481,34 @@ mod tests {
                     }
                     Ok(())
                 },
-                |phase| {
+                Some(|phase| {
                     if let ComparisonPhase::Scanning {
-                        left: PROGRESS_BATCH,
+                        left: 0,
                         right: 0,
+                        entries,
                     } = phase
                     {
-                        cancelled.store(true, Ordering::Release);
+                        if !entries.is_empty() {
+                            assert_eq!(
+                                entries,
+                                [ScanEntry {
+                                    side: ScanSide::Left,
+                                    path: "empty".into(),
+                                    directory: true,
+                                }]
+                            );
+                            cancelled.store(true, Ordering::Release);
+                        }
                     }
-                },
+                }),
                 |side, control, report| {
                     let _active = rendezvous.enter(side);
                     if fail_side == Some(side) {
                         return scan_root(&missing, &|| control.checkpoint(), report);
                     }
+                    // Neither worker returns until the first discovery cancels the scan.
                     if fail_side.is_none() && side == 0 {
-                        report(PROGRESS_BATCH);
+                        report.unwrap()(0, "empty", Some(true));
                     }
                     let error = wait_for_stop(|| control.checkpoint());
                     assert_eq!(error, expected);
