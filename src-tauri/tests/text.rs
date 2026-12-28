@@ -122,11 +122,70 @@ fn rejects_linked_paths_replaced_entries_and_special_files() {
 }
 
 #[test]
+fn reopens_unicode_in_each_utf8_format_and_preserves_external_edits() {
+    let temp = tempdir().unwrap();
+    let path = temp.path().canonicalize().unwrap().join("unicode.txt");
+    for bom in ["", "\u{feff}"] {
+        for eol in ["\n", "\r\n"] {
+            let original = format!("{bom}원본{eol}한글{eol}");
+            fs::write(&path, &original).unwrap();
+            let before = text::open(&path, None).unwrap();
+            assert_eq!(before.value, original);
+
+            let expected = format!("{bom}편집{eol}한글🙂{eol}");
+            let saved = text::save(&path, None, &before, "편집\n한글🙂\n").unwrap();
+            assert_eq!(saved.value, expected);
+            assert_eq!(fs::read(&path).unwrap(), expected.as_bytes());
+            let reopened = text::open(&path, None).unwrap();
+            assert_eq!(reopened.value, expected);
+
+            let external = format!("{bom}외부{eol}한글🙂{eol}");
+            assert_eq!(external.len(), expected.len());
+            fs::write(&path, &external).unwrap();
+            assert!(text::save(&path, None, &reopened, "덮어쓰기\n").is_err());
+            assert_eq!(fs::read(&path).unwrap(), external.as_bytes());
+        }
+    }
+    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+}
+
+#[test]
+fn save_limit_counts_bom_and_expanded_line_endings() {
+    let temp = tempdir().unwrap();
+    let path = temp.path().canonicalize().unwrap().join("boundary.txt");
+    let limit = 5 * 1024 * 1024;
+    let original = "\u{feff}원본\r\n";
+    fs::write(&path, original).unwrap();
+    let before = text::open(&path, None).unwrap();
+    let padding = "a".repeat(limit - "\u{feff}한글🙂\r\n".len());
+    let value = format!("한글🙂{padding}\n");
+    let expected = format!("\u{feff}한글🙂{padding}\r\n");
+    assert_eq!(expected.len(), limit);
+    assert!(text::save(&path, None, &before, &format!("{value}x")).is_err());
+    assert_eq!(fs::read(&path).unwrap(), original.as_bytes());
+    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+
+    let saved = text::save(&path, None, &before, &value).unwrap();
+    assert_eq!(saved.value, expected);
+    assert_eq!(fs::read(&path).unwrap(), expected.as_bytes());
+    let reopened = text::open(&path, None).unwrap();
+    assert!(!reopened.large);
+    assert_eq!(reopened.value, expected);
+}
+
+#[test]
 fn view_limit_does_not_authorize_saving_and_reads_can_stop() {
     let tmp = tempdir().unwrap();
     let path = tmp.path().canonicalize().unwrap().join("large.txt");
     let mib = 1024 * 1024;
-    for size in [5 * mib - 1, 5 * mib, 5 * mib + 1, 8 * mib, 8 * mib + 1] {
+    for size in [
+        5 * mib - 1,
+        5 * mib,
+        5 * mib + 1,
+        8 * mib - 1,
+        8 * mib,
+        8 * mib + 1,
+    ] {
         let mut data = "한글".repeat(size / 6);
         data.push_str(&"a".repeat(size % 6));
         fs::write(&path, &data).unwrap();
