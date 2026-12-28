@@ -1322,17 +1322,23 @@ export async function testCopy(browser, url) {
     await waitTaskbar('none');
 
     const supportedCalls = await taskbarCount();
-    await page.evaluate(() => {
-      window.copyMock.platform = 'Linux x86_64';
-    });
-    await left.click();
-    await button('복사').click();
-    await progress.waitFor();
-    await page.evaluate(() =>
-      window.copyMock.finish([{ path: 'other', status: 'copied' }]),
-    );
-    await progress.waitFor({ state: 'hidden' });
-    assert.equal(await taskbarCount(), supportedCalls);
+    try {
+      await page.evaluate(() => {
+        window.copyMock.platform = 'Linux x86_64';
+      });
+      await left.click();
+      await button('복사').click();
+      await progress.waitFor();
+      await page.evaluate(() =>
+        window.copyMock.finish([{ path: 'other', status: 'copied' }]),
+      );
+      await progress.waitFor({ state: 'hidden' });
+      assert.equal(await taskbarCount(), supportedCalls);
+    } finally {
+      await page.evaluate(() => {
+        delete window.copyMock.platform;
+      });
+    }
     assert.equal(
       await page.evaluate(() => {
         const calls = window.copyMock.taskbar;
