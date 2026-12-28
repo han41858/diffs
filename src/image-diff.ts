@@ -1,6 +1,7 @@
 export type Size = { width: number; height: number };
 export type Rect = Size & { x: number; y: number };
-export type ImageDiff = Size & { tiles: (Rect & { changed: Uint8Array })[] };
+export type DiffTile = Rect & { changed: Uint8Array };
+export type ImageDiff = Size & { tiles: DiffTile[] };
 
 export async function comparePixels(
   left: HTMLImageElement,
@@ -58,13 +59,18 @@ export async function comparePixels(
   }
 }
 
-export function drawDiffMask(canvas: HTMLCanvasElement, diff: ImageDiff) {
+export function drawDiffMask(
+  canvas: HTMLCanvasElement,
+  diff: ImageDiff,
+  tile?: DiffTile,
+) {
   const bounds = canvas.getBoundingClientRect();
   if (!bounds.width || !bounds.height) return;
 
-  // Bound the backing store; resolution beyond the displayed size is not needed.
-  const w = Math.min(diff.width, 4096, Math.ceil(bounds.width));
-  const h = Math.min(diff.height, 4096, Math.ceil(bounds.height));
+  const { x, y, width, height } = tile ?? { ...diff, x: 0, y: 0 };
+  // Cap each backing store, including when an enlarged mask is drawn in tiles.
+  const w = Math.min(width, 4096, Math.ceil(bounds.width));
+  const h = Math.min(height, 4096, Math.ceil(bounds.height));
   canvas.width = w;
   canvas.height = h;
   const context = canvas.getContext('2d');
@@ -73,15 +79,15 @@ export function drawDiffMask(canvas: HTMLCanvasElement, diff: ImageDiff) {
 
   // Map each changed source pixel's center to a display cell. Multiple hits
   // set the same color instead of averaging with transparent pixels.
-  const columns = Array.from({ length: diff.width }, (_, x) =>
-    Math.floor(((x + 0.5) * w) / diff.width),
+  const columns = Array.from({ length: width }, (_, col) =>
+    Math.floor(((col + 0.5) * w) / width),
   );
-  for (const tile of diff.tiles) {
-    for (let y = 0; y < tile.height; y++) {
-      const row = Math.floor(((tile.y + y + 0.5) * h) / diff.height) * w;
-      for (let x = 0; x < tile.width; x++) {
-        if (!tile.changed[y * tile.width + x]) continue;
-        const i = (row + columns[tile.x + x]) * 4;
+  for (const part of tile ? [tile] : diff.tiles) {
+    for (let dy = 0; dy < part.height; dy++) {
+      const row = Math.floor(((part.y - y + dy + 0.5) * h) / height) * w;
+      for (let dx = 0; dx < part.width; dx++) {
+        if (!part.changed[dy * part.width + dx]) continue;
+        const i = (row + columns[part.x - x + dx]) * 4;
         mask.data[i] = 255;
         mask.data[i + 2] = 255;
         mask.data[i + 3] = 102;

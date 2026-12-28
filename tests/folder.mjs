@@ -530,6 +530,15 @@ export async function testFolder(browser, dir) {
       }),
     ],
     ['size.png', wide, await image('image/png', 480, 360)],
+    [
+      'large.png',
+      await image('image/png', 5000, 64),
+      await image('image/png', 5000, 64, {
+        x: 2501,
+        y: 32,
+        rgba: [255, 0, 0, 255],
+      }),
+    ],
   ]) {
     await writeFile(join(dir, 'a/images', name), a);
     await writeFile(join(dir, 'b/images', name), b);
