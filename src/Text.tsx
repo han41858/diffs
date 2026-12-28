@@ -5,10 +5,13 @@ import { CommonFindController } from 'monaco-editor/esm/vs/editor/contrib/find/b
 import 'monaco-editor/esm/vs/base/browser/ui/codicons/codicon/codicon.css';
 import Worker from 'monaco-editor/esm/vs/editor/editor.worker.js?worker';
 import {
+  describeCharacterRange,
   describeLineSpan,
   firstLineEndingDifference,
+  observeCharacterRanges,
   observeDiffBlocks,
   projectLines,
+  type CharacterRanges,
   type DiffBlocks,
   type SelectedLines,
   type TextNormalization,
@@ -131,6 +134,8 @@ export default function Text({
   const [selectedLines, setSelectedLines] = useState<SelectedLines | null>(
     null,
   );
+  const [characterRanges, setCharacterRanges] =
+    useState<CharacterRanges | null>(null);
   const [blockIndex, setBlockIndex] = useState(0);
   const selectedBlock = Math.min(
     blockIndex,
@@ -225,6 +230,7 @@ export default function Text({
     const pair = drafts.current!;
     const view = diff.current!;
     setSelectedLines(null);
+    setCharacterRanges(null);
     setBlockIndex(0);
     const source = {
       original: pair[leftSide].model,
@@ -388,7 +394,12 @@ export default function Text({
       canEdit,
       previews ? (side) => previews[side].lines() : undefined,
     );
+    const stopCharacters =
+      native && !projected
+        ? observeCharacterRanges(view, source, canEdit, setCharacterRanges)
+        : undefined;
     return () => {
+      stopCharacters?.();
       stop();
       for (const listener of searchListeners) listener?.dispose();
       for (const subscription of subscriptions) subscription.dispose();
@@ -721,6 +732,57 @@ export default function Text({
               '차이 계산 후 한쪽 편집기에 커서를 두거나 연속 줄을 선택하세요.'
             )}
           </span>
+        </div>
+      )}
+      {native && !projected && characterRanges && (
+        <div className="tools" role="group" aria-label="문자 범위 반영">
+          {(['original', 'modified'] as const).map((side) => (
+            <button
+              key={side}
+              type="button"
+              onClick={() => characterRanges.capture(side)}
+            >
+              {side === 'original' ? '왼쪽' : '오른쪽'} 범위 지정
+            </button>
+          ))}
+          <span id="text-character-ranges" role="status">
+            {characterRanges.ranges.original || characterRanges.ranges.modified
+              ? (['original', 'modified'] as const)
+                  .map((side) => {
+                    const range = characterRanges.ranges[side]?.range;
+                    const label = side === 'original' ? '왼쪽' : '오른쪽';
+                    return `${label} ${range ? describeCharacterRange(range) : '미지정'}`;
+                  })
+                  .join(' / ') + ' · 범위 끝 제외'
+              : '양쪽 편집기에서 범위를 각각 지정하세요. 삽입할 쪽은 커서만 두세요.'}
+          </span>
+          {(['original', 'modified'] as const).map((source) => {
+            const toRight = source === 'original';
+            const from = characterRanges.ranges[source]?.range;
+            const to =
+              characterRanges.ranges[toRight ? 'modified' : 'original']?.range;
+            return (
+              <button
+                key={source}
+                type="button"
+                aria-label={
+                  toRight
+                    ? '왼쪽 문자 범위를 오른쪽으로 반영'
+                    : '오른쪽 문자 범위를 왼쪽으로 반영'
+                }
+                aria-describedby="text-character-ranges"
+                disabled={
+                  !from ||
+                  from.isEmpty() ||
+                  !to ||
+                  files[toRight ? rightSide : leftSide].readOnly
+                }
+                onClick={() => characterRanges.apply(source)}
+              >
+                {toRight ? '문자 반영 →' : '← 문자 반영'}
+              </button>
+            );
+          })}
         </div>
       )}
       {(native || files.some((file) => file.missing)) && (
