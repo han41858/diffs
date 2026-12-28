@@ -1,13 +1,16 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { native, type TextSnapshot } from './files';
 import { editor } from 'monaco-editor/esm/vs/editor/editor.api.js';
 import 'monaco-editor/esm/vs/base/browser/ui/codicons/codicon/codicon.css';
 import Worker from 'monaco-editor/esm/vs/editor/editor.worker.js?worker';
 import {
   describeLineSpan,
+  firstLineEndingDifference,
   observeDiffBlocks,
+  projectLines,
   type DiffBlocks,
   type SelectedLines,
+  type TextNormalization,
 } from './text-blocks';
 import { textLanguage } from './text-language';
 
@@ -55,6 +58,13 @@ function createModel(file: TextFile) {
   return editor.createModel(file.value, textLanguage(file.name));
 }
 
+const ignoreOptions = [
+  ['indentation', '들여쓰기 무시'],
+  ['whitespace', '본문·끝 공백 무시'],
+  ['blankLines', '빈 줄 무시'],
+  ['letterCase', '대소문자 무시'],
+] as const;
+
 export default function Text({
   files,
   swapped,
@@ -79,7 +89,24 @@ export default function Text({
   const [dirty, setDirty] = useState<[boolean, boolean]>([false, false]);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
-  const [position, setPosition] = useState('계산 중…');
+  const [normalization, setNormalization] = useState<TextNormalization>({
+    indentation: false,
+    whitespace: false,
+    blankLines: false,
+    letterCase: false,
+  });
+  const [ignoreLineEndings, setIgnoreLineEndings] = useState(false);
+  const [showOriginal, setShowOriginal] = useState(false);
+  const rawView = useRef<{
+    side: TextSide;
+    state: editor.IDiffEditorViewState | null;
+  } | null>(null);
+  const hasNormalization = Object.values(normalization).some(Boolean);
+  const projected = hasNormalization && !showOriginal;
+  const endingDifference = useMemo(
+    () => firstLineEndingDifference(files[0].value, files[1].value),
+    [files],
+  );
   const [diffBlocks, setDiffBlocks] = useState<DiffBlocks | null>(null);
   const [selectedLines, setSelectedLines] = useState<SelectedLines | null>(
     null,
@@ -91,6 +118,16 @@ export default function Text({
   );
   const leftSide: TextSide = swapped ? 1 : 0;
   const rightSide: TextSide = swapped ? 0 : 1;
+  const showEndingDifference = endingDifference && !ignoreLineEndings;
+  const position = !diffBlocks
+    ? '계산 중…'
+    : diffBlocks.blocks.length
+      ? `${selectedBlock + 1} / ${diffBlocks.blocks.length}`
+      : showEndingDifference
+        ? '본문 동일'
+        : projected
+          ? '옵션 적용 후 동일'
+          : '텍스트 동일';
 
   function updateDirty(pair: [Draft, Draft]) {
     const next: [boolean, boolean] = [
@@ -102,7 +139,7 @@ export default function Text({
   }
 
   useLayoutEffect(() => {
-    setPosition('계산 중…');
+    rawView.current = null;
     const view = editor.createDiffEditor(host.current!, {
       theme: 'diffs',
       readOnly: !native,
@@ -130,36 +167,7 @@ export default function Text({
     for (const draft of pair) {
       draft.model.onDidChangeContent(() => updateDirty(pair));
     }
-    for (const pane of [view.getOriginalEditor(), view.getModifiedEditor()]) {
-      pane.onDidFocusEditorText(() => {
-        focused.current = pane.getModel() === pair[0].model ? 0 : 1;
-      });
-    }
-    function update() {
-      const changes = view.getLineChanges();
-      if (!changes) return;
-      const line = view.getModifiedEditor().getPosition()?.lineNumber ?? 1;
-      const index = changes.filter(
-        (c) => c.modifiedStartLineNumber <= line,
-      ).length;
-      const active = Math.max(1, index);
-      if (native) setBlockIndex(active - 1);
-      setPosition(
-        changes.length ? active + ' / ' + changes.length : '텍스트 동일',
-      );
-    }
-    let first = true;
-    view.onDidUpdateDiff(() => {
-      const start = view.getLineChanges()?.[0]?.modifiedStartLineNumber;
-      if (first && start !== undefined) {
-        first = false;
-        const pane = view.getModifiedEditor();
-        pane.setPosition({ lineNumber: Math.max(1, start), column: 1 });
-        pane.revealLineInCenter(Math.max(1, start));
-      }
-      update();
-    });
-    view.getModifiedEditor().onDidChangeCursorPosition(update);
+
     return () => {
       diff.current = null;
       drafts.current = null;
@@ -172,33 +180,113 @@ export default function Text({
   useLayoutEffect(() => {
     const pair = drafts.current!;
     const view = diff.current!;
-    setPosition('계산 중…');
-    const model = {
+    setSelectedLines(null);
+    setBlockIndex(0);
+    const source = {
       original: pair[leftSide].model,
       modified: pair[rightSide].model,
     };
-    view.updateOptions({
-      originalEditable: native && !files[leftSide].readOnly,
-      readOnly: !native || files[rightSide].readOnly === true,
-    });
-    if (!native) {
-      view.setModel(model);
-      return;
+    const originalPane = view.getOriginalEditor();
+    const modifiedPane = view.getModifiedEditor();
+    const canEdit = (side: 'original' | 'modified') =>
+      native && !files[side === 'original' ? leftSide : rightSide].readOnly;
+    function preview(raw: editor.ITextModel) {
+      let projection = projectLines(raw, normalization);
+      const model = editor.createModel(projection.value, raw.getLanguageId());
+      const refresh = raw.onDidChangeContent(() => {
+        projection = projectLines(raw, normalization);
+        model.setValue(projection.value);
+      });
+      return {
+        model,
+        lines: () => projection.originalLines,
+        lineNumber: (line: number) =>
+          projection.originalLines[line - 1]?.toString() ?? '',
+        dispose() {
+          refresh.dispose();
+          model.dispose();
+        },
+      };
     }
-    const viewModel = view.createViewModel(model);
+    const previews = projected
+      ? {
+          original: preview(source.original),
+          modified: preview(source.modified),
+        }
+      : undefined;
+    view.updateOptions({
+      originalEditable: !projected && canEdit('original'),
+      readOnly: projected || !canEdit('modified'),
+    });
+    originalPane.updateOptions({
+      lineNumbers: previews?.original.lineNumber ?? 'on',
+    });
+    modifiedPane.updateOptions({
+      lineNumbers: previews?.modified.lineNumber ?? 'on',
+    });
+    const viewModel = view.createViewModel(
+      previews
+        ? {
+            original: previews.original.model,
+            modified: previews.modified.model,
+          }
+        : source,
+    );
     view.setModel(viewModel);
+    const restored =
+      !projected && rawView.current?.side === leftSide
+        ? rawView.current.state
+        : null;
+    if (restored) view.restoreViewState(restored);
+
+    let current: DiffBlocks | null = null;
+    let first = !restored;
+    const update = () => {
+      if (!current) return;
+      const line = modifiedPane.getPosition()?.lineNumber ?? 1;
+      const index = current.blocks.filter(
+        (block) => block.modifiedAnchor <= line,
+      ).length;
+      setBlockIndex(Math.max(0, index - 1));
+    };
+    const subscriptions = [
+      modifiedPane.onDidChangeCursorPosition(update),
+      originalPane.onDidFocusEditorText(() => (focused.current = leftSide)),
+      modifiedPane.onDidFocusEditorText(() => (focused.current = rightSide)),
+    ];
     const stop = observeDiffBlocks(
       view,
       viewModel,
-      setDiffBlocks,
-      setSelectedLines,
+      (snapshot) => {
+        current = snapshot;
+        setDiffBlocks(snapshot);
+        const start = snapshot?.blocks[0]?.modifiedAnchor;
+        if (first && start !== undefined) {
+          first = false;
+          const lineNumber = Math.max(1, start);
+          modifiedPane.setPosition({ lineNumber, column: 1 });
+          modifiedPane.revealLineInCenter(lineNumber);
+        }
+        update();
+      },
+      native ? setSelectedLines : undefined,
+      source,
+      canEdit,
+      previews ? (side) => previews[side].lines() : undefined,
     );
     return () => {
       stop();
-      if (diff.current === view) view.setModel(null);
+      for (const subscription of subscriptions) subscription.dispose();
+      if (diff.current === view) {
+        if (!projected)
+          rawView.current = { side: leftSide, state: view.saveViewState() };
+        view.setModel(null);
+      }
       viewModel.dispose();
+      previews?.original.dispose();
+      previews?.modified.dispose();
     };
-  }, [files, leftSide, rightSide, reportDirty]);
+  }, [files, leftSide, rightSide, normalization, projected, reportDirty]);
 
   async function save(side: TextSide) {
     const pair = drafts.current;
@@ -274,7 +362,55 @@ export default function Text({
         </button>
         <button onClick={() => diff.current?.goToDiff('next')}>↓ 다음</button>
       </div>
-      {diffBlocks && selectedBlock >= 0 && (
+      <div className="tools" role="group" aria-label="텍스트 비교 무시 옵션">
+        {ignoreOptions.map(([option, label]) => (
+          <label key={option}>
+            <input
+              type="checkbox"
+              checked={normalization[option]}
+              onChange={(event) => {
+                const checked = event.target.checked;
+                setNormalization((previous) => ({
+                  ...previous,
+                  [option]: checked,
+                }));
+                setShowOriginal(false);
+              }}
+            />{' '}
+            {label}
+          </label>
+        ))}
+        <label>
+          <input
+            type="checkbox"
+            checked={ignoreLineEndings}
+            onChange={(event) => setIgnoreLineEndings(event.target.checked)}
+          />{' '}
+          줄바꿈 형식 무시
+        </label>
+        {hasNormalization && (
+          <>
+            <span>
+              {projected ? '정규화 미리보기 · 원문 줄 번호' : '원문 표시 중'}
+            </span>
+            <button type="button" onClick={() => setShowOriginal(projected)}>
+              {projected
+                ? native
+                  ? '원문 편집'
+                  : '원문 보기'
+                : '정규화 미리보기'}
+            </button>
+          </>
+        )}
+      </div>
+      {showEndingDifference && (
+        <div className="tools" role="status">
+          줄바꿈 형식 다름 · 원문 {endingDifference.line}줄: 왼쪽{' '}
+          {swapped ? endingDifference.right : endingDifference.left} / 오른쪽{' '}
+          {swapped ? endingDifference.left : endingDifference.right}
+        </div>
+      )}
+      {native && diffBlocks && selectedBlock >= 0 && (
         <div
           className="tools text-block-actions"
           role="group"

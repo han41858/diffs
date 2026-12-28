@@ -136,6 +136,151 @@ export async function testSelectedLines(page, drop) {
   }
 }
 
+export async function testTextNormalization(page, drop) {
+  const roots = ['/sample/normalized-left.txt', '/sample/normalized-right.txt'];
+  const left = [
+    'anchor a',
+    '\tdepth',
+    'anchor b',
+    '한글A\t B ',
+    'anchor c',
+    '한글 MIX',
+    'anchor d',
+    '\t',
+    'anchor e',
+    '\t한글 VALUE = 1 ',
+    'anchor f',
+  ];
+  const right = [
+    'anchor a',
+    'depth',
+    'anchor b',
+    '한글AB',
+    'anchor c',
+    '한글 mix',
+    'anchor d',
+    'anchor e',
+    '한글 value = 2',
+    'anchor f',
+  ];
+  const original = [left.join('\r\n'), right.join('\n')];
+  const dir = await mkdtemp(join(tmpdir(), 'diffs-normalization-'));
+  const disk = [join(dir, 'left.txt'), join(dir, 'right.txt')];
+  const writeFixture = async ({ root, value }) => {
+    const index = roots.indexOf(root);
+    assert.notEqual(index, -1);
+    await writeFile(disk[index], value);
+  };
+  try {
+    await Promise.all(
+      roots.map((root, i) => writeFixture({ root, value: original[i] })),
+    );
+    await page.exposeFunction('writeNormalizedFixture', writeFixture);
+    await page.evaluate(
+      ([roots, original]) => {
+        window.blockText = Object.fromEntries(
+          roots.map((root, i) => [root, original[i]]),
+        );
+        window.savedText = undefined;
+      },
+      [roots, original],
+    );
+    await drop(0, roots);
+    const options = page.getByRole('group', { name: '텍스트 비교 무시 옵션' });
+    const blockPicker = page.getByLabel('반영할 변경 블록');
+    const blockGroup = page.getByRole('group', { name: '변경 블록 반영' });
+    const endings = page.getByText(
+      '줄바꿈 형식 다름 · 원문 1줄: 왼쪽 CRLF / 오른쪽 LF',
+      { exact: true },
+    );
+    const endOption = options.getByRole('checkbox', {
+      name: '줄바꿈 형식 무시',
+    });
+    const controls = [
+      ['들여쓰기 무시', /왼쪽 2줄 \/ 오른쪽 2줄/],
+      ['본문·끝 공백 무시', /왼쪽 4줄 \/ 오른쪽 4줄/],
+      ['빈 줄 무시', /왼쪽 8줄 \/ 오른쪽 7줄 뒤/],
+      ['대소문자 무시', /왼쪽 6줄 \/ 오른쪽 6줄/],
+    ];
+    const state = (side, text) =>
+      page.getByRole('status', { name: `${side} 저장 상태` }).getByText(text);
+    await endings.waitFor();
+    await endOption.check();
+    await endings.waitFor({ state: 'detached' });
+    for (const [name, rawBlock] of controls) {
+      const checkbox = options.getByRole('checkbox', { name });
+      assert.equal(await checkbox.isChecked(), false);
+      await blockPicker
+        .locator('option')
+        .filter({ hasText: rawBlock })
+        .waitFor({ state: 'attached' });
+      await checkbox.check();
+      await blockPicker
+        .locator('option')
+        .filter({ hasText: rawBlock })
+        .waitFor({ state: 'detached' });
+    }
+    const meaningful = blockPicker
+      .locator('option')
+      .filter({ hasText: /왼쪽 10줄 \/ 오른쪽 9줄/ });
+    await meaningful.waitFor({ state: 'attached' });
+    assert.equal(await blockPicker.locator('option').count(), 1);
+    for (const side of ['왼쪽', '오른쪽'])
+      await state(side, '저장됨').waitFor();
+
+    const caseOption = options.getByRole('checkbox', { name: '대소문자 무시' });
+    const caseBlock = blockPicker
+      .locator('option')
+      .filter({ hasText: /왼쪽 6줄 \/ 오른쪽 6줄/ });
+    await caseOption.uncheck();
+    await caseBlock.waitFor({ state: 'attached' });
+    await caseOption.check();
+    await caseBlock.waitFor({ state: 'detached' });
+    await meaningful.waitFor({ state: 'attached' });
+    await page.getByRole('button', { name: '↓ 다음' }).click();
+    await blockGroup
+      .getByRole('button', { name: /왼쪽에서 오른쪽으로 반영/ })
+      .click();
+    const same = page.getByText('옵션 적용 후 동일', { exact: true });
+    await same.waitFor();
+    await state('오른쪽', '미저장').waitFor();
+    await state('왼쪽', '저장됨').waitFor();
+    await endOption.uncheck();
+    await endings.waitFor();
+    await page.getByText('본문 동일', { exact: true }).waitFor();
+    await endOption.check();
+    assert.equal(await page.evaluate(() => window.savedText), undefined);
+    assert.deepEqual(
+      await Promise.all(disk.map((path) => readFile(path, 'utf8'))),
+      original,
+    );
+
+    await page.getByRole('button', { name: '원문 편집', exact: true }).click();
+    await page
+      .locator('.editor.modified .view-line')
+      .filter({ hasText: 'VALUE = 1' })
+      .click();
+    await page.keyboard.press('ControlOrMeta+z');
+    await state('오른쪽', '저장됨').waitFor();
+    await page.keyboard.press('ControlOrMeta+Shift+z');
+    await state('오른쪽', '미저장').waitFor();
+    await page
+      .getByRole('button', { name: '정규화 미리보기', exact: true })
+      .click();
+    await same.waitFor();
+    await page
+      .getByRole('button', { name: '오른쪽 저장', exact: true })
+      .click();
+    await state('오른쪽', '저장됨').waitFor();
+    right[8] = left[9];
+    assert.equal(await readFile(disk[1], 'utf8'), right.join('\n'));
+    assert.equal(await readFile(disk[0], 'utf8'), original[0]);
+    await page.getByRole('button', { name: '뒤로 가기', exact: true }).click();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 export async function testFileDrops({
   drop,
   page,
