@@ -2796,6 +2796,7 @@ function App() {
   }, [detail, requestLeave, rows, stopInitialScan, stopPrecision]);
   useEffect(() => {
     function handleEscape(event: KeyboardEvent) {
+      // Text Compare handles Escape in capture while its find widget is open.
       if (
         event.key !== 'Escape' ||
         document.querySelector('dialog[open]') ||
@@ -3472,6 +3473,7 @@ function App() {
             files={text}
             swapped={swapped}
             reportDirty={reportDirty}
+            back={back}
             saveFile={saveFile}
           />
         </Suspense>
