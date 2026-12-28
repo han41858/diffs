@@ -6,6 +6,63 @@ import type {
 type LineSpan = { start: number; end: number };
 type DiffSide = 'original' | 'modified';
 
+export type TextNormalization = {
+  indentation: boolean;
+  whitespace: boolean;
+  blankLines: boolean;
+  letterCase: boolean;
+};
+
+export function projectLines(
+  model: editor.ITextModel,
+  options: TextNormalization,
+) {
+  const lines: string[] = [];
+  const originalLines: number[] = [];
+  for (let line = 1; line <= model.getLineCount(); line++) {
+    const original = model.getLineContent(line);
+    if (options.blankLines && /^[ \t]*$/.test(original)) continue;
+    let value = original;
+    if (options.indentation || options.whitespace) {
+      const indent = /^[ \t]*/.exec(original)![0];
+      let body = original.slice(indent.length);
+      if (options.whitespace) body = body.replace(/[ \t]/g, '');
+      value = (options.indentation ? '' : indent) + body;
+    }
+    lines.push(options.letterCase ? value.toLowerCase() : value);
+    originalLines.push(line);
+  }
+  return { value: lines.join('\n'), originalLines };
+}
+
+export function firstLineEndingDifference(left: string, right: string) {
+  // Monaco uses a single EOL per model. Compare the loaded separators before
+  // that conversion, without treating extra lines as a format change.
+  const a = /\r\n|\n|\r/g;
+  const b = /\r\n|\n|\r/g;
+  const label = (eol: string) =>
+    eol === '\r\n' ? 'CRLF' : eol === '\n' ? 'LF' : 'CR';
+  for (let line = 1; ; line++) {
+    const from = a.exec(left);
+    const to = b.exec(right);
+    if (!from || !to) return null;
+    if (from[0] !== to[0]) {
+      return { line, left: label(from[0]), right: label(to[0]) };
+    }
+  }
+}
+
+function originalSpan(span: LineSpan, lines: readonly number[]): LineSpan {
+  // An empty diff range inserts before the next visible source line, or after
+  // the last visible one at EOF. Omitted lines outside a block stay untouched.
+  const start = lines[span.start - 1] ?? (lines.at(-1) ?? 0) + 1;
+  const last = lines[span.end - 2];
+  return {
+    start,
+    end: span.start === span.end || last === undefined ? start : last + 1,
+  };
+}
+
 type Block = {
   original: LineSpan;
   modified: LineSpan;
@@ -106,11 +163,14 @@ function mappedSelection(blocks: Block[], source: DiffSide, from: LineSpan) {
 function applyMappedLines(
   source: editor.ITextModel,
   from: LineSpan,
-  pane: editor.IStandaloneCodeEditor,
+  target: editor.ITextModel,
   to: LineSpan,
+  pane: editor.IStandaloneCodeEditor,
 ) {
-  const target = pane.getModel();
-  if (!target) return;
+  // An empty model has a virtual empty line, not a suffix to preserve.
+  if (to.start === 1 && to.end === 1 && target.getValueLength() === 0) {
+    to = { start: 1, end: 2 };
+  }
   const valid = ({ start, end }: LineSpan, model: editor.ITextModel) =>
     start >= 1 && start <= end && end <= model.getLineCount() + 1;
   if (!valid(from, source) || !valid(to, target)) return;
@@ -141,20 +201,35 @@ function applyMappedLines(
     else if (withPrefixEol) text = eol + text;
   }
 
-  pane.pushUndoStop();
-  if (pane.executeEdits('diffs.applyLines', [{ range, text }])) {
+  if (pane.getModel() === target) {
     pane.pushUndoStop();
-    pane.focus();
+    if (!pane.executeEdits('diffs.applyLines', [{ range, text }])) return;
+    pane.pushUndoStop();
+  } else {
+    target.pushStackElement();
+    target.pushEditOperations(null, [{ range, text }], () => null);
+    target.pushStackElement();
   }
+  pane.focus();
 }
 
 export function observeDiffBlocks(
   view: editor.IStandaloneDiffEditor,
   viewModel: ReturnType<editor.IStandaloneDiffEditor['createViewModel']>,
   publish: (snapshot: DiffBlocks | null) => void,
-  publishSelection: (selection: SelectedLines | null) => void,
+  publishSelection: ((selection: SelectedLines | null) => void) | undefined,
+  drafts: Record<DiffSide, editor.ITextModel>,
+  canEdit: (side: DiffSide) => boolean,
+  projection: ((side: DiffSide) => readonly number[]) | undefined,
 ) {
   const { original, modified } = viewModel.model;
+  const map = (side: DiffSide, span: LineSpan) =>
+    projection ? originalSpan(span, projection(side)) : span;
+  function apply(source: DiffSide, from: LineSpan, to: LineSpan) {
+    const target = opposite(source);
+    if (!canEdit(target)) return;
+    applyMappedLines(drafts[source], from, drafts[target], to, panes[target]);
+  }
   const panes = {
     original: view.getOriginalEditor(),
     modified: view.getModifiedEditor(),
@@ -166,13 +241,15 @@ export function observeDiffBlocks(
 
   function updateSelection() {
     selectionGeneration++;
-    publishSelection(currentSelection?.() ?? null);
+    publishSelection?.(currentSelection?.() ?? null);
   }
 
   function refresh() {
     const ticket = ++generation;
     const originalVersion = original.getVersionId();
     const modifiedVersion = modified.getVersionId();
+    const leftDraftVersion = drafts.original.getVersionId();
+    const rightDraftVersion = drafts.modified.getVersionId();
     const isCurrent = () => {
       const model = view.getModel();
       return (
@@ -180,7 +257,9 @@ export function observeDiffBlocks(
         model?.original === original &&
         model.modified === modified &&
         original.getVersionId() === originalVersion &&
-        modified.getVersionId() === modifiedVersion
+        modified.getVersionId() === modifiedVersion &&
+        drafts.original.getVersionId() === leftDraftVersion &&
+        drafts.modified.getVersionId() === rightDraftVersion
       );
     };
     publish(null);
@@ -212,8 +291,11 @@ export function observeDiffBlocks(
         const pane = panes[source];
         const selection = pane.getSelection();
         if (!selection || pane.getSelections()?.length !== 1) return null;
-        const from = selectedSpan(selection);
-        const to = mappedSelection(blocks, source, from);
+        const span = selectedSpan(selection);
+        const mapped = mappedSelection(blocks, source, span);
+        const from = map(source, span);
+        if (from.start === from.end) return null;
+        const to = mapped ? map(opposite(source), mapped) : null;
         const selectionTicket = selectionGeneration;
         return {
           source,
@@ -229,36 +311,24 @@ export function observeDiffBlocks(
             ) {
               return;
             }
-            applyMappedLines(
-              viewModel.model[source],
-              from,
-              panes[opposite(source)],
-              to,
-            );
+            apply(source, from, to);
           },
         };
       };
       updateSelection();
+      const originalBlocks = blocks.map((block) => ({
+        original: map('original', block.original),
+        modified: map('modified', block.modified),
+        // Cursor and reveal calls still address the displayed Monaco model.
+        modifiedAnchor: block.modifiedAnchor,
+      }));
       publish({
-        blocks,
+        blocks: originalBlocks,
         apply(index, target) {
-          const block = blocks[index];
+          const block = originalBlocks[index];
           if (!block || !isCurrent()) return;
-          if (target === 'modified') {
-            applyMappedLines(
-              original,
-              block.original,
-              view.getModifiedEditor(),
-              block.modified,
-            );
-          } else {
-            applyMappedLines(
-              modified,
-              block.modified,
-              view.getOriginalEditor(),
-              block.original,
-            );
-          }
+          const source = opposite(target);
+          apply(source, block[source], block[target]);
         },
       });
     });

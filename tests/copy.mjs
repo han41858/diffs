@@ -835,6 +835,22 @@ export async function testCopy(browser, url) {
       [narrow, narrowLayout, 2],
     ]) {
       await page.setViewportSize(size);
+      // A breakpoint can change row height. Wait for ResizeObserver and the
+      // virtual list to apply the scaled offset before sampling scroll position.
+      await page.waitForFunction(() => {
+        const rows = document.querySelector('.list .virtual-rows');
+        const item = rows?.querySelector('[aria-setsize]');
+        const row = item?.querySelector('.row-controls');
+        return (
+          rows &&
+          row &&
+          Math.abs(
+            rows.getBoundingClientRect().height -
+              Number(item.getAttribute('aria-setsize')) *
+                row.getBoundingClientRect().height,
+          ) < 1
+        );
+      });
       const height = await listHeight();
       const focus = await focusPath();
       const position = await scroll();
