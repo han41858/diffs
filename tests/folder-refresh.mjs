@@ -17,6 +17,7 @@ import {
 } from './shortcuts.mjs';
 import {
   testFilterPublication,
+  testModifiedFilters,
   testStructureFilter,
   testFolderSorting,
 } from './folder-filter.mjs';
@@ -1399,6 +1400,7 @@ export async function testFolderRefresh(browser) {
       await assertSpace('여유 공간: 4 GiB', '여유 공간: 5 GiB');
       await page.evaluate(() => (window.folderRefreshMock.delaySpace = false));
       await testStructureFilter(page, respond, file, dir, nextRoots);
+      await testModifiedFilters(page, respond, dir, nextRoots);
 
       if (platform === 'Win32') {
         await page.reload();

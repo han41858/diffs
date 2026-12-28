@@ -309,7 +309,7 @@ export async function testFolder(browser, dir) {
     assert.equal(await status.getAttribute('aria-expanded'), 'false');
     await assertStatusIcon(status);
     const { width, height } = await status.boundingBox();
-    assert.deepEqual([width, height], [120, 28]);
+    assert.deepEqual([width, height], [152, 28]);
   }
 
   async function chooseStatus(label) {
@@ -398,6 +398,9 @@ export async function testFolder(browser, dir) {
     '내용 다름',
     '왼쪽에만',
     '오른쪽에만',
+    '왼쪽이 최신',
+    '오른쪽이 최신',
+    '수정 일시 다름',
     '동일',
     '오류',
   ];
@@ -433,7 +436,7 @@ export async function testFolder(browser, dir) {
       const button = await boxOf(status);
       const triggerIcon = await boxOf(statusIcon(status));
       const menu = await boxOf(statusMenu);
-      expectAligned(button.width, 120);
+      expectAligned(button.width, 152);
       expectAligned(button.height, 28);
       expectAligned(middleY(triggerIcon), middleY(button));
       assert.ok(menu.x >= 0 && menu.x + menu.width <= width);
