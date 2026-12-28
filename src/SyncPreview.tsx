@@ -13,6 +13,7 @@ import {
   mirrorSource,
   otherSide,
   syncActions,
+  type SyncEntry,
   type SyncMode,
   type SyncSide,
   type SyncSnapshot,
@@ -35,19 +36,61 @@ type Preview = {
   snapshot: SyncSnapshot;
   roots: [string, string];
   shared: boolean;
+  baseline: string | null;
 };
+
+export type SyncApprovalHandler = (
+  baseline: string,
+  roots: [string, string],
+  entries: readonly SyncEntry[],
+  signal: AbortSignal,
+) => Promise<void>;
+
+type Approve = (
+  entries: readonly SyncEntry[],
+  signal: AbortSignal,
+) => Promise<void>;
 
 export default function SyncPreview({
   disabled,
+  onApprove,
   ...inputs
-}: Preview & { disabled: boolean }) {
+}: Preview & { disabled: boolean; onApprove?: SyncApprovalHandler }) {
   const [preview, open] = useState<Preview>();
   return (
     <>
       <button type="button" disabled={disabled} onClick={() => open(inputs)}>
         동기화 미리보기
       </button>
-      {preview && <PreviewDialog {...preview} close={() => open(undefined)} />}
+      {preview && (
+        <PreviewDialog
+          {...preview}
+          close={() => open(undefined)}
+          approve={
+            onApprove && preview.baseline && !preview.snapshot.scanLimited
+              ? (entries, signal) => {
+                  if (
+                    disabled ||
+                    preview.baseline !== inputs.baseline ||
+                    preview.snapshot.rows !== inputs.snapshot.rows ||
+                    preview.roots.some(
+                      (root, index) => root !== inputs.roots[index],
+                    )
+                  )
+                    throw Error(
+                      '비교 목록이 달라졌습니다. 미리보기를 다시 여세요.',
+                    );
+                  return onApprove(
+                    preview.baseline!,
+                    preview.roots,
+                    entries,
+                    signal,
+                  );
+                }
+              : undefined
+          }
+        />
+      )}
     </>
   );
 }
@@ -57,11 +100,16 @@ function PreviewDialog({
   roots,
   shared,
   close,
-}: Preview & { close: () => void }) {
+  approve,
+}: Preview & { close: () => void; approve?: Approve }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
+  const processing = useRef<AbortController | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
   const [mode, setMode] = useState<SyncMode>('update-right');
   const [requestDelete, setRequestDelete] = useState(false);
+  const [approveDelete, setApproveDelete] = useState(false);
   const [trash, setTrash] = useState<'idle' | 'available' | 'unavailable'>(
     'idle',
   );
@@ -94,7 +142,10 @@ function PreviewDialog({
         : null,
     [snapshot, mode, mirror, requestDelete, unavailable],
   );
-  useLayoutEffect(() => dialog.current?.showModal(), []);
+  useLayoutEffect(() => {
+    dialog.current?.showModal();
+    return () => processing.current?.abort();
+  }, []);
   useEffect(() => {
     if (!draft || !mirror) return;
     const paths = draft.entries
@@ -117,16 +168,54 @@ function PreviewDialog({
   const plan = draft && trash === 'available' ? draft : safePlan;
   const checking = draft && draft.totals.delete.count > 0 && trash === 'idle';
   const pages = Math.max(1, Math.ceil(plan.entries.length / pageSize));
+  const deleting = plan.totals.delete.count > 0;
+  const canApprove =
+    !!approve &&
+    !saving &&
+    !checking &&
+    (!deleting || approveDelete) &&
+    plan.totals.create.count +
+      plan.totals.overwrite.count +
+      plan.totals.delete.count >
+      0;
+
+  function dismiss() {
+    processing.current?.abort();
+    dialog.current?.close();
+  }
+
+  async function submit() {
+    if (!approve || !canApprove || processing.current) return;
+    const controller = new AbortController();
+    processing.current = controller;
+    setSaving(true);
+    setError('');
+    try {
+      await approve(plan.entries, controller.signal);
+      if (!controller.signal.aborted) dialog.current?.close();
+    } catch (reason) {
+      if (!controller.signal.aborted) setError(String(reason));
+    } finally {
+      processing.current = null;
+      if (!controller.signal.aborted) setSaving(false);
+    }
+  }
 
   return (
     <dialog
       ref={dialog}
       className="copy-dialog"
       aria-labelledby={title}
+      onCancel={() => processing.current?.abort()}
       onClose={close}
     >
       <h2 id={title}>폴더 동기화 미리보기</h2>
-      <p>비교 스냅샷 기준 · 파일을 변경하거나 대기열에 등록하지 않습니다.</p>
+      <p>
+        {approve
+          ? '승인하면 표시한 생성·덮어쓰기와 별도로 승인한 삭제만 순차 실행합니다.'
+          : '비교 스냅샷 기준 · 파일을 변경하거나 대기열에 등록하지 않습니다.'}
+      </p>
+      {error && <p role="alert">{error}</p>}
       <p>
         왼쪽: <bdi>{roots[0]}</bdi>
         <br />
@@ -136,9 +225,11 @@ function PreviewDialog({
         동기화 방향{' '}
         <select
           value={mode}
+          disabled={saving}
           onChange={(event) => {
             setMode(event.currentTarget.value as SyncMode);
             setRequestDelete(false);
+            setApproveDelete(false);
             setTrash('idle');
             setPage(0);
           }}
@@ -156,8 +247,12 @@ function PreviewDialog({
             <input
               type="checkbox"
               checked={requestDelete && trash !== 'unavailable'}
-              disabled={Boolean(unavailable) || trash === 'unavailable'}
+              disabled={
+                saving || Boolean(unavailable) || trash === 'unavailable'
+              }
               onChange={(event) => {
+                setApproveDelete(false);
+                setPage(0);
                 setTrash('idle');
                 setRequestDelete(event.currentTarget.checked);
               }}
@@ -253,7 +348,29 @@ function PreviewDialog({
             </button>
           </>
         )}
-        <button type="button" onClick={() => dialog.current?.close()}>
+        {approve && deleting && (
+          <label>
+            <input
+              type="checkbox"
+              checked={approveDelete}
+              disabled={saving}
+              onChange={(event) =>
+                setApproveDelete(event.currentTarget.checked)
+              }
+            />{' '}
+            표시한 삭제 후보를 휴지통으로 이동하는 데 동의합니다
+          </label>
+        )}
+        {approve && (
+          <button
+            type="button"
+            disabled={!canApprove}
+            onClick={() => void submit()}
+          >
+            {saving ? '승인 범위 확인 중…' : '계획 승인 및 실행'}
+          </button>
+        )}
+        <button type="button" onClick={dismiss}>
           닫기
         </button>
       </footer>

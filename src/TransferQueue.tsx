@@ -6,6 +6,7 @@ export type WaitingTransfer = {
   to: string;
   paths: string[];
   reason?: string;
+  sync?: 'copy' | 'trash';
 };
 
 export default function TransferQueue({
@@ -57,10 +58,11 @@ export default function TransferQueue({
       </div>
       <ol aria-label="전송 대기 순서">
         {jobs.map(
-          ({ key, action, destination, from, to, paths, reason }, i) => {
-            const label = `${i + 1}. ${destination}으로 ${action}`;
+          ({ key, action, destination, from, to, paths, reason, sync }, i) => {
+            const trash = sync === 'trash';
+            const label = `${i + 1}. ${trash ? `${destination} 항목을 휴지통으로 이동` : `${destination}으로 ${action}`}`;
             const description = `${paths[0] ?? ''} · ${paths.length}개 항목`;
-            const roots = `${from} → ${to}`;
+            const roots = trash ? `${from} → 휴지통` : `${from} → ${to}`;
             return (
               <li key={key}>
                 <strong>{label}</strong>
@@ -72,8 +74,20 @@ export default function TransferQueue({
                   <bdi>{description}</bdi>
                 </div>
                 <div className="transfer-queue-path" title={roots} tabIndex={0}>
-                  <bdi>{from}</bdi> → <bdi>{to}</bdi>
+                  <bdi>{from}</bdi> → {trash ? '휴지통' : <bdi>{to}</bdi>}
                 </div>
+                {sync && reason && (
+                  <details>
+                    <summary>남은 상대 경로</summary>
+                    <ul>
+                      {paths.map((path) => (
+                        <li key={path}>
+                          <bdi>{path}</bdi>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
                 {reason && <p>{reason}</p>}
                 <div className="transfer-queue-actions">
                   {([-1, 1] as const).map((offset) => {
@@ -81,6 +95,8 @@ export default function TransferQueue({
                     const disabled =
                       needsRecovery ||
                       !neighbor ||
+                      !!sync ||
+                      !!neighbor.sync ||
                       !!reason ||
                       !!neighbor.reason;
                     const direction = offset < 0 ? '위로' : '아래로';
@@ -98,7 +114,7 @@ export default function TransferQueue({
                       </button>
                     );
                   })}
-                  {reason && (
+                  {reason && !sync && (
                     <button
                       type="button"
                       disabled={busy || needsRecovery}

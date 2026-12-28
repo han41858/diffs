@@ -60,7 +60,7 @@ import RenameTools, {
 } from './RenameTools';
 import FolderPath from './FolderPath';
 import ComparisonRow from './ComparisonRow';
-import SyncPreview from './SyncPreview';
+import SyncPreview, { type SyncApprovalHandler } from './SyncPreview';
 import StatusIcon, { comparisonStatus, statusLabels } from './StatusIcon';
 import { PrecisionQueue, viewportRows, type PrecisionView } from './precision';
 import { capacity, spaceLabel } from './TransferProgress';
@@ -1406,6 +1406,7 @@ function Listing({
         : precisionProgress.running && !automaticPaused
           ? '정밀 비교 중'
           : '정밀 비교 중단';
+  const syncApproval = useRef<SyncApprovalHandler>(null);
   const toolbar = (
     <>
       <div
@@ -1450,6 +1451,7 @@ function Listing({
                 swapped={swapped}
                 busy={busy}
                 comparisonBaseline={comparisonBaseline}
+                syncApproval={syncApproval}
                 disabled={commandsBlocked || !comparisonBaseline}
                 clear={() => {
                   anchor.current = null;
@@ -1495,6 +1497,16 @@ function Listing({
         <div className="folder-summary">
           <SyncPreview
             disabled={commandsBlocked || transferring}
+            baseline={comparisonBaseline}
+            onApprove={
+              native
+                ? (...args) => {
+                    const approve = syncApproval.current;
+                    if (!approve) throw Error('동기화를 등록할 수 없습니다.');
+                    return approve(...args);
+                  }
+                : undefined
+            }
             roots={swapped ? [rightRoot, leftRoot] : roots}
             shared={sharedFolder}
             snapshot={{

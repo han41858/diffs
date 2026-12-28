@@ -62,10 +62,18 @@ impl Snapshot {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReviewKind {
+    Normal,
+    Sync,
+    MirrorTrash,
+}
+
 struct Evidence {
     pending: Pending,
     paths: Vec<String>,
     parents: ParentRevisions,
+    kind: ReviewKind,
 }
 
 struct Ticket {
@@ -120,11 +128,40 @@ impl TransferReviews {
         paths: Vec<String>,
         moving: bool,
     ) -> Result<TransferReview, String> {
+        self.prepare_kind(baseline, roots, paths, moving, ReviewKind::Normal)
+    }
+
+    pub fn prepare_sync(
+        &self,
+        baseline: &str,
+        roots: [&Path; 2],
+        paths: Vec<String>,
+        mirror_trash: bool,
+    ) -> Result<TransferReview, String> {
+        let kind = if mirror_trash {
+            ReviewKind::MirrorTrash
+        } else {
+            ReviewKind::Sync
+        };
+        self.prepare_kind(baseline, roots, paths, false, kind)
+    }
+
+    fn prepare_kind(
+        &self,
+        baseline: &str,
+        roots: [&Path; 2],
+        paths: Vec<String>,
+        moving: bool,
+        kind: ReviewKind,
+    ) -> Result<TransferReview, String> {
         let snapshot = self.snapshot()?;
         snapshot.order(baseline, roots)?;
         let (pending, mut files, parents) =
             inspect_plan(&snapshot.pair, roots, paths, moving, None)?;
         let inspected = files.iter().all(|choice| choice.error.is_none());
+        if inspected {
+            check_sync_scope(&snapshot.pair, pending.source, &files, kind)?;
+        }
         let paths = files
             .iter()
             .map(|choice| choice.path.clone())
@@ -134,7 +171,11 @@ impl TransferReviews {
                 .iter()
                 .flat_map(|c| [c.path.as_str(), c.target.as_str()]),
         );
-        let available = crate::available_space(roots[1]).ok();
+        let available = if kind == ReviewKind::MirrorTrash {
+            None
+        } else {
+            crate::available_space(roots[1]).ok()
+        };
 
         // No filesystem work while holding the registry lock. A patch or pair
         // change racing this inspection cannot install a ticket for an old snapshot.
@@ -182,6 +223,7 @@ impl TransferReviews {
                     pending,
                     paths,
                     parents,
+                    kind,
                 }),
                 scope: footprint,
                 overwrite: None,
@@ -209,6 +251,13 @@ impl TransferReviews {
                     .iter()
                     .any(|item| &item.path == key && item.target_revision.is_some())
             })
+            || (ticket.evidence.kind == ReviewKind::Sync
+                && ticket
+                    .evidence
+                    .pending
+                    .items
+                    .iter()
+                    .any(|item| item.target_revision.is_some() && !overwrite.contains(&item.path)))
         {
             return Err(RECHECK.into());
         }
@@ -417,7 +466,7 @@ impl Copies {
     pub(super) fn take_reviewed_plan(
         &mut self,
         overwrite: &HashSet<String>,
-    ) -> Result<(Pending, bool), String> {
+    ) -> Result<(Pending, bool, ReviewKind), String> {
         let id = self.activated.take().ok_or(RECHECK)?;
         let (evidence, approved) = self.reviews.approved(&id, true)?;
         let validated = if approved == *overwrite {
@@ -428,7 +477,11 @@ impl Copies {
         // Cancellation can still win while the read-only validation is running.
         self.reviews.cancel(&id)?;
         let (pending, required, available) = validated?;
-        Ok((pending, available.is_some_and(|bytes| bytes < required)))
+        Ok((
+            pending,
+            available.is_some_and(|bytes| bytes < required),
+            evidence.kind,
+        ))
     }
 
     fn validate_review(
@@ -439,18 +492,23 @@ impl Copies {
         let pair = self.pair.as_deref().ok_or(RECHECK)?;
         let source = evidence.pending.source;
         let roots = [&*pair[source].root, &*pair[1 - source].root];
+        let mirror = evidence.kind == ReviewKind::MirrorTrash;
         let (pending, choices, parents) = inspect_plan(
             pair,
             roots,
             evidence.paths.clone(),
             evidence.pending.moving,
-            Some(overwrite),
+            (!mirror).then_some(overwrite),
         )?;
         if let Some(error) = choices.iter().find_map(|choice| choice.error.as_ref()) {
             return Err(format!("{RECHECK} {error}"));
         }
         if pending != evidence.pending || parents != evidence.parents {
             return Err(RECHECK.into());
+        }
+        check_sync_scope(pair, source, &choices, evidence.kind)?;
+        if mirror {
+            return Ok((pending, 0, None));
         }
         let mut writes = pending
             .items
@@ -482,6 +540,62 @@ pub(super) fn checked_roots(pair: &[Side; 2]) -> Result<[Dir; 2], String> {
     #[cfg(unix)]
     super::rename::check_distinct(pair).map_err(describe_error)?;
     Ok(dirs)
+}
+
+fn check_sync_scope(
+    pair: &[Side; 2],
+    source: usize,
+    choices: &[Choice],
+    kind: ReviewKind,
+) -> Result<(), String> {
+    if kind == ReviewKind::Normal {
+        return Ok(());
+    }
+    if choices
+        .iter()
+        .any(|choice| choice.path != choice.target || (choice.directory && choice.exists))
+    {
+        return Err(RECHECK.into());
+    }
+    if kind == ReviewKind::MirrorTrash {
+        return super::trash::verify_mirror(pair, source, choices);
+    }
+    let folders: HashSet<_> = choices
+        .iter()
+        .filter(|choice| choice.directory)
+        .map(|choice| choice.path.as_str())
+        .collect();
+    if choices
+        .iter()
+        .flat_map(|choice| &choice.parents)
+        .any(|parent| !folders.contains(parent.as_str()))
+    {
+        return Err(RECHECK.into());
+    }
+    Ok(())
+}
+
+pub(super) fn mirror_absent(side: &Side, path: &str) -> std::io::Result<()> {
+    use std::io::{self, ErrorKind};
+    if side.entries.contains_key(path) || side.directories.contains_key(path) {
+        return Err(crate::copy::changed_error());
+    }
+    let present = ancestors(path)
+        .take_while(|key| side.directories.contains_key(*key))
+        .count();
+    let (dir, _) = checked_parents(side, path, present).map_err(io::Error::other)?;
+    #[cfg(target_os = "macos")]
+    if !crate::copy::platform::local_move_fs(&dir.0) {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    if present < ancestors(path).count() {
+        return Ok(());
+    }
+    match dir.file(path.rsplit('/').next().unwrap()) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+        Ok(_) => Err(crate::copy::changed_error()),
+    }
 }
 
 fn checked_parents(side: &Side, path: &str, present: usize) -> Result<(Dir, Vec<String>), String> {
@@ -941,6 +1055,55 @@ mod tests {
         assert_eq!(fs::read(b.join("other")).unwrap(), b"changed source");
         assert_eq!(fs::read(a.join("other")).unwrap(), b"changed source");
         assert!(!a.join("done").exists() && !b.join("pause").exists());
+    }
+
+    #[test]
+    fn sync_approval_is_exact_and_late_conflict_stops_later_writes() {
+        let (_tmp, [a, b], state, baseline) = setup();
+        let mut copies = state.lock().unwrap();
+        let reviews = copies.transfer_reviews();
+        let prepare = |paths: &[&str]| {
+            reviews
+                .prepare_sync(
+                    &baseline,
+                    [&a, &b],
+                    paths.iter().map(|path| (*path).into()).collect(),
+                    false,
+                )
+                .unwrap()
+                .id
+                .unwrap()
+        };
+        let cancelled = prepare(&["next"]);
+        assert!(reviews.approve(&cancelled, HashSet::new()).is_err());
+        reviews
+            .approve(&cancelled, HashSet::from(["next".into()]))
+            .unwrap();
+        reviews.cancel(&cancelled).unwrap();
+        assert!(copies.activate_transfer_review(&cancelled).is_err());
+        let ticket = prepare(&["done", "other", "pause"]);
+        reviews.approve(&ticket, HashSet::new()).unwrap();
+        let plan = copies.activate_transfer_review(&ticket).unwrap();
+        let outcomes = copies
+            .execute(plan.id, HashSet::new(), &Control::default(), |progress| {
+                if progress.path == "other" {
+                    fs::write(b.join("other"), b"outside").unwrap();
+                }
+            })
+            .unwrap();
+        assert_eq!(
+            outcomes.iter().map(|item| item.status).collect::<Vec<_>>(),
+            ["copied", "failed", "cancelled"]
+        );
+        assert_eq!(fs::read(b.join("other")).unwrap(), b"outside");
+        assert_eq!(fs::read(b.join("next")).unwrap(), b"old");
+        assert!(!b.join("pause").exists());
+        assert!(
+            !copies
+                .refresh_transfer(plan.id, &a, &b)
+                .unwrap()
+                .recovery_required
+        );
     }
 
     #[test]
