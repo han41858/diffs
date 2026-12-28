@@ -3,21 +3,31 @@ import { useEffect, useRef, useState } from 'react';
 
 export type TransferResult = {
   path: string;
-  status: 'copied' | 'moved' | 'failed' | 'skipped' | 'cancelled' | 'detected';
+  status:
+    | 'copied'
+    | 'moved'
+    | 'trashed'
+    | 'failed'
+    | 'skipped'
+    | 'cancelled'
+    | 'detected';
   error?: string;
   changed?: boolean;
+  published?: boolean;
   policy?: string;
   notes?: string[];
 };
 export type TransferReport = {
-  operation: '복사' | '이동';
+  operation: '복사' | '이동' | '휴지통 이동';
   results: TransferResult[];
+  keep?: boolean;
 };
 
 const labels = {
   detected: '파일 변경 감지',
   copied: '성공',
   moved: '성공',
+  trashed: '성공',
   skipped: '건너뜀',
   failed: '실패',
   cancelled: '취소',
@@ -59,7 +69,8 @@ export default function TransferNotice({
   }
 
   useEffect(() => {
-    if (!allSucceeded || hovered || focused || detailsOpen) return;
+    if (!allSucceeded || report?.keep || hovered || focused || detailsOpen)
+      return;
     const timer = window.setTimeout(dismiss, 5000);
     return () => window.clearTimeout(timer);
   }, [report, allSucceeded, hovered, focused, detailsOpen, dismiss]);

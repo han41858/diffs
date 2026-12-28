@@ -5,6 +5,7 @@ import {
   assertReadOnlyFind,
   testSelectedLines,
   testTextNormalization,
+  testTextCommentRule,
   testTextFind,
   testTextInline,
 } from './text.mjs';
@@ -672,6 +673,7 @@ export async function testNativeDropPairs(browser, images) {
     await testSelectedLines(page, drop);
     await testTextNormalization(page, drop);
     await testTextInline(page, drop);
+    await testTextCommentRule(page, drop);
 
     const trigger = zones.nth(0).locator('.zone-trigger');
     const choose = async (path, key) => {

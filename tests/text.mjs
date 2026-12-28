@@ -514,6 +514,101 @@ export async function testTextInline(page, drop) {
   await page.getByRole('button', { name: '뒤로 가기', exact: true }).click();
 }
 
+export async function testTextCommentRule(page, drop) {
+  const rule = page.getByRole('checkbox', { name: 'JSONC 주석 무시' });
+  const comments = page.getByRole('button', { name: '주석 차이 보기' });
+  const same = page.getByText('옵션 적용 후 동일', { exact: true });
+  const picker = page.getByLabel('반영할 변경 블록');
+  const left = textPanes(page).nth(0).locator('.view-line');
+  const back = page.getByRole('button', { name: '뒤로 가기', exact: true });
+
+  async function open(roots, values) {
+    await page.evaluate(
+      ([roots, values]) => {
+        window.blockText = Object.fromEntries(
+          roots.map((root, i) => [root, values[i]]),
+        );
+        window.savedText = undefined;
+      },
+      [roots, values],
+    );
+    await drop(0, roots);
+    await page.getByText('Text Compare', { exact: true }).waitFor();
+    await picker.waitFor();
+  }
+
+  const roots = ['/sample/config-left.JSONC', '/sample/config-right.jsonc'];
+  const body = [
+    '{',
+    '  // standalone note',
+    '  "url": "https://example.invalid/left/*literal*/", // left note',
+    String.raw`  "label": "escaped \" // literal",`,
+    '  /* block note',
+    '     left tail */',
+    '  "enabled": true',
+    '}',
+  ].join('\n');
+  const commentChange = body
+    .replace('  // standalone note\n', '')
+    .replace('left note', 'right note')
+    .replace('left tail', 'right tail');
+
+  await open(roots, [body, commentChange]);
+  assert.equal(await rule.isChecked(), false);
+  await rule.check();
+  await same.waitFor();
+  await left
+    .filter({ hasText: 'https://example.invalid/left/*literal*/' })
+    .waitFor();
+  await left
+    .filter({ hasText: 'escaped' })
+    .filter({ hasText: '// literal' })
+    .waitFor();
+  await comments.click();
+  await left.filter({ hasText: '// left note' }).waitFor();
+  await left.filter({ hasText: 'left tail */' }).waitFor();
+  await left.filter({ hasText: '// standalone note' }).waitFor();
+  assert.equal(await left.filter({ hasText: '// literal' }).count(), 0);
+  assert.equal(await picker.count(), 0);
+  await rule.uncheck();
+  await picker.waitFor();
+  await left
+    .filter({ hasText: 'https://example.invalid/left/*literal*/' })
+    .waitFor();
+  await back.click();
+
+  const mixed = commentChange.replace('/left/*literal*/', '/right/*literal*/');
+  await open(roots, [body, mixed]);
+  await rule.check();
+  await picker
+    .locator('option')
+    .filter({ hasText: /왼쪽 3줄 \/ 오른쪽 2줄/ })
+    .waitFor({ state: 'attached' });
+  assert.equal(await picker.locator('option').count(), 1);
+  assert.equal(await left.filter({ hasText: '// left note' }).count(), 0);
+  await comments.click();
+  await left.filter({ hasText: '// left note' }).waitFor();
+  assert.equal(await left.filter({ hasText: 'https://' }).count(), 0);
+  await page.getByRole('button', { name: '원문 편집', exact: true }).click();
+  await left
+    .filter({ hasText: 'https://example.invalid/left/*literal*/' })
+    .filter({ hasText: '// left note' })
+    .waitFor();
+  for (const side of ['왼쪽', '오른쪽']) {
+    await page
+      .getByRole('status', { name: `${side} 저장 상태` })
+      .getByText('저장됨')
+      .waitFor();
+  }
+  assert.equal(await page.evaluate(() => window.savedText), undefined);
+  await back.click();
+
+  await open([roots[0], '/sample/config-right.txt'], [body, commentChange]);
+  assert.equal(await rule.count(), 0);
+  await left.filter({ hasText: '// left note' }).waitFor();
+  await back.click();
+}
+
 export async function testFileDrops({
   drop,
   page,

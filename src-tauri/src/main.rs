@@ -410,10 +410,21 @@ async fn prepare_transfer_review(
     to: PathBuf,
     paths: Vec<String>,
     moving: Option<bool>,
+    sync: Option<bool>,
+    mirror_trash: Option<bool>,
 ) -> Result<diffs::copy::TransferReview, String> {
     let reviews = reviews.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        reviews.prepare(&baseline, [&from, &to], paths, moving.unwrap_or(false))
+        if sync.unwrap_or(false) {
+            reviews.prepare_sync(
+                &baseline,
+                [&from, &to],
+                paths,
+                mirror_trash.unwrap_or(false),
+            )
+        } else {
+            reviews.prepare(&baseline, [&from, &to], paths, moving.unwrap_or(false))
+        }
     })
     .await
     .map_err(|error| error.to_string())?

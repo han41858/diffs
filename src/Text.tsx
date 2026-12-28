@@ -14,7 +14,7 @@ import {
   type TextNormalization,
 } from './text-blocks';
 import { inlineDecorations } from './text-inline';
-import { textLanguage } from './text-language';
+import { textComparisonRule, textLanguage } from './text-language';
 
 self.MonacoEnvironment = { getWorker: () => new Worker() };
 
@@ -107,13 +107,22 @@ export default function Text({
     letterCase: false,
   });
   const [ignoreLineEndings, setIgnoreLineEndings] = useState(false);
-  const [showOriginal, setShowOriginal] = useState(false);
+  const [ignoreComments, setIgnoreComments] = useState(false);
+  const [comparisonView, setComparisonView] = useState<
+    'normalized' | 'original' | 'comments'
+  >('normalized');
+  const firstRule = textComparisonRule(files[0].name);
+  const commentRule =
+    firstRule === textComparisonRule(files[1].name) ? firstRule : undefined;
+  const activeRule = ignoreComments ? commentRule : undefined;
+  const commentsOnly = Boolean(activeRule) && comparisonView === 'comments';
   const rawView = useRef<{
     side: TextSide;
     state: editor.IDiffEditorViewState | null;
   } | null>(null);
-  const hasNormalization = Object.values(normalization).some(Boolean);
-  const projected = hasNormalization && !showOriginal;
+  const hasNormalization =
+    Boolean(activeRule) || Object.values(normalization).some(Boolean);
+  const projected = hasNormalization && comparisonView !== 'original';
   const endingDifference = useMemo(
     () => firstLineEndingDifference(files[0].value, files[1].value),
     [files],
@@ -134,11 +143,13 @@ export default function Text({
     ? '계산 중…'
     : diffBlocks.blocks.length
       ? `${selectedBlock + 1} / ${diffBlocks.blocks.length}`
-      : showEndingDifference
-        ? '본문 동일'
-        : projected
-          ? '옵션 적용 후 동일'
-          : '텍스트 동일';
+      : commentsOnly
+        ? '주석 내용 동일'
+        : showEndingDifference
+          ? '본문 동일'
+          : projected
+            ? '옵션 적용 후 동일'
+            : '텍스트 동일';
   const searchSide = activeSide ?? rightSide;
 
   function activePane() {
@@ -222,12 +233,21 @@ export default function Text({
     const originalPane = view.getOriginalEditor();
     const modifiedPane = view.getModifiedEditor();
     const canEdit = (side: 'original' | 'modified') =>
-      native && !files[side === 'original' ? leftSide : rightSide].readOnly;
+      native &&
+      !commentsOnly &&
+      !files[side === 'original' ? leftSide : rightSide].readOnly;
+    const commentProjection = activeRule
+      ? { createScanner: activeRule, only: commentsOnly }
+      : undefined;
     function preview(raw: editor.ITextModel) {
-      let projection = projectLines(raw, normalization);
-      const model = editor.createModel(projection.value, raw.getLanguageId());
+      const project = () => projectLines(raw, normalization, commentProjection);
+      let projection = project();
+      const model = editor.createModel(
+        projection.value,
+        commentsOnly ? 'plaintext' : raw.getLanguageId(),
+      );
       const refresh = raw.onDidChangeContent(() => {
-        projection = projectLines(raw, normalization);
+        projection = project();
         model.setValue(projection.value);
       });
       return {
@@ -363,7 +383,7 @@ export default function Text({
         }
         update();
       },
-      native ? setSelectedLines : undefined,
+      native && !commentsOnly ? setSelectedLines : undefined,
       source,
       canEdit,
       previews ? (side) => previews[side].lines() : undefined,
@@ -390,6 +410,8 @@ export default function Text({
     normalization,
     hasNormalization,
     projected,
+    activeRule,
+    commentsOnly,
     reportDirty,
   ]);
 
@@ -541,7 +563,7 @@ export default function Text({
                   ...previous,
                   [option]: checked,
                 }));
-                setShowOriginal(false);
+                setComparisonView('normalized');
               }}
             />{' '}
             {label}
@@ -555,12 +577,45 @@ export default function Text({
           />{' '}
           줄바꿈 형식 무시
         </label>
+        {commentRule && (
+          <label>
+            <input
+              type="checkbox"
+              checked={ignoreComments}
+              onChange={(event) => {
+                setIgnoreComments(event.target.checked);
+                setComparisonView('normalized');
+              }}
+            />{' '}
+            JSONC 주석 무시
+          </label>
+        )}
+        {activeRule && (
+          <button
+            type="button"
+            aria-pressed={commentsOnly}
+            onClick={() =>
+              setComparisonView(commentsOnly ? 'normalized' : 'comments')
+            }
+          >
+            주석 차이 보기
+          </button>
+        )}
         {hasNormalization && (
           <>
             <span>
-              {projected ? '정규화 미리보기 · 원문 줄 번호' : '원문 표시 중'}
+              {commentsOnly
+                ? '주석만 비교 · 원문 줄 번호'
+                : projected
+                  ? '정규화 미리보기 · 원문 줄 번호'
+                  : '원문 표시 중'}
             </span>
-            <button type="button" onClick={() => setShowOriginal(projected)}>
+            <button
+              type="button"
+              onClick={() =>
+                setComparisonView(projected ? 'original' : 'normalized')
+              }
+            >
               {projected
                 ? native
                   ? '원문 편집'
@@ -577,7 +632,7 @@ export default function Text({
           {swapped ? endingDifference.left : endingDifference.right}
         </div>
       )}
-      {native && diffBlocks && selectedBlock >= 0 && (
+      {native && !commentsOnly && diffBlocks && selectedBlock >= 0 && (
         <div
           className="tools text-block-actions"
           role="group"
@@ -627,7 +682,7 @@ export default function Text({
           })}
         </div>
       )}
-      {native && (
+      {native && !commentsOnly && (
         <div className="tools" role="group" aria-label="선택 줄 반영">
           <button
             type="button"

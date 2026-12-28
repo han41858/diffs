@@ -211,8 +211,8 @@ export function inlineDecorations(
         range: new Range(line, start + 1, line, end + 1),
         options:
           start === end
-            ? { description: className, beforeContentClassName: className }
-            : { description: className, inlineClassName: className },
+            ? { beforeContentClassName: className }
+            : { inlineClassName: className },
       });
     };
     const previous = [0, 0];

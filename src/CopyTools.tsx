@@ -18,11 +18,14 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import {
   useCallback,
   useId,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
+  type Ref,
 } from 'react';
+import type { SyncApprovalHandler } from './SyncPreview';
 import type { MenuCommand } from './EntryMenu';
 import { createPortal } from 'react-dom';
 import { FolderInput, FolderOutput } from 'lucide-react';
@@ -67,6 +70,7 @@ type Execution =
       id: number;
       count: number;
       moving: boolean;
+      trash: boolean;
       includesFolders: boolean;
       paused: boolean;
       estimate?: string;
@@ -121,6 +125,7 @@ export default function CopyTools({
   swapped,
   busy,
   comparisonBaseline,
+  syncApproval,
   clear,
   refresh,
   refreshComparison,
@@ -141,6 +146,7 @@ export default function CopyTools({
   swapped: boolean;
   busy: boolean;
   comparisonBaseline: string | null;
+  syncApproval: Ref<SyncApprovalHandler>;
   clear: () => void;
   refresh: (id: number, uncertain?: boolean) => Promise<boolean>;
   refreshComparison: (baseline: string) => Promise<boolean>;
@@ -370,13 +376,166 @@ export default function CopyTools({
     setSaving(false);
   }
 
+  const registerSync: SyncApprovalHandler = async (
+    baseline,
+    displayed,
+    entries,
+    signal,
+  ) => {
+    const currentRoots = swapped ? [roots[1], roots[0]] : roots;
+    if (
+      signal.aborted ||
+      disabled ||
+      busy ||
+      requestGate.current ||
+      runner.current ||
+      locked.current ||
+      needsRecovery ||
+      baseline !== comparisonBaseline ||
+      displayed.some((root, index) => root !== currentRoots[index])
+    )
+      throw Error('동기화 범위를 다시 확인하세요.');
+
+    requestGate.current = true;
+    onPrepareChange(true);
+    const tickets: string[] = [];
+    const batch: Job[] = [];
+    const directions = [
+      ['left', 'copy'],
+      ['right', 'copy'],
+      ['left', 'trash'],
+      ['right', 'trash'],
+    ] as const;
+    try {
+      for (const [side, sync] of directions) {
+        const mirrorTrash = sync === 'trash';
+        const group = entries.filter((entry) =>
+          mirrorTrash
+            ? entry.action === 'delete' && entry.target === side
+            : (entry.action === 'create' || entry.action === 'overwrite') &&
+              entry.from === side,
+        );
+        if (!group.length) continue;
+        const paths = group.map((entry) => entry.path);
+        const expected = new Map(group.map((entry) => [entry.path, entry]));
+        const fromIndex = side === 'left' ? 0 : 1;
+        const [from, to] = [displayed[fromIndex], displayed[1 - fromIndex]];
+        const plan = await invoke<Review>('prepare_transfer_review', {
+          baseline,
+          from,
+          to,
+          paths,
+          sync: true,
+          mirrorTrash,
+        });
+        if (typeof plan.id === 'string') tickets.push(plan.id);
+        if (signal.aborted) return;
+        if (
+          typeof plan.id !== 'string' ||
+          plan.reason ||
+          plan.files.length !== group.length ||
+          new Set(plan.files.map((file) => file.path)).size !== group.length ||
+          plan.files.some((file) => {
+            const entry = expected.get(file.path);
+            return (
+              !entry ||
+              !!file.error ||
+              !!file.changed ||
+              file.target !== entry.path ||
+              !!file.directory !== entry.folder ||
+              file.exists !== (entry.action === 'overwrite') ||
+              file.size !== entry.bytes
+            );
+          })
+        )
+          throw Error(
+            '미리 본 범위와 검토 결과가 다릅니다. 목록을 갱신하고 다시 확인하세요.',
+          );
+        const approved = group
+          .filter((entry) => entry.action === 'overwrite')
+          .map((entry) => entry.path);
+        const total = mirrorTrash
+          ? 0
+          : plan.files.reduce((sum, file) => sum + file.size, 0);
+        if (plan.available != null && total > plan.available)
+          throw Error('대상의 여유 공간이 부족합니다.');
+        await invoke('approve_transfer_review', {
+          id: plan.id,
+          overwrite: approved,
+        });
+        if (signal.aborted) return;
+        batch.push({
+          key: ++nextKey.current,
+          action: '복사',
+          sync,
+          destination: (mirrorTrash ? fromIndex === 0 : fromIndex === 1)
+            ? '왼쪽'
+            : '오른쪽',
+          from,
+          to,
+          paths,
+          baseline,
+          plan,
+          approved,
+          total,
+          available: plan.available,
+          count: paths.length,
+          includesFolders: group.some((entry) => entry.folder),
+          reviewed: true,
+          recursive: true,
+          filtering,
+          selected: paths,
+        });
+      }
+      if (!batch.length) return;
+      locked.current = true;
+      onTransferChange(true);
+      setJobs(batch);
+      tickets.length = 0;
+    } finally {
+      for (const id of tickets) releaseReview(id);
+      requestGate.current = false;
+      onPrepareChange(false);
+    }
+  };
+  useImperativeHandle(syncApproval, () => registerSync);
+
+  function stopSync(job: Job, paths: string[], error?: string) {
+    const recheck =
+      '남은 동기화 범위를 확인하세요. 다시 실행하려면 이 대기 작업을 제거하고 새 계획을 승인하세요.';
+    const remaining = new Set(paths);
+    for (const item of jobs) if (item.sync) releaseReview(item.plan.id);
+    setJobs((items) => {
+      const waiting = items.map((item) =>
+        item.sync
+          ? { ...item, reason: recheck, plan: { ...item.plan, id: null } }
+          : item,
+      );
+      if (!paths.length) return waiting;
+      return [
+        {
+          ...job,
+          paths,
+          approved: job.approved.filter((path) => remaining.has(path)),
+          plan: {
+            id: null,
+            files: job.plan.files.filter((file) => remaining.has(file.path)),
+          },
+          reason: error ? `${error} ${recheck}` : recheck,
+        },
+        ...waiting,
+      ];
+    });
+    setPaused(recheck);
+  }
+
   async function runJob(job: Job, baseline: string) {
     setExecution({ phase: 'preparing' });
     let id: number;
     try {
       if (typeof job.plan.id === 'number') {
         id = job.plan.id;
-        setReports([]);
+        setReports((items) => items.filter((item) => item.keep));
       } else {
         const activated = await invoke<{
           id: number;
@@ -400,7 +559,13 @@ export default function CopyTools({
     } catch (error) {
       releaseReview(job.plan.id);
       setExecution(undefined);
-      setJobs((items) => [{ ...job, reason: String(error) }, ...items]);
+      if (job.sync) {
+        stopSync(job, job.paths, String(error));
+        recoveryBaseline.current = baseline;
+        setRecovery({ baseline });
+      } else {
+        setJobs((items) => [{ ...job, reason: String(error) }, ...items]);
+      }
       return;
     }
 
@@ -419,6 +584,7 @@ export default function CopyTools({
       total: job.total,
       count: job.count,
       moving,
+      trash: job.sync === 'trash',
       includesFolders: job.includesFolders,
       paused: false,
       onControl(change) {
@@ -493,11 +659,20 @@ export default function CopyTools({
     } finally {
       receiving = false;
     }
-    const report = { operation: job.action, results };
+    const report: TransferReport = {
+      operation: job.sync === 'trash' ? '휴지통 이동' : job.action,
+      results,
+      keep: !!job.sync,
+    };
     const failed = results.some((item) => item.status === 'failed');
     const stopped =
       failed ||
-      results.some((item) => item.status === 'cancelled' || item.changed);
+      results.some(
+        (item) =>
+          item.status === 'cancelled' ||
+          item.changed ||
+          (job.sync && item.status === 'skipped'),
+      );
     setReports((items) => [...items, report]);
     if (
       transferSlot?.querySelector('.transfer')?.contains(document.activeElement)
@@ -516,11 +691,23 @@ export default function CopyTools({
         : current,
     );
     const refreshed = await refresh(id, uncertain).catch(() => false);
+    if (job.sync && (stopped || !refreshed || uncertain)) {
+      const remaining = results.filter(
+        (item) =>
+          !item.published &&
+          item.status !== 'copied' &&
+          item.status !== 'trashed',
+      );
+      stopSync(
+        job,
+        remaining.map((item) => item.path),
+      );
+    }
     if (!refreshed || uncertain) {
       recoveryBaseline.current = baseline;
       setRecovery({ baseline });
-      setPaused(undefined);
-    } else if (stopped) {
+      if (!job.sync) setPaused(undefined);
+    } else if (stopped && !job.sync) {
       setPaused(
         '이전 전송이 실패했거나 취소되었습니다. 결과를 확인한 뒤 대기열을 계속하세요.',
       );
@@ -532,7 +719,9 @@ export default function CopyTools({
     releaseReview(plan?.id);
     const stale = new Set(
       jobs.filter(
-        (job) => job.plan.id !== null || job.reason !== reviewAfterRecovery,
+        (job) =>
+          !job.sync &&
+          (job.plan.id !== null || job.reason !== reviewAfterRecovery),
       ),
     );
     if (!stale.size) return;
@@ -638,7 +827,15 @@ export default function CopyTools({
   const blocked = disabled || busy || !!request;
   const selectedCount = selection.paths.size;
   const cannotTransfer =
-    blocked || needsRecovery || !selectedCount || !targets.length;
+    blocked ||
+    needsRecovery ||
+    jobs.some((job) => job.sync) ||
+    (running &&
+      !!execution &&
+      execution.phase === 'active' &&
+      execution.trash) ||
+    !selectedCount ||
+    !targets.length;
   function open(next: Request) {
     requestGate.current = true;
     onPrepareChange(true);

@@ -61,6 +61,76 @@ fn open_folder(side: &Side, key: &str) -> io::Result<Dir> {
     Ok(dir)
 }
 
+fn mirror_targets(
+    pair: &[Side; 2],
+    source: usize,
+    choices: &[super::Choice],
+) -> io::Result<Vec<(String, bool)>> {
+    check_roots(pair)?;
+    let side = &pair[source];
+    let approved: HashSet<_> = choices.iter().map(|item| item.path.as_str()).collect();
+    let mut targets = Vec::with_capacity(choices.len());
+    for item in choices {
+        if item.exists || item.changed || item.error.is_some() || item.path != item.target {
+            return Err(changed_error());
+        }
+        validate(&side.root, &item.path)?;
+        super::review::mirror_absent(&pair[1 - source], &item.path)?;
+        let (parent, name) = item.path.rsplit_once('/').unwrap_or(("", &item.path));
+        let dir = if parent.is_empty() {
+            Dir::root(&side.root)?
+        } else {
+            open_folder(side, parent)?
+        };
+        let expected = (if item.directory {
+            &side.directories
+        } else {
+            &side.entries
+        })
+        .get(&item.path)
+        .and_then(Option::as_deref)
+        .ok_or_else(changed_error)?;
+        dir.check_rename_source(name, item.directory, expected)?;
+        dir.check_remove_access(name, item.directory)?;
+        if item.directory {
+            for child in fs::read_dir(side.root.join(&item.path))? {
+                let name = child?
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| changed_error())?;
+                if !approved.contains(format!("{}/{name}", item.path).as_str()) {
+                    return Err(changed_error());
+                }
+            }
+        }
+        targets.push((item.path.clone(), item.directory));
+    }
+    Ok(targets)
+}
+
+pub(super) fn verify_mirror(
+    pair: &[Side; 2],
+    source: usize,
+    choices: &[super::Choice],
+) -> Result<(), String> {
+    let targets = mirror_targets(pair, source, choices).map_err(|error| error.to_string())?;
+    #[cfg(feature = "native-trash")]
+    if crate::copy::recycle::preview_available([&pair[0].root, &pair[1].root], source, &targets) {
+        return Ok(());
+    }
+    #[cfg(not(feature = "native-trash"))]
+    let _ = targets;
+    Err("로컬 휴지통 지원을 확인할 수 없습니다.".into())
+}
+
+#[cfg(feature = "native-trash")]
+use crate::copy::recycle::send as send_to_trash;
+
+#[cfg(not(feature = "native-trash"))]
+fn send_to_trash(_: &Path, _: &str, _: bool, _: &str) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 impl Copies {
     pub fn prepare_trash(
         &mut self,
@@ -110,18 +180,63 @@ impl Copies {
     }
 
     pub fn execute_trash(&mut self, serial: u32) -> Result<Vec<TrashResult>, String> {
-        #[cfg(feature = "native-trash")]
-        let send = crate::copy::recycle::send;
-        #[cfg(not(feature = "native-trash"))]
-        let send = |_: &Path, _: &str, _: bool, _: &str| Err(io::ErrorKind::Unsupported.into());
-        self.trash_with(serial, send)
+        self.trash_with(serial, send_to_trash)
+    }
+
+    pub(super) fn execute_mirror_trash(
+        &mut self,
+        serial: u32,
+        pending: super::Pending,
+        transfer: &mut crate::transfer::Transfer<impl FnMut(crate::transfer::Progress)>,
+    ) -> Result<Vec<super::Outcome>, String> {
+        let items = pending
+            .items
+            .iter()
+            .map(|item| TrashEntry {
+                path: item.path.clone(),
+                directory: false,
+            })
+            .chain(pending.folders.iter().map(|item| TrashEntry {
+                path: item.path.clone(),
+                directory: true,
+            }))
+            .collect();
+        self.trash = Some(Approval {
+            source: pending.source,
+            items,
+        });
+        self.trash_with_control(serial, send_to_trash, Some(transfer))
+            .map(|results| {
+                results
+                    .into_iter()
+                    .map(|result| {
+                        let mut item = super::Outcome::new(&result.path, &result.path);
+                        item.status = result.status;
+                        item.published = result.status == "trashed";
+                        if !result.message.is_empty() {
+                            item.error = Some(result.message);
+                        }
+                        item
+                    })
+                    .collect()
+            })
     }
 
     fn trash_with(
         &mut self,
         serial: u32,
-        mut send: impl FnMut(&Path, &str, bool, &str) -> io::Result<()>,
+        send: impl FnMut(&Path, &str, bool, &str) -> io::Result<()>,
     ) -> Result<Vec<TrashResult>, String> {
+        self.trash_with_control::<fn(crate::transfer::Progress)>(serial, send, None)
+    }
+
+    fn trash_with_control<F: FnMut(crate::transfer::Progress)>(
+        &mut self,
+        serial: u32,
+        mut send: impl FnMut(&Path, &str, bool, &str) -> io::Result<()>,
+        mut transfer: Option<&mut crate::transfer::Transfer<F>>,
+    ) -> Result<Vec<TrashResult>, String> {
+        let strict = transfer.is_some();
         let stale = "만료된 삭제 요청입니다. 다시 확인하세요.";
         if serial != self.serial {
             return Err(stale.into());
@@ -130,7 +245,9 @@ impl Copies {
         let pair = self.pair.as_ref().ok_or(stale)?;
         check_roots(pair).map_err(|e| e.to_string())?;
         let side = &pair[source];
-        self.comparisons.interrupt_for_transfer()?;
+        if !strict {
+            self.comparisons.interrupt_for_transfer()?;
+        }
         // Validate every ancestor before any child move changes its timestamps.
         let mut folders = std::collections::HashMap::new();
         for entry in &items {
@@ -148,10 +265,25 @@ impl Copies {
         items.sort_by_key(|e| std::cmp::Reverse(e.path.matches('/').count()));
         let mut retained = HashSet::<String>::new();
         let mut results = Vec::new();
+        let mut stopped = false;
         for item in items {
             let path = item.path;
+            if stopped {
+                results.push(TrashResult {
+                    path,
+                    status: "cancelled",
+                    message: String::new(),
+                });
+                continue;
+            }
             self.affected.insert(path.clone());
             let result = (|| -> io::Result<bool> {
+                if let Some(transfer) = transfer.as_deref_mut() {
+                    transfer.checkpoint()?;
+                    transfer.begin(&path);
+                    transfer.checkpoint()?;
+                    super::review::mirror_absent(&pair[1 - source], &path)?;
+                }
                 if item.directory && retained.contains(&path) {
                     return Ok(false);
                 }
@@ -181,15 +313,23 @@ impl Copies {
                     side.entries.get(&path).and_then(Option::as_ref)
                 }
                 .ok_or_else(changed_error)?;
+                if let Some(transfer) = transfer.as_deref_mut() {
+                    transfer.checkpoint()?;
+                    super::review::mirror_absent(&pair[1 - source], &path)?;
+                }
                 send(&side.root, &path, item.directory, rev)?;
                 Ok(true)
             })();
             if !matches!(result, Ok(true)) {
                 retained.extend(ancestors(&path).map(str::to_owned));
+                stopped = strict;
             }
             let (status, message) = match result {
                 Ok(true) => ("trashed", String::new()),
                 Ok(false) => ("skipped", "남은 항목이 있어 폴더를 유지했습니다.".into()),
+                Err(e) if strict && e.kind() == io::ErrorKind::Interrupted => {
+                    ("cancelled", String::new())
+                }
                 Err(e) => ("failed", e.to_string()),
             };
             results.push(TrashResult {
@@ -291,6 +431,31 @@ mod tests {
         let result = copies.trash_with(plan.id, |_, _, _, _| panic!("unexpected deletion"));
         assert!(result.err().unwrap().contains("휴지통"));
         assert_eq!(fs::read(a.join("item")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn mirror_requires_absence_and_never_includes_unapproved_descendants() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let a = root.join("a");
+        let b = root.join("b");
+        fs::create_dir(&a).unwrap();
+        fs::create_dir_all(b.join("folder")).unwrap();
+        fs::write(b.join("folder/keep"), b"outside scope").unwrap();
+        fs::write(b.join("only"), b"candidate").unwrap();
+        let mut copies = Copies::default();
+        copies.compare(&a, &b).unwrap();
+        let pair = copies.pair.as_deref().unwrap();
+        let (_, folder) = Copies::draft(pair, &b, &a, vec!["folder".into()], false).unwrap();
+        assert!(mirror_targets(pair, 1, &folder).is_err());
+        let (_, file) = Copies::draft(pair, &b, &a, vec!["only".into()], false).unwrap();
+        assert_eq!(
+            mirror_targets(pair, 1, &file).unwrap(),
+            [("only".into(), false)]
+        );
+        fs::write(a.join("only"), b"new counterpart").unwrap();
+        assert!(mirror_targets(pair, 1, &file).is_err());
+        assert_eq!(fs::read(b.join("only")).unwrap(), b"candidate");
     }
 
     #[test]
