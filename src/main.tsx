@@ -20,7 +20,7 @@ import { listen } from '@tauri-apps/api/event';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { ChevronDown, ArrowLeft, X } from 'lucide-react';
+import { ChevronDown, ArrowLeft, FolderSearch, X } from 'lucide-react';
 import {
   cancelComparison,
   fileName,
@@ -382,6 +382,7 @@ const comparisonLabels: Record<FolderSettings['comparison'], string> = {
 function Listing({
   roots,
   comparisonBaseline,
+  scanLimited,
   rows,
   partial,
   failedPaths,
@@ -411,6 +412,7 @@ function Listing({
 }: {
   roots: [string, string];
   comparisonBaseline: string | null;
+  scanLimited: boolean;
   rows: Row[];
   sharedFolder: boolean;
   partial: boolean;
@@ -1193,10 +1195,13 @@ function Listing({
       return;
     setElapsed({ startedAt, seconds: (performance.now() - startedAt) / 1000 });
   }, [startedAt, counts.remaining, elapsed]);
+  const scopePrefix = scanLimited ? '탐색 범위 내 ' : '';
   const outcome = errors
     ? `비교 오류 · ${errors}개 경로`
     : !rows.length
-      ? '두 폴더에 비교할 항목이 없습니다.'
+      ? scanLimited
+        ? '탐색한 범위에 비교할 항목이 없습니다.'
+        : '두 폴더에 비교할 항목이 없습니다.'
       : `차이 ${differences}개 · ${(elapsed?.seconds ?? 0).toFixed(1)}초 소요`;
   const precisionLabel = !matchesPath
     ? '정밀 비교 대기 · glob 패턴 오류'
@@ -1207,7 +1212,7 @@ function Listing({
           : '범위 내 정밀 비교 대상 없음'
         : errors
           ? outcome
-          : `정밀 비교 완료 · ${outcome}`
+          : `${scopePrefix}정밀 비교 완료 · ${outcome}`
       : busy || transferring || preparing
         ? '정밀 비교 대기'
         : precisionProgress.running && !automaticPaused
@@ -1240,7 +1245,7 @@ function Listing({
         {native && (
           <RenameTools
             target={renameTarget}
-            disabled={commandsBlocked || transferring}
+            disabled={commandsBlocked || transferring || !comparisonBaseline}
             rename={rename}
             onPrepareChange={onPrepareChange}
             restoreFocus={restoreListFocus}
@@ -1520,6 +1525,7 @@ function Listing({
         {partial ? null : comparison !== 'automatic' ? (
           <div className="precision-progress">
             <span role="status">
+              {scanLimited && '탐색 범위 내 · '}
               {comparisonLabels[comparison]} · 내용 동일 {counts.sameFiles}개 ·
               내용 다름 {counts.changedFiles}개 · 내용 미판정 {counts.remaining}
               개
@@ -1577,7 +1583,9 @@ function Listing({
           </div>
         ) : (
           <p role="status">
-            {!remaining && rows.length && !errors ? '비교 완료 · ' : ''}
+            {!remaining && rows.length && !errors
+              ? `${scopePrefix}비교 완료 · `
+              : ''}
             {outcome}
           </p>
         )}
@@ -1622,7 +1630,9 @@ function App() {
   const listingRows = rows ?? partialRows;
   const initialWork = useRef<AbortController | null>(null);
   const initialRegistration = useRef<Promise<void> | null>(null);
+  const [scopeChanging, setScopeChanging] = useState(false);
   const stopInitialScan = useCallback(() => {
+    setScopeChanging(false);
     initialWork.current?.abort();
     initialWork.current = null;
     setPartialRows(null);
@@ -1956,12 +1966,17 @@ function App() {
     applyFolderPatch(result.patch, () => {});
   };
 
+  const scopeDialog = useRef<HTMLDialogElement>(null);
+  const [scanScope, setScanScope] = useState<string[]>([]);
+  const [omittedCount, setOmittedCount] = useState(0);
+
   async function run(
     a: Source,
     b: Source,
     path = '',
     refresh?: FolderRefresh & { swapped: boolean },
     replacementSide?: 0 | 1,
+    scopeChange?: string[],
   ) {
     const isPatch = refresh?.transferId !== undefined;
     const recoveryBaseline = refresh?.recoveryBaseline;
@@ -1984,17 +1999,22 @@ function App() {
       return;
     const id = ++generation.current;
     const startedAt = performance.now();
-    const shareRefresh = Boolean(
-      refresh && !isPatch && !recoveryBaseline && (a.share || b.share),
+    const pinnedRefresh = Boolean(
+      refresh &&
+      !isPatch &&
+      !recoveryBaseline &&
+      (a.share || b.share || scanScope.length || scopeChange !== undefined),
     );
     const initial =
-      a.folder && !path && !replacing && (!refresh || shareRefresh)
+      a.folder && !path && !replacing && (!refresh || pinnedRefresh)
         ? new AbortController()
         : null;
     if (initial) {
       initialWork.current = initial;
       setInitialProgress({ id: '', phase: 'started' });
     }
+    setScopeChanging(scopeChange !== undefined);
+    if (scopeChange !== undefined) baseline.current = null;
     if (isPatch || recoveryBaseline) {
       patchLock.current = id;
       updatePrecisionGate();
@@ -2078,13 +2098,13 @@ function App() {
                     return;
                   if (event.phase === 'scanning') {
                     const { entries, ...progress } = event;
-                    if (!shareRefresh && entries?.length) {
+                    if (!pinnedRefresh && entries?.length) {
                       if (mergeScanEntries(byPath, entries)) rowsChanged = true;
                     }
                     latest = progress;
                   } else if (event.phase === 'metadata') {
                     const { rows: batch, ...progress } = event;
-                    if (!shareRefresh && batch?.length) {
+                    if (!pinnedRefresh && batch?.length) {
                       for (const row of batch) byPath.set(row.path, row);
                       rowsChanged = true;
                     }
@@ -2110,7 +2130,9 @@ function App() {
                   });
                 },
               },
-              shareRefresh,
+              pinnedRefresh,
+              scopeChange ??
+                (!refresh && scanScope.length ? scanScope : undefined),
             );
           } finally {
             initial.signal.removeEventListener('abort', discard);
@@ -2132,8 +2154,33 @@ function App() {
           setListingRevision((value) => value + 1);
         }
         baseline.current = result.id;
-        // Store rows in input order. The session's orientation never changes.
-        const next = reverse ? result.rows.map(flipRow) : result.rows;
+        const omitted = result.omitted ?? [];
+        setOmittedCount(omitted.length);
+        if (scopeChange !== undefined) setScanScope(scopeChange);
+        const incomplete = new Set<string>();
+        for (const key of omitted) {
+          for (
+            let end = key.indexOf('/');
+            end >= 0;
+            end = key.indexOf('/', end + 1)
+          )
+            incomplete.add(key.slice(0, end));
+        }
+        // Store rows in input order and preserve independently observed differences.
+        const next =
+          reverse || incomplete.size
+            ? result.rows.map((entry): Row => {
+                const row = reverse ? flipRow(entry) : entry;
+                return incomplete.has(row.path) &&
+                  (row.left_dir || row.right_dir)
+                  ? {
+                      ...row,
+                      scopeIncomplete: true,
+                      status: row.status === 'same' ? 'limited' : row.status,
+                    }
+                  : row;
+              })
+            : result.rows;
         refresh?.beforeReplace();
         if (initial) precisionView.current?.beforeBatch();
         if (refresh) fail('');
@@ -2174,7 +2221,9 @@ function App() {
         const openText = async (source: Source): Promise<TextFile> => {
           const result = await read(source, path);
           const name = fileName(source, path);
-          return source.share || result.snapshot?.parent === ''
+          return (path && scanScope.length > 0) ||
+            source.share ||
+            result.snapshot?.parent === ''
             ? { name, value: result.value, readOnly: true }
             : { name, ...result };
         };
@@ -2206,7 +2255,10 @@ function App() {
         patchLock.current = null;
         updatePrecisionGate();
       }
-      if (id === generation.current) setPending(null);
+      if (id === generation.current) {
+        setScopeChanging(false);
+        setPending(null);
+      }
     }
   }
   async function changeFolder(index: number, path: string) {
@@ -2425,6 +2477,137 @@ function App() {
         )}
         Diffs
         <span className="spacer" />
+        {native && !detail && (
+          <>
+            <button
+              type="button"
+              title="폴더 탐색 범위"
+              aria-label="폴더 탐색 범위"
+              disabled={
+                busy ||
+                preparing ||
+                transferring ||
+                pathChanging ||
+                scopeChanging
+              }
+              onClick={() => {
+                const dialog = scopeDialog.current;
+                dialog?.querySelector('form')?.reset();
+                dialog?.querySelector('textarea')?.setCustomValidity('');
+                dialog?.showModal();
+              }}
+            >
+              <FolderSearch size={15} aria-hidden="true" />
+            </button>
+            <dialog ref={scopeDialog} aria-labelledby="scan-scope-title">
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (
+                    busy ||
+                    mutationLocked() ||
+                    pathLock.current ||
+                    saveLock.current
+                  )
+                    return;
+                  const field = event.currentTarget.elements.namedItem('paths');
+                  if (!(field instanceof HTMLTextAreaElement)) return;
+                  const paths = [
+                    ...new Set(
+                      field.value
+                        .split(/\r?\n/)
+                        .map((line) => line.trim())
+                        .filter(Boolean),
+                    ),
+                  ].sort();
+                  if (
+                    paths.length > 128 ||
+                    paths.some(
+                      (path) =>
+                        path.length > 1024 ||
+                        !path
+                          .split('/')
+                          .every(
+                            (part) =>
+                              /^[A-Za-z0-9._-]+$/.test(part) &&
+                              !part.endsWith('.'),
+                          ),
+                    )
+                  ) {
+                    field.setCustomValidity(
+                      '탐색 제외에는 /로 구분한 정확한 상대 경로를 입력하세요.',
+                    );
+                    field.reportValidity();
+                    return;
+                  }
+                  scopeDialog.current?.close();
+                  if (paths.join('\n') === scanScope.join('\n')) return;
+                  if (!rows || !pair[0] || !pair[1]) {
+                    setScanScope(paths);
+                    return;
+                  }
+                  void run(
+                    pair[0],
+                    pair[1],
+                    '',
+                    {
+                      swapped,
+                      beforeReplace: () => {},
+                    },
+                    undefined,
+                    paths,
+                  );
+                }}
+              >
+                <h2 id="scan-scope-title">폴더 탐색 범위</h2>
+                <p>
+                  양쪽 루트 기준의 정확한 경로를 한 줄에 하나씩 입력하세요. 예:
+                  .git, node_modules, app/dist. 대소문자를 구분하며 같은 경로의
+                  파일과 하위 항목도 제외합니다. 비우면 전체를 탐색합니다.
+                </p>
+                <p>
+                  이 설정은 이번 실행에만 적용되며, 제한 비교는 읽기 전용입니다.
+                </p>
+                <label>
+                  탐색 제외 경로
+                  <textarea
+                    name="paths"
+                    key={scanScope.join('\n')}
+                    defaultValue={scanScope.join('\n')}
+                    onInput={(event) =>
+                      event.currentTarget.setCustomValidity('')
+                    }
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => scopeDialog.current?.close()}
+                >
+                  취소
+                </button>
+                <button type="submit">
+                  {rows ? '범위 적용 및 다시 탐색' : '범위 적용'}
+                </button>
+              </form>
+            </dialog>
+            {scopeChanging ? (
+              <span role="status">
+                변경한 탐색 범위 확인 중 · 이전 결과는 갱신 대기
+              </span>
+            ) : scanScope.length > 0 ? (
+              <span role="status">
+                탐색 범위 제한 · 읽기 전용
+                {rows &&
+                  ` · 생략 경로 ${omittedCount}개 · 집계는 탐색한 범위 기준`}
+              </span>
+            ) : null}
+          </>
+        )}
+        {!native && rows && !detail && (
+          <span>
+            브라우저에서는 운영체제의 폴더 열거 범위를 제한할 수 없습니다.
+          </span>
+        )}
         {(home || initialFolders || (rows && !detail)) && (
           <select
             aria-label="폴더 비교 방식"
@@ -2677,7 +2860,8 @@ function App() {
           <Listing
             key={listingRevision}
             roots={[pair[0]!.path, pair[1]!.path]}
-            comparisonBaseline={baseline.current}
+            comparisonBaseline={scanScope.length ? null : baseline.current}
+            scanLimited={scanScope.length > 0}
             sharedFolder={Boolean(pair[0]?.share || pair[1]?.share)}
             rows={listingRows}
             partial={!rows}

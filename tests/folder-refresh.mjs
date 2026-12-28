@@ -82,6 +82,7 @@ export async function testFolderRefresh(browser) {
           Object.defineProperty(navigator, 'platform', { value: platform });
           const mock = {
             calls: [],
+            scopeRequests: [],
             pending: null,
             plans: [],
             executions: [],
@@ -133,10 +134,15 @@ export async function testFolderRefresh(browser) {
                 }
                 case 'start_comparison': {
                   mock.calls.push([args.left, args.right]);
+                  mock.scopeRequests.push({
+                    refresh: args.refresh === true,
+                    exclusions: args.scanExclusions ?? null,
+                  });
                   const id = String(mock.calls.length);
                   return new Promise((resolve, reject) => {
                     mock.pending = {
-                      resolve: (rows) => resolve({ id, rows }),
+                      resolve: (rows, omitted) =>
+                        resolve({ id, rows, omitted }),
                       reject,
                       report: (phase) =>
                         args.progress?.onmessage({ id, ...phase }),
@@ -328,18 +334,21 @@ export async function testFolderRefresh(browser) {
       async function shortcut() {
         assert.equal(await dispatchFolderKey(page, refreshKey), false);
       }
-      async function settleScan(result) {
+      async function settleScan(result, omitted) {
         await page.waitForFunction(() => window.folderRefreshMock.pending);
-        await page.evaluate((result) => {
-          const mock = window.folderRefreshMock;
-          const { resolve, reject } = mock.pending;
-          mock.pending = null;
-          if (typeof result === 'string') reject(result);
-          else resolve(result);
-        }, result);
+        await page.evaluate(
+          ({ result, omitted }) => {
+            const mock = window.folderRefreshMock;
+            const { resolve, reject } = mock.pending;
+            mock.pending = null;
+            if (typeof result === 'string') reject(result);
+            else resolve(result, omitted);
+          },
+          { result, omitted },
+        );
       }
-      async function respond(result) {
-        await settleScan(result);
+      async function respond(result, omitted) {
+        await settleScan(result, omitted);
         await refresh.and(page.locator('[aria-disabled="false"]')).waitFor();
       }
 
@@ -1392,6 +1401,152 @@ export async function testFolderRefresh(browser) {
       await testStructureFilter(page, respond, file, dir, nextRoots);
 
       if (platform === 'Win32') {
+        await page.reload();
+        const scopeRoots = ['/scope/left', '/scope/right'];
+        await page.evaluate((paths) => {
+          window.folderRefreshMock.paths = paths;
+        }, scopeRoots);
+        await chooseFolders();
+        const visibleRows = [dir('app'), dir('app/kept')];
+        const fullRows = [
+          ...visibleRows,
+          dir('app/cache'),
+          file('app/cache/only.ts', 'left'),
+        ];
+        const omitted = ['app/cache'];
+        await respond(fullRows);
+        await page.getByLabel('폴더 비교 방식').selectOption('automatic');
+
+        const scope = page.getByRole('button', { name: '폴더 탐색 범위' });
+        const dialog = page.getByRole('dialog', { name: '폴더 탐색 범위' });
+        const field = dialog.getByLabel('탐색 제외 경로');
+        const folderStatus = page.locator('.folder-status');
+        const status = (text) =>
+          folderStatus.getByRole('status').filter({ hasText: text });
+        const limited = page
+          .getByRole('status')
+          .filter({ hasText: /^탐색 범위 제한 · 읽기 전용 · 생략 경로 1개/ });
+        const assertRequest = async (exclusions) => {
+          await page.waitForFunction(() => window.folderRefreshMock.pending);
+          assert.deepEqual(
+            await page.evaluate(() =>
+              window.folderRefreshMock.scopeRequests.at(-1),
+            ),
+            { refresh: true, exclusions },
+          );
+          assert.deepEqual((await calls()).at(-1), scopeRoots);
+        };
+        const changeScope = async (next, previous) => {
+          await scope.click();
+          assert.equal(await field.inputValue(), previous);
+          await field.fill(next);
+          await dialog
+            .getByRole('button', { name: '범위 적용 및 다시 탐색' })
+            .click();
+        };
+        const app = row('app');
+        await app.locator('.left [data-folder-toggle]').click();
+        await row('app/cache').waitFor();
+        await changeScope('app/cache', '');
+        await assertRequest(omitted);
+        await row('app/cache').waitFor();
+        await respond(visibleRows, omitted);
+        await limited.waitFor();
+        await status(/^탐색 범위 내 비교 완료 · 차이 0개/).waitFor();
+        await assertRowStatus(app, '하위 탐색 일부 생략');
+        assert.equal(await app.getAttribute('aria-expanded'), 'true');
+        await row('app/cache').waitFor({ state: 'detached' });
+        assert.equal(
+          await app.locator('abbr[title="폴더 크기 확인 불가"]').count(),
+          2,
+        );
+
+        await app.locator('button.left').click();
+        for (const name of [
+          '오른쪽으로 복사',
+          '오른쪽으로 이동',
+          '이름 변경',
+          '휴지통으로 이동',
+        ]) {
+          const action = toolbar.getByRole('button', { name, exact: true });
+          await action.waitFor();
+          assert.equal(await action.isDisabled(), true, name);
+        }
+        const scanCount = (await calls()).length;
+        await filterStatus('구성 다름');
+        await list.getByText('표시할 파일이 없습니다.').waitFor();
+        await filterStatus('전체');
+        await assertRowStatus(app, '하위 탐색 일부 생략');
+        assert.equal((await calls()).length, scanCount);
+
+        const failure = '변경한 범위를 읽을 수 없습니다.';
+        await changeScope('app/kept', 'app/cache');
+        await assertRequest(['app/kept']);
+        await respond(failure);
+        await folderStatus
+          .getByRole('alert')
+          .filter({ hasText: failure })
+          .waitFor();
+        await limited.waitFor();
+        await assertRowStatus(app, '하위 탐색 일부 생략');
+
+        await changeScope('app/kept', 'app/cache');
+        await assertRequest(['app/kept']);
+        const cancelledId = String((await calls()).length);
+        await report({ phase: 'metadata', completed: 1, total: 3 });
+        await status('새로 고침 중 · 1 / 3').waitFor();
+        await page.evaluate(() => {
+          const mock = window.folderRefreshMock;
+          mock.stale = mock.pending;
+          mock.pending = null;
+        });
+        await page.getByRole('button', { name: '새로 고침 취소' }).click();
+        await page.waitForFunction(
+          (id) => window.folderRefreshMock.cancelled.includes(id),
+          cancelledId,
+        );
+        await limited.waitFor();
+        await refresh.click();
+        // The native refresh inherits the last committed scope.
+        await assertRequest(null);
+        await report({ phase: 'metadata', completed: 1, total: 2 });
+        await status('새로 고침 중 · 1 / 2').waitFor();
+        await page.evaluate(
+          async (staleRows) => {
+            const { stale } = window.folderRefreshMock;
+            stale.report({
+              phase: 'metadata',
+              completed: 99,
+              total: 99,
+              rows: staleRows,
+            });
+            stale.resolve(staleRows, ['app/kept', 'stale-cache']);
+            await new Promise((resolve) =>
+              requestAnimationFrame(() => requestAnimationFrame(resolve)),
+            );
+          },
+          [file('stale.ts', 'left')],
+        );
+        assert.equal(await status('새로 고침 중 · 99 / 99').count(), 0);
+        assert.equal(await status('새로 고침 중 · 1 / 2').count(), 1);
+        assert.equal(await row('stale.ts').count(), 0);
+        await respond(visibleRows, omitted);
+        await limited.waitFor();
+        await assertRowStatus(app, '하위 탐색 일부 생략');
+
+        await changeScope('', 'app/cache');
+        await assertRequest([]);
+        await respond(fullRows);
+        await limited.waitFor({ state: 'detached' });
+        await row('app/cache').waitFor();
+        await assertRowStatus(app, '구성 다름');
+        assert.equal(await app.locator('abbr').count(), 0);
+        await row('app/cache').locator('.left [data-folder-toggle]').click();
+        await row('app/cache/only.ts').locator('button.left').click();
+        const copy = toolbar.getByRole('button', { name: '오른쪽으로 복사' });
+        await copy.waitFor();
+        assert.equal(await copy.isEnabled(), true);
+
         // Synthetic UNC selection and channel responses, not a live SMB mount.
         await page.reload();
         await page.evaluate(() => {

@@ -239,7 +239,7 @@ fn metadata_rows(
     roots: &[scan::ReadRoot; 2],
     checkpoint: &(impl Fn() -> io::Result<()> + Sync),
     mut progress: Option<&mut comparison::ProgressReport<'_>>,
-) -> Result<Vec<Row>, String> {
+) -> Result<(Vec<Row>, Vec<String>), String> {
     use comparison::ComparisonPhase::Metadata;
 
     let scan_progress = progress
@@ -340,7 +340,8 @@ fn metadata_rows(
         root.verify()?;
     }
     checkpoint().map_err(|e| e.to_string())?;
-    Ok(rows)
+    let omitted = left.omitted.union(&right.omitted).cloned().collect();
+    Ok((rows, omitted))
 }
 
 fn row_status(

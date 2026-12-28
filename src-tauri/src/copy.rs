@@ -145,6 +145,12 @@ struct Inspection {
 
 impl ReadRoot {
     fn transfer_dir(&self) -> io::Result<Dir> {
+        // A partial inventory cannot authorize filesystem changes or folder cleanup.
+        if self.scope.is_limited() {
+            return Err(invalid(
+                "제한된 탐색에서는 폴더 비교를 읽기 전용으로 사용합니다.",
+            ));
+        }
         #[cfg(test)]
         if let Some(state) = &self.simulated_share {
             if let Some(kind) = *state.lock().unwrap() {

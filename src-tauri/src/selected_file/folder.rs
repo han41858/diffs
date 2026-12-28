@@ -1,14 +1,18 @@
 //! Read-only share traversal. The walker is independent of the Windows calls.
 use crate::{
-    scan::{DirectoryInfo, Discovery},
+    scan::{DirectoryInfo, Discovery, ScanScope},
     Info,
 };
-use std::{collections::BTreeMap, io};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
 
 #[derive(Default)]
 pub(crate) struct ShareInventory {
     pub(crate) files: BTreeMap<String, Info>,
     pub(crate) dirs: BTreeMap<String, DirectoryInfo>,
+    pub(crate) omitted: BTreeSet<String>,
 }
 
 type Visit<'a> = dyn FnMut(&str, bool) -> Result<(), String> + 'a;
@@ -33,6 +37,7 @@ fn walk<T: ShareTree>(
     root: &T::Handle,
     checkpoint: &impl Fn() -> io::Result<()>,
     mut report: Option<&mut Discovery<'_>>,
+    scope: &ScanScope,
 ) -> Result<ShareInventory, String> {
     fn recurse<T: ShareTree>(
         tree: &T,
@@ -41,6 +46,7 @@ fn walk<T: ShareTree>(
         inventory: &mut ShareInventory,
         checkpoint: &impl Fn() -> io::Result<()>,
         report: &mut Option<&mut Discovery<'_>>,
+        scope: &ScanScope,
     ) -> Result<(), String> {
         checkpoint().map_err(|e| e.to_string())?;
         if prefix.bytes().filter(|&byte| byte == b'/').count() >= 256 {
@@ -66,12 +72,19 @@ fn walk<T: ShareTree>(
             } else {
                 format!("{prefix}/{name}")
             };
-            if inventory.files.contains_key(&key) || inventory.dirs.contains_key(&key) {
+            if inventory.files.contains_key(&key)
+                || inventory.dirs.contains_key(&key)
+                || inventory.omitted.contains(&key)
+            {
                 return Err("탐색 중 공유 폴더 목록이 변경되었습니다.".into());
+            }
+            if scope.excludes(&key) {
+                inventory.omitted.insert(key);
+                return Ok(());
             }
             let child = tree.open(dir, name, directory, &key)?;
             if directory {
-                recurse(tree, &child, &key, inventory, checkpoint, report)?;
+                recurse(tree, &child, &key, inventory, checkpoint, report, scope)?;
             } else {
                 let info = tree.file(&child)?;
                 if let Some(report) = report.as_deref_mut() {
@@ -93,7 +106,15 @@ fn walk<T: ShareTree>(
     }
 
     let mut inventory = ShareInventory::default();
-    recurse(tree, root, "", &mut inventory, checkpoint, &mut report)?;
+    recurse(
+        tree,
+        root,
+        "",
+        &mut inventory,
+        checkpoint,
+        &mut report,
+        scope,
+    )?;
     Ok(inventory)
 }
 
@@ -175,10 +196,11 @@ mod platform {
             &self,
             checkpoint: &impl Fn() -> io::Result<()>,
             report: Option<&mut Discovery<'_>>,
+            scope: &ScanScope,
         ) -> Result<ShareInventory, String> {
             let chain = self.root(true)?;
             let tree = NativeTree(self.share.physical());
-            let result = walk(&tree, chain.last().unwrap(), checkpoint, report);
+            let result = walk(&tree, chain.last().unwrap(), checkpoint, report, scope);
             checkpoint().map_err(|e| e.to_string())?;
             let inventory = result?;
             self.verify()?;
@@ -379,7 +401,9 @@ mod tests {
             nested_listed: Cell::new(false),
             changed,
         };
-        let scan = |time, fail, changed| walk(&tree(time, fail, changed), &root, &|| Ok(()), None);
+        let full = ScanScope::default();
+        let scan =
+            |time, fail, changed| walk(&tree(time, fail, changed), &root, &|| Ok(()), None, &full);
         let share = tree(1000, false, false);
         let mut entries = Vec::new();
         let first = walk(
@@ -392,6 +416,7 @@ mod tests {
                 }
                 entries.push((count, path.to_owned(), directory));
             }),
+            &full,
         )
         .unwrap();
         assert_eq!(
@@ -431,8 +456,38 @@ mod tests {
                 assert_eq!((count, path, directory), (0, "nested", Some(true)));
                 cancelled.set(true);
             }),
+            &full,
         );
         assert_eq!(result.err().as_deref(), Some("합성 취소"));
         assert!(!share.nested_listed.get());
+
+        struct RootOnly;
+        impl ShareTree for RootOnly {
+            type Handle = ();
+
+            fn list(&self, _: &(), visit: &mut Visit<'_>) -> Result<(), String> {
+                visit("nested", true)
+            }
+
+            fn open(&self, _: &(), _: &str, _: bool, _: &str) -> Result<(), String> {
+                panic!("excluded subtree must not be opened")
+            }
+
+            fn directory(&self, _: &()) -> Result<DirectoryInfo, String> {
+                Ok(DirectoryInfo {
+                    revision: None,
+                    modified: None,
+                })
+            }
+
+            fn file(&self, _: &()) -> Result<Info, String> {
+                panic!("excluded subtree must not contribute file metadata")
+            }
+        }
+        let scope = ScanScope::new(vec!["nested".into(), "missing".into()]).unwrap();
+        let limited = walk(&RootOnly, &(), &|| Ok(()), None, &scope).unwrap();
+        assert_eq!(limited.omitted, BTreeSet::from(["nested".to_owned()]));
+        assert!(limited.dirs.is_empty());
+        assert!(limited.files.is_empty());
     }
 }

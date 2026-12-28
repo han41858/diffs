@@ -201,7 +201,7 @@ impl CompareRequest {
         right: &Path,
         metadata_only: bool,
     ) -> Result<ComparisonResult, String> {
-        self.run_reporting(copies, [left, right], metadata_only, false, None)
+        self.run_reporting(copies, [left, right], metadata_only, false, None, None)
     }
 
     /// Progress runs outside the state locks and can cancel the request synchronously.
@@ -218,6 +218,7 @@ impl CompareRequest {
             [left, right],
             metadata_only,
             false,
+            None,
             Some(&mut progress),
         )
     }
@@ -229,7 +230,26 @@ impl CompareRequest {
         right: &Path,
         mut progress: impl FnMut(ComparisonProgress),
     ) -> Result<ComparisonResult, String> {
-        self.run_reporting(copies, [left, right], true, true, Some(&mut progress))
+        self.run_reporting(copies, [left, right], true, true, None, Some(&mut progress))
+    }
+
+    pub fn run_scoped(
+        self,
+        copies: &Mutex<Copies>,
+        paths: [&Path; 2],
+        refresh: bool,
+        exclusions: Vec<String>,
+        mut progress: impl FnMut(ComparisonProgress),
+    ) -> Result<ComparisonResult, String> {
+        let scope = crate::scan::ScanScope::new(exclusions)?;
+        self.run_reporting(
+            copies,
+            paths,
+            true,
+            refresh,
+            Some(scope),
+            Some(&mut progress),
+        )
     }
 
     fn run_reporting(
@@ -238,6 +258,7 @@ impl CompareRequest {
         paths: [&Path; 2],
         metadata_only: bool,
         refresh: bool,
+        scope: Option<crate::scan::ScanScope>,
         mut progress: Option<&mut dyn FnMut(ComparisonProgress)>,
     ) -> Result<ComparisonResult, String> {
         let lock_error = "복사 상태를 읽을 수 없습니다.";
@@ -267,16 +288,21 @@ impl CompareRequest {
         let [old_left, old_right] = previous;
         let root = |old: Option<ReadRoot>, path| {
             checkpoint().map_err(|e| e.to_string())?;
-            match old {
+            let mut root = match old {
                 Some(root) => root.recheck(),
                 None if refresh => Err("갱신할 비교 폴더를 확인할 수 없습니다.".into()),
                 None => ReadRoot::discover(path),
+            }?;
+            if let Some(scope) = &scope {
+                root.scope = scope.clone();
             }
+            Ok::<_, String>(root)
         };
         let roots = [root(old_left, paths[0])?, root(old_right, paths[1])?];
         let mut pair = comparison_pair(&roots);
         let report = reporting.then_some(&mut report as &mut ProgressReport<'_>);
         let comparison = Comparison::scan_prepared(roots, &checkpoint, report)?;
+        let omitted = comparison.omitted.clone();
         for row in &comparison.rows {
             checkpoint().map_err(|e| e.to_string())?;
             record_row(&mut pair, 0, &row.path, Some(row));
@@ -300,11 +326,22 @@ impl CompareRequest {
         Ok(ComparisonResult {
             id: self.id(),
             rows,
+            omitted,
         })
     }
 }
 
 impl Copies {
+    pub fn require_folder_write(&self, root: &Path) -> Result<(), String> {
+        if self
+            .read_root(root)
+            .is_some_and(|root| root.scope.is_limited())
+        {
+            return Err("제한된 탐색에서는 폴더 비교를 읽기 전용으로 사용합니다.".into());
+        }
+        Ok(())
+    }
+
     fn read_root(&self, path: &Path) -> Option<ReadRoot> {
         self.pair
             .as_ref()?
@@ -349,7 +386,7 @@ impl Copies {
             )
         };
         let replace = if replace_left { left } else { right };
-        let next = ReadRoot::discover(replace)?;
+        let mut next = ReadRoot::discover(replace)?;
         if !next.is_share() {
             crate::validate_folder_path(replace)?;
         }
@@ -357,6 +394,7 @@ impl Copies {
             Some(old) => old.recheck()?,
             None => ReadRoot::discover(if replace_left { right } else { left })?,
         };
+        next.scope = retained.scope.clone();
         let roots = if replace_left {
             [next, retained]
         } else {
@@ -367,6 +405,7 @@ impl Copies {
         let comparison = Comparison::scan_prepared(roots, &|| Ok(()), None)?;
         record_rows(&mut pair, &comparison.rows);
         let rows = comparison.rows.clone();
+        let omitted = comparison.omitted.clone();
         let mut copies = copies.lock().map_err(|_| lock_error)?;
         if copies.serial != serial {
             return Err("만료된 폴더 경로 변경 요청입니다.".into());
@@ -384,6 +423,7 @@ impl Copies {
         Ok(ComparisonResult {
             id: request.id(),
             rows,
+            omitted,
         })
     }
 

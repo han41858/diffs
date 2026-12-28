@@ -52,6 +52,25 @@ export async function testFilterPublication(
   const scanCount = () =>
     page.evaluate(() => window.folderRefreshMock.calls.length);
   const scans = await scanCount();
+  const scope = page.getByRole('button', { name: '폴더 탐색 범위' });
+  await scope.click();
+  const dialog = page.getByRole('dialog', { name: '폴더 탐색 범위' });
+  const pathsField = dialog.getByLabel('탐색 제외 경로');
+  await pathsField.fill('**/dist');
+  await dialog.getByRole('button', { name: '범위 적용 및 다시 탐색' }).click();
+  assert.equal(
+    await pathsField.evaluate((field) => field.validity.valid),
+    false,
+  );
+  await dialog.getByRole('button', { name: '취소' }).click();
+  await scope.click();
+  assert.equal(await pathsField.inputValue(), '');
+  assert.equal(
+    await pathsField.evaluate((field) => field.validity.valid),
+    true,
+  );
+  await dialog.getByRole('button', { name: '범위 적용 및 다시 탐색' }).click();
+  assert.equal(await scanCount(), scans);
   const commands = () =>
     page.evaluate(() => window.folderRefreshMock.commands.slice());
   const beforeToggles = await commands();

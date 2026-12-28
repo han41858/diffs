@@ -20,7 +20,9 @@ export type Row = {
   // Present only on discovery rows; directory presence uses the usual flags.
   scan?: { left?: true; right?: true };
   metadata_incomplete?: [boolean, boolean];
-  status: 'left' | 'right' | 'changed' | 'same' | 'error' | 'pending';
+  scopeIncomplete?: true;
+  status:
+    'left' | 'right' | 'changed' | 'same' | 'error' | 'pending' | 'limited';
   error?: string;
 };
 export const native = isTauri();
@@ -290,12 +292,14 @@ export async function startComparison(
   replacementSide?: 0 | 1,
   initial?: InitialComparison,
   refresh = false,
-): Promise<ComparisonResult> {
+  scanExclusions?: string[],
+): Promise<ComparisonResult & { omitted?: string[] }> {
   if (!left.files || !right.files) {
     const roots = {
       left: left.path,
       right: right.path,
       ...(refresh ? { refresh } : {}),
+      ...(scanExclusions === undefined ? {} : { scanExclusions }),
     };
     if (replacementSide !== undefined)
       return invoke('replace_comparison', {

@@ -73,7 +73,10 @@ function summarizeFolder(node: Entry, partial = false) {
       child.structureChanged || child.descendantStructureChanged;
     node.contentChanged ||= child.contentChanged;
     childError ||= child.status === 'error';
-    childDifference ||= child.status !== 'same' && child.status !== 'pending';
+    childDifference ||=
+      child.status !== 'same' &&
+      child.status !== 'pending' &&
+      child.status !== 'limited';
   }
   // A descendant can receive metadata before the directory itself.
   if (node.scan) return;
@@ -169,7 +172,12 @@ export function buildTree(
           node.metadata_incomplete?.[index] ??
           (node.status === 'error' && !file && !directory);
         let bytes: Bytes;
-        if (incomplete.has(node.path) || missingMetadata) bytes = null;
+        if (
+          node.scopeIncomplete ||
+          incomplete.has(node.path) ||
+          missingMetadata
+        )
+          bytes = null;
         else if (directory) bytes = descendants === undefined ? 0 : descendants;
         else if (descendants !== undefined) bytes = null;
         else if (file)
@@ -339,7 +347,8 @@ function count(counts: Counts, row: Row, delta: number) {
     else if (metadata === 'metadata-different')
       counts.metadataDifferent += delta;
   } else if (row.status === 'error') counts.errors += delta;
-  else if (row.status !== 'same') counts.differences += delta;
+  else if (row.status !== 'same' && row.status !== 'limited')
+    counts.differences += delta;
   if (hasContentChange(row)) counts.changedFiles += delta;
   else if (row.status === 'same' && row.left && row.right)
     counts.sameFiles += delta;

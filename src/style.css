@@ -1066,3 +1066,51 @@ button.row:hover {
 .row-controls .entry {
   line-height: var(--row-line-height);
 }
+
+header > span:not(.spacer) {
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: normal;
+  overflow-wrap: anywhere;
+}
+header dialog {
+  max-width: min(30rem, 94vw);
+  font:
+    14px system-ui,
+    sans-serif;
+  letter-spacing: normal;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+header dialog form {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px;
+}
+header dialog :is(h2, p, label) {
+  grid-column: 1 / -1;
+  margin: 0;
+  text-align: left;
+}
+header dialog textarea {
+  display: block;
+  width: 100%;
+  min-height: 7rem;
+}
+@media (max-width: 560px) {
+  header {
+    padding: 6px;
+    gap: 4px;
+    font-size: 15px;
+    flex-wrap: wrap;
+  }
+  header > button,
+  header > select {
+    padding: 6px;
+  }
+  header > span:not(.spacer) {
+    order: 1;
+    width: 100%;
+  }
+}
