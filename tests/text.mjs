@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assertNarrowFolderPathRow } from './folder-path.mjs';
@@ -33,8 +33,35 @@ export async function assertReadOnlyFind(page, side, query) {
 export async function testTextFind(page, drop) {
   const roots = ['/sample/find-left.txt', '/sample/find-right.txt'];
   const original = [
-    'left start\nneedle one\nneedle two',
-    'right start\nneedle red\nneedle green\nneedle blue',
+    [
+      '블록 1',
+      'anchor a',
+      'anchor b',
+      '줄 1',
+      'anchor c',
+      'anchor d',
+      '문자 [한]',
+      'anchor e',
+      'anchor f',
+      'left start',
+      'needle one',
+      'needle two',
+    ].join('\n'),
+    [
+      '블록 2',
+      'anchor a',
+      'anchor b',
+      '줄 2',
+      'anchor c',
+      'anchor d',
+      '문자 [글]',
+      'anchor e',
+      'anchor f',
+      'right start',
+      'needle red',
+      'needle green',
+      'needle blue',
+    ].join('\n'),
   ];
   await page.evaluate(
     ([roots, original]) => {
@@ -123,12 +150,53 @@ export async function testTextFind(page, drop) {
   assert.equal(await page.evaluate(() => window.savedText), undefined);
   await closeRightAndUndo();
 
+  const picker = page.getByLabel('반영할 변경 블록');
+  await picker
+    .locator('option')
+    .filter({ hasText: /왼쪽 1줄 \/ 오른쪽 1줄/ })
+    .waitFor({ state: 'attached' });
+  await picker.selectOption('0');
+  await page
+    .getByRole('group', { name: '변경 블록 반영' })
+    .getByRole('button', { name: /왼쪽에서 오른쪽으로 반영/ })
+    .click();
+  await state('오른쪽').getByText('미저장').waitFor();
+  await focusStart(1, '줄 2');
+  await page
+    .getByRole('button', { name: '오른쪽 선택 줄을 왼쪽으로 반영' })
+    .click();
+  await state('왼쪽').getByText('미저장').waitFor();
+
+  const chars = page.getByRole('group', { name: '문자 범위 반영' });
+  for (const [side, label, line] of [
+    [0, '왼쪽', '문자 [한]'],
+    [1, '오른쪽', '문자 [글]'],
+  ]) {
+    await focusStart(side, line);
+    await page.keyboard.press('End');
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('Shift+ArrowLeft');
+    await chars.getByRole('button', { name: `${label} 범위 지정` }).click();
+  }
+  await chars
+    .getByRole('button', { name: '왼쪽 문자 범위를 오른쪽으로 반영' })
+    .click();
+
+  await focusStart(1, 'right start');
   await startReplace();
   await replaceAll.click();
+  await right.getByText('No results', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await findButton(page, false).waitFor();
+  await assertEditorFocus(1);
+  await page.keyboard.press('ControlOrMeta+z');
   await state('오른쪽').getByText('미저장').waitFor();
+  await startReplace();
+  await replaceAll.click();
+  await right.getByText('No results', { exact: true }).waitFor();
   await page.getByRole('button', { name: '좌우 바꾸기' }).click();
   await state('왼쪽').getByText('미저장').waitFor();
-  await state('오른쪽').getByText('저장됨').waitFor();
+  await state('오른쪽').getByText('미저장').waitFor();
   await target.getByText('검색 대상: 왼쪽').waitFor();
   await findButton(page, false).click();
   await findInput(left).fill('changed');
@@ -144,7 +212,19 @@ export async function testTextFind(page, drop) {
   await state('왼쪽').getByText('저장됨').waitFor();
   const saved = await page.evaluate(() => window.savedText);
   assert.equal(saved.root, roots[1]);
-  assert.equal(saved.value, original[1].replaceAll('needle', 'changed'));
+  assert.equal(
+    saved.value,
+    original[1]
+      .replace('블록 2', '블록 1')
+      .replace('문자 [글]', '문자 [한]')
+      .replaceAll('needle', 'changed'),
+  );
+  await state('오른쪽').getByText('미저장').waitFor();
+  await page.getByRole('button', { name: '오른쪽 저장' }).click();
+  await state('오른쪽').getByText('저장됨').waitFor();
+  const other = await page.evaluate(() => window.savedText);
+  assert.equal(other.root, roots[0]);
+  assert.equal(other.value, original[0].replace('줄 1', '줄 2'));
   await page.keyboard.press('Escape');
   await page
     .getByText('Text Compare', { exact: true })
@@ -725,6 +805,61 @@ export async function testTextCommentRule(page, drop) {
   await back.click();
 }
 
+async function testFolderTextRules(page, dir, choose, returnHome) {
+  const folders = ['rules-left', 'rules-right'];
+  const paths = ['style.jsonc', 'code.jsonc'];
+  const values = [
+    '{\r\n  "label": "한글 Alpha", // 왼쪽\r\n  "value": 1\r\n}\r\n',
+    '{\n  "label" : "한글 alpha",// 오른쪽 \n  "value": 1\n}\n',
+  ];
+  // Keep the sizes equal so that the folder verdict needs a byte comparison.
+  assert.equal(Buffer.byteLength(values[0]), Buffer.byteLength(values[1]));
+  for (const [side, folder] of folders.entries()) {
+    await mkdir(join(dir, folder));
+    for (const [index, path] of paths.entries()) {
+      const value =
+        side === 1 && index === 1
+          ? values[side].replace('"value": 1', '"value": 2')
+          : values[side];
+      await writeFile(join(dir, folder, path), value);
+    }
+  }
+  await page.getByLabel('폴더 비교 방식').selectOption('automatic');
+  await choose(0, folders[0]);
+  await choose(1, folders[1]);
+
+  const back = page.getByRole('button', { name: '뒤로 가기', exact: true });
+  const options = page.getByRole('group', { name: '텍스트 비교 무시 옵션' });
+  const row = (path) => page.locator(`button.row[data-row-path="${path}"]`);
+  const changed = (path) =>
+    row(path).getByRole('img', { name: '내용 다름', exact: true });
+  for (const [index, path] of paths.entries()) {
+    await changed(path).waitFor();
+    await row(path).press('Enter');
+    const endings = page.getByText(/줄바꿈 형식 다름 · 원문 1줄/);
+    await endings.waitFor();
+    for (const name of [
+      'JSONC 주석 무시',
+      '본문·끝 공백 무시',
+      '대소문자 무시',
+      '줄바꿈 형식 무시',
+    ]) {
+      await options.getByRole('checkbox', { name, exact: true }).check();
+    }
+    await endings.waitFor({ state: 'hidden' });
+    if (index === 0) {
+      await page.getByText('옵션 적용 후 동일', { exact: true }).waitFor();
+      await assertInline(page, '', '', [0, 0]);
+    } else {
+      await page.getByText('1 / 1', { exact: true }).waitFor();
+      await assertInline(page, '1', '2', [0, 0]);
+    }
+    await back.click();
+    for (const key of paths) await changed(key).waitFor();
+  }
+  await returnHome();
+}
+
 export async function testLargeText(page) {
   const mib = 1024 ** 2;
   const pair = async (size, mode = 'last') =>
@@ -749,7 +884,31 @@ export async function testLargeText(page) {
   const large = page.getByRole('region', { name: '대용량 텍스트 비교' });
   const back = page.getByRole('button', { name: '뒤로 가기' });
   const home = page.locator('.zone').first();
+  const timed = async (size, mode, ready) => {
+    const start = performance.now();
+    await pair(size, mode);
+    await ready.waitFor();
+    console.log(
+      `Browser text pair: ${size} bytes/file, ${(performance.now() - start).toFixed(1)} ms to expected view`,
+    );
+  };
   await home.waitFor();
+  for (const size of [5 * mib - 1, 5 * mib]) {
+    await timed(size, 'last', textPanes(page).nth(1).locator('.view-lines'));
+    assert.equal(await large.count(), 0);
+    assert.equal(
+      await page.getByRole('button', { name: /쪽 저장/ }).count(),
+      0,
+    );
+    assert.equal(
+      await page
+        .getByRole('button', { name: '바꾸기', exact: true })
+        .isDisabled(),
+      true,
+    );
+    await back.click();
+    await home.waitFor();
+  }
   // Cancel after the first block, before an equal pair can be called identical.
   await page.evaluate(() => {
     const observer = new MutationObserver(() => {
@@ -771,8 +930,11 @@ export async function testLargeText(page) {
   await page.waitForFunction(() => Boolean(window.partialVerdict));
   assert.equal(await page.evaluate(() => window.partialVerdict), '비교 중…');
   await home.waitFor();
-  await pair(5 * mib + 1);
-  await large.getByText('다른 구간 1개', { exact: true }).waitFor();
+  await timed(
+    5 * mib + 1,
+    'last',
+    large.getByText('다른 구간 1개', { exact: true }),
+  );
   assert.equal(await page.locator('.monaco-editor').count(), 0);
   await large.getByRole('button', { name: '다음 차이' }).click();
   assert.equal(await large.locator('mark').count(), 2);
@@ -780,11 +942,16 @@ export async function testLargeText(page) {
   await page.getByRole('button', { name: '좌우 바꾸기' }).click();
   assert.equal(await large.getByLabel('왼쪽 원문').innerText(), 'B');
   await back.click();
-  await pair(8 * mib, 'same');
-  await large.getByText('전체 동일', { exact: true }).waitFor();
-  await back.click();
-  await pair(8 * mib + 1);
-  await page.getByRole('alert').filter({ hasText: '8 MiB' }).waitFor();
+  for (const size of [8 * mib - 1, 8 * mib]) {
+    await timed(size, 'same', large.getByText('전체 동일', { exact: true }));
+    await back.click();
+    await home.waitFor();
+  }
+  await timed(
+    8 * mib + 1,
+    'last',
+    page.getByRole('alert').filter({ hasText: '8 MiB' }),
+  );
   await page.reload();
   await home.waitFor();
   // Defer a read past cancellation and completion of the next comparison.
@@ -797,17 +964,26 @@ export async function testLargeText(page) {
     };
   });
   await pair(6 * mib);
+  await page.waitForFunction(() => typeof window.resumeOldText === 'function');
   await page.getByRole('button', { name: '텍스트 읽기 취소' }).click();
   await home.waitFor();
-  await pair(6 * mib, 'same');
-  await large.getByText('전체 동일', { exact: true }).waitFor();
+  await pair(24, 'equal');
+  const identical = page.getByText('텍스트 동일', { exact: true });
+  await identical.waitFor();
   await page.evaluate(async () => {
     window.resumeOldText();
     await new Promise((r) =>
       requestAnimationFrame(() => requestAnimationFrame(r)),
     );
   });
-  assert.equal(await large.getByText('전체 동일', { exact: true }).count(), 1);
+  assert.equal(await identical.isVisible(), true);
+  assert.equal(await large.count(), 0);
+  for (const pane of await textPanes(page).all()) {
+    assert.equal(
+      await pane.locator('.view-line').textContent(),
+      'a'.repeat(24),
+    );
+  }
   await back.click();
 }
 
@@ -822,6 +998,7 @@ export async function testFileDrops({
   choose,
 }) {
   await testLargeText(page);
+  await testFolderTextRules(page, dir, choose, returnHome);
   const textSamples = [
     ['sample.TSX', 'typescript', 'const node = <div />;'],
     ['sample.unknown', 'plaintext', 'const node = <div />;'],
