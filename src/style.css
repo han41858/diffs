@@ -474,7 +474,7 @@ button.row:hover {
 .status-filter > button {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr) 14px;
-  inline-size: 120px;
+  inline-size: 152px;
   text-align: start;
 }
 .status-menu,
