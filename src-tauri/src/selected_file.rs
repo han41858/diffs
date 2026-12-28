@@ -142,12 +142,13 @@ impl Selections {
         source: &Path,
         key: Option<&str>,
         pin: Option<&str>,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Snapshot, String> {
         if let Some(_pin) = pin {
             #[cfg(windows)]
             if key.is_none() {
                 return self.read_pinned(source, _pin, |file| {
-                    text::open_read_only(file).map_err(|error| {
+                    text::open_read_only(file, cancelled).map_err(|error| {
                         if error.raw_os_error().is_some() {
                             path::Error::from_io(error).message().into()
                         } else {
@@ -158,7 +159,7 @@ impl Selections {
             }
             return Err(RESELECT.into());
         }
-        text::open(source, key).map_err(|e| e.to_string())
+        text::open_cancellable(source, key, cancelled).map_err(|e| e.to_string())
     }
 
     pub fn read_image(&self, source: &Path, pin: Option<&str>) -> Result<Vec<u8>, String> {

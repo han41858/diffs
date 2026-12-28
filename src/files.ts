@@ -77,6 +77,7 @@ export function fileName(source: Source, key = '') {
 }
 
 export type TextSnapshot = {
+  large?: boolean;
   value: string;
   parent: string;
   revision: string | null;
@@ -88,32 +89,49 @@ export function textTarget(source: Source, key: string) {
 
 export async function read(
   source: Source,
-  key = '',
-): Promise<{ value: string; snapshot?: TextSnapshot; readOnly?: boolean }> {
+  key: string,
+  requestId: string,
+  signal: AbortSignal,
+): Promise<{
+  value: string;
+  snapshot?: TextSnapshot;
+  readOnly?: boolean;
+  large?: boolean;
+}> {
   if (!source.files) {
     const snapshot = await invoke<TextSnapshot>('read_text', {
+      requestId,
       ...textTarget(source, key),
       pin: source.pin,
     });
+    signal.throwIfAborted();
+    if (snapshot.large)
+      return { value: snapshot.value, large: true, readOnly: true };
     return source.pin
       ? { value: snapshot.value, readOnly: true }
       : { value: snapshot.value, snapshot };
   }
   const file = source.files.get(key);
   if (!file) throw Error('양쪽 파일이 필요합니다.');
-  if (file.size > 5 * 1024 * 1024)
-    throw Error('5 MiB 이하의 파일만 열 수 있습니다.');
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  if (bytes.includes(0)) throw Error('바이너리 파일은 열 수 없습니다.');
-  try {
-    return {
-      value: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
-        bytes,
-      ),
-    };
-  } catch {
-    throw Error('UTF-8로 읽을 수 없습니다.');
+  if (file.size > 8 * 1024 * 1024)
+    throw Error('텍스트는 파일당 8 MiB까지 비교할 수 있습니다.');
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  const parts: string[] = [];
+  const large = file.size > 5 * 1024 * 1024;
+  const chunk = large ? 1024 * 1024 : file.size;
+  for (let i = 0; i < file.size; i += chunk) {
+    signal.throwIfAborted();
+    const part = large ? file.slice(i, i + chunk) : file;
+    const bytes = new Uint8Array(await part.arrayBuffer());
+    signal.throwIfAborted();
+    if (bytes.includes(0)) throw Error('바이너리 파일은 열 수 없습니다.');
+    try {
+      parts.push(decoder.decode(bytes, { stream: i + chunk < file.size }));
+    } catch {
+      throw Error('UTF-8로 읽을 수 없습니다.');
+    }
   }
+  return { value: parts.join(''), large };
 }
 
 export async function readImage(

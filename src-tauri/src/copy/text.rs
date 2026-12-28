@@ -9,11 +9,14 @@ use std::{
 };
 
 const LIMIT: usize = 5 * 1024 * 1024;
+const VIEW_LIMIT: usize = 8 * 1024 * 1024;
 const BOM: char = '\u{feff}';
 
 #[derive(Serialize, Deserialize)]
 pub struct Snapshot {
     pub value: String,
+    #[serde(default)]
+    pub large: bool,
     parent: String,
     // None means publishing succeeded but a new revision could not be read.
     revision: Option<String>,
@@ -38,15 +41,34 @@ fn target(root: &Path, key: Option<&str>) -> io::Result<(PathBuf, String)> {
     Ok((parent.to_owned(), name.into()))
 }
 
-fn checked_text(file: &File) -> io::Result<(String, String, Metadata)> {
+fn checked_text(
+    file: &File,
+    limit: usize,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<(String, String, Metadata)> {
     let before = revision(file)?;
     let metadata = file.metadata()?;
-    if metadata.len() > LIMIT as u64 {
-        return Err(invalid("5 MiB 이하의 일반 파일만 열 수 있습니다."));
+    if metadata.len() > limit as u64 {
+        return Err(invalid(if limit == LIMIT {
+            "5 MiB를 넘는 파일은 저장할 수 없습니다."
+        } else {
+            "텍스트는 파일당 8 MiB까지 비교할 수 있습니다."
+        }));
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    file.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > LIMIT || revision(file)? != before {
+    let mut reader = file.take(limit as u64 + 1);
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        if cancelled() {
+            return Err(invalid("텍스트 읽기를 취소했습니다."));
+        }
+        let n = reader.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..n]);
+    }
+    if bytes.len() > limit || revision(file)? != before {
         return Err(conflict());
     }
     if bytes.contains(&0) {
@@ -57,10 +79,27 @@ fn checked_text(file: &File) -> io::Result<(String, String, Metadata)> {
 }
 
 pub fn open(root: &Path, key: Option<&str>) -> io::Result<Snapshot> {
+    open_cancellable(root, key, &|| false)
+}
+
+pub fn open_cancellable(
+    root: &Path,
+    key: Option<&str>,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<Snapshot> {
     let (parent, name) = target(root, key)?;
     let dir = Dir::root(&parent)?;
-    let (value, rev, _) = checked_text(&dir.file(&name)?)?;
+    let (value, rev, _) = checked_text(&dir.file(&name)?, VIEW_LIMIT, cancelled)?;
+    if value.len() > LIMIT {
+        return Ok(Snapshot {
+            large: true,
+            value,
+            parent: String::new(),
+            revision: None,
+        });
+    }
     Ok(Snapshot {
+        large: value.len() > LIMIT,
         value,
         parent: id(&dir.0)?,
         revision: Some(rev),
@@ -68,9 +107,10 @@ pub fn open(root: &Path, key: Option<&str>) -> io::Result<Snapshot> {
 }
 
 #[cfg(any(windows, test))]
-pub(crate) fn open_read_only(file: &File) -> io::Result<Snapshot> {
-    let (value, _, _) = checked_text(file)?;
+pub(crate) fn open_read_only(file: &File, cancelled: &dyn Fn() -> bool) -> io::Result<Snapshot> {
+    let (value, _, _) = checked_text(file, VIEW_LIMIT, cancelled)?;
     Ok(Snapshot {
+        large: value.len() > LIMIT,
         value,
         parent: String::new(),
         revision: None,
@@ -124,7 +164,7 @@ fn verify(dir: &Dir, name: &str, expected: &Snapshot) -> io::Result<Metadata> {
         return Err(conflict());
     }
     let file = dir.file(name)?;
-    let (value, rev, metadata) = checked_text(&file)?;
+    let (value, rev, metadata) = checked_text(&file, LIMIT, &|| false)?;
     if Some(&rev) != expected.revision.as_ref() || value != expected.value {
         return Err(conflict());
     }
@@ -173,6 +213,9 @@ pub fn save(
     expected: &Snapshot,
     value: &str,
 ) -> io::Result<Snapshot> {
+    if expected.value.len() > LIMIT {
+        return Err(invalid("5 MiB를 넘는 파일은 읽기 전용입니다."));
+    }
     if expected.parent.is_empty() {
         return Err(invalid("네트워크 공유 파일은 읽기 전용입니다."));
     }
@@ -190,6 +233,7 @@ pub fn save(
         Ok(())
     })?;
     Ok(Snapshot {
+        large: false,
         value: output,
         parent: expected.parent.clone(),
         revision: revision(&published).ok(),
@@ -205,7 +249,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().canonicalize().unwrap().join("sample.txt");
         std::fs::write(&path, "original").unwrap();
-        let snapshot = open_read_only(&File::open(&path).unwrap()).unwrap();
+        let snapshot = open_read_only(&File::open(&path).unwrap(), &|| false).unwrap();
         assert_eq!(snapshot.value, "original");
         assert!(snapshot.revision.is_none());
         let error = save(&path, None, &snapshot, "changed").err().unwrap();

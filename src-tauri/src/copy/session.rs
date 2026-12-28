@@ -143,9 +143,9 @@ impl ShareDetail {
         Ok(result)
     }
 
-    pub fn text(self) -> Result<super::text::Snapshot, String> {
+    pub fn text(self, cancelled: &dyn Fn() -> bool) -> Result<super::text::Snapshot, String> {
         self.read(|file| {
-            super::text::open_read_only(file).map_err(|e| {
+            super::text::open_read_only(file, cancelled).map_err(|e| {
                 if e.raw_os_error().is_some() {
                     crate::selected_file::network_error(e).into()
                 } else {
