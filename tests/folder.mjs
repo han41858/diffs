@@ -1007,7 +1007,7 @@ export async function testFolder(browser, dir) {
   await page.getByText('1 / 2', { exact: true }).waitFor();
   await page
     .locator('.editor.modified .diffs-inline-inserted')
-    .getByText('6', { exact: true })
+    .filter({ hasText: /^6$/ })
     .waitFor();
   await page.getByRole('button', { name: '↓ 다음', exact: true }).click();
   await page.getByText('2 / 2', { exact: true }).waitFor();
