@@ -17,7 +17,13 @@ import {
   type TextNormalization,
 } from './text-blocks';
 import { inlineDecorations } from './text-inline';
-import { textComparisonRule, textLanguage } from './text-language';
+import { StructuredText } from './StructuredText';
+import {
+  structureFormat,
+  textComparisonRule,
+  textLanguage,
+} from './text-language';
+import type { StructureSide } from './text-structure';
 
 self.MonacoEnvironment = { getWorker: () => new Worker() };
 
@@ -53,12 +59,18 @@ export type TextSide = 0 | 1;
 type Draft = {
   model: editor.ITextModel;
   saved: string;
+  original: string;
   snapshot?: TextSnapshot;
 };
 
 function createDraft(file: TextFile): Draft {
   const model = createModel(file);
-  return { model, saved: model.getValue(), snapshot: file.snapshot };
+  return {
+    model,
+    saved: model.getValue(),
+    original: file.value,
+    snapshot: file.snapshot,
+  };
 }
 
 function createModel(file: TextFile) {
@@ -114,6 +126,16 @@ export default function Text({
   const [comparisonView, setComparisonView] = useState<
     'normalized' | 'original' | 'comments'
   >('normalized');
+  const [structure, setStructure] = useState<
+    [StructureSide | null, StructureSide | null] | null
+  >(null);
+  const formats = files.map((file) => structureFormat(file.name));
+  const families = formats.map((format) =>
+    format === 'jsonc' ? 'json' : format,
+  );
+  const supportsStructure =
+    Boolean(formats[0] || formats[1]) &&
+    (files[0].missing || files[1].missing || families[0] === families[1]);
   const firstRule = textComparisonRule(files[0].name);
   const commentRule =
     firstRule === textComparisonRule(files[1].name) ? firstRule : undefined;
@@ -158,6 +180,31 @@ export default function Text({
               ? '옵션 적용 후 동일'
               : '텍스트 동일';
   const searchSide = activeSide ?? rightSide;
+
+  function toggleStructure() {
+    if (structure) {
+      setComparisonView('original');
+      setStructure(null);
+      return;
+    }
+    const pair = drafts.current;
+    if (!pair || writing.current) return;
+    function readSide(side: TextSide, draft: Draft): StructureSide | null {
+      const file = files[side];
+      const format = formats[side];
+      if (!format || file.missing) return null;
+      const value = draft.model.getValue();
+      const unsaved = value !== draft.saved;
+      return {
+        name: file.name,
+        format,
+        value: unsaved ? value : draft.original,
+        original: draft.original,
+        draft: unsaved,
+      };
+    }
+    setStructure([readSide(0, pair[0]), readSide(1, pair[1])]);
+  }
 
   function activePane() {
     const view = diff.current;
@@ -213,6 +260,7 @@ export default function Text({
     focused.current = null;
     setActiveSide(null);
     setSearching(false);
+    setStructure(null);
     setError('');
     setMessage('');
     updateDirty(pair);
@@ -447,6 +495,7 @@ export default function Text({
     try {
       draft.snapshot = await saveFile(side, draft.snapshot, value);
       draft.saved = value;
+      draft.original = draft.snapshot.value;
       if (drafts.current === pair) {
         updateDirty(pair);
         if (!draft.snapshot.revision) {
@@ -465,6 +514,7 @@ export default function Text({
     const mac = navigator.platform.startsWith('Mac');
     function onSearchKey(event: KeyboardEvent) {
       if (
+        structure ||
         event.defaultPrevented ||
         event.isComposing ||
         document.querySelector('dialog[open]')
@@ -521,6 +571,7 @@ export default function Text({
         return;
       event.preventDefault();
       if (
+        structure ||
         event.repeat ||
         event.isComposing ||
         document.querySelector('dialog[open]')
@@ -536,7 +587,7 @@ export default function Text({
     return () => window.removeEventListener('keydown', onSave, true);
   });
 
-  return (
+  const original = (
     <>
       <div className="tools">
         <strong>Text Compare</strong>
@@ -827,6 +878,33 @@ export default function Text({
       {message && <p role="status">{message}</p>}
       {error && <p role="alert">{error}</p>}
       <div className="editor" ref={host} />
+    </>
+  );
+
+  return (
+    <>
+      {supportsStructure && (
+        <div className="tools">
+          <button
+            type="button"
+            onClick={toggleStructure}
+            disabled={saving !== null}
+          >
+            {structure ? '원문 보기' : '구조 보기'}
+          </button>
+          {structure && <span>읽기 전용</span>}
+        </div>
+      )}
+      <div className="text-original" hidden={structure !== null}>
+        {original}
+      </div>
+      {structure && (
+        <StructuredText
+          key={leftSide}
+          left={structure[leftSide]}
+          right={structure[rightSide]}
+        />
+      )}
     </>
   );
 }

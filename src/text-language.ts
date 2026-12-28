@@ -58,6 +58,13 @@ export function textLanguage(fileName: string) {
   return names.get(name) ?? extensions.get(fileExtension(name)) ?? 'plaintext';
 }
 
+export function structureFormat(fileName: string) {
+  const language = textLanguage(fileName);
+  if (language === 'xml') return language;
+  if (language === 'json')
+    return textComparisonRule(fileName) ? 'jsonc' : language;
+}
+
 export type CommentRange = [start: number, end: number];
 export type CommentScannerFactory = () => (line: string) => CommentRange[];
 
