@@ -649,12 +649,17 @@ impl Copies {
         if self.serial != id {
             return Err(stale.into());
         }
+        use review::ReviewKind;
+
         let reviewed = self.activated.is_some();
-        let (pending, short_on_space) = if reviewed {
+        let (pending, short_on_space, kind) = if reviewed {
             self.take_reviewed_plan(&overwrite)?
         } else {
-            (self.pending.take().ok_or(stale)?, false)
+            (self.pending.take().ok_or(stale)?, false, ReviewKind::Normal)
         };
+        if kind == ReviewKind::Sync && short_on_space {
+            return Err("동기화에 필요한 여유 공간이 부족합니다. 다시 확인하세요.".into());
+        }
         let pair = self.pair.as_deref().ok_or(stale)?;
         let _pins = pin_transfer(pair)?;
         let mut transfer = control.start(id, send)?;
@@ -662,6 +667,9 @@ impl Copies {
         // portion of the snapshot under a new comparison ID.
         self.comparisons.interrupt_for_transfer()?;
         self.reviews.start(id, reviewed, &pending, &self.affected);
+        if kind == ReviewKind::MirrorTrash {
+            return self.execute_mirror_trash(id, pending, &mut transfer);
+        }
         let Pending {
             source,
             moving,
@@ -680,6 +688,7 @@ impl Copies {
             &pair[source].read,
             &pair[1 - source].read,
             moving,
+            kind == ReviewKind::Sync,
             requests,
             &folders,
             &rejected,

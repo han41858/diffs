@@ -2,7 +2,171 @@ import assert from 'node:assert/strict';
 import { setGlob } from './browser-helpers.mjs';
 import { dispatchFolderKey } from './shortcuts.mjs';
 
+async function testSyncQueue(browser, url) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8000);
+  try {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'platform', { value: 'Win32' });
+      window.isTauri = true;
+      const roots = ['C:\\left', 'C:\\right'];
+      const left = {
+        path: 'left-only',
+        status: 'left',
+        left: { size: 1, modified: 10 },
+      };
+      const right = {
+        path: 'right-only',
+        status: 'right',
+        right: { size: 1, modified: 10 },
+      };
+      const copied = { ...left, status: 'same', right: left.left };
+      const mock = (window.syncQueueMock = { calls: [], online: false });
+      window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+      window.__TAURI_INTERNALS__ = {
+        metadata: {
+          currentWindow: { label: 'main' },
+          currentWebview: { label: 'main' },
+        },
+        transformCallback: () => 0,
+        unregisterCallback() {},
+        async invoke(command, args) {
+          switch (command) {
+            case 'plugin:event|listen':
+              return 0;
+            case 'plugin:event|unlisten':
+            case 'show_transfer_taskbar':
+            case 'cancel_comparison':
+              return;
+            case 'choose_source':
+            case 'plugin:dialog|open':
+              return roots.shift();
+            case 'directory':
+              return true;
+            case 'file_type_icon':
+              return new ArrayBuffer(0);
+            case 'double_click_interval_ms':
+              return 500;
+            case 'available_space':
+              return 4096;
+            case 'start_comparison':
+              return { id: 'initial', rows: [left, right] };
+            case 'sync_trash_available':
+              return true;
+            case 'prepare_transfer_review': {
+              const { paths, sync, mirrorTrash } = args;
+              mock.calls.push(['prepare', paths, sync, mirrorTrash]);
+              return {
+                id: paths[0],
+                available: 4096,
+                files: paths.map((path) => ({
+                  path,
+                  target: path,
+                  size: 1,
+                  exists: false,
+                })),
+              };
+            }
+            case 'approve_transfer_review':
+              mock.calls.push(['approve', args.id, args.overwrite]);
+              return;
+            case 'cancel_transfer_review':
+              return;
+            case 'activate_transfer_review':
+              mock.calls.push(['activate', args.id]);
+              if (args.id === 'right-only') throw Error('연결 끊김');
+              return { id: 7, required: 1, available: 4096 };
+            case 'execute_copy':
+              mock.calls.push(['execute', args.id, args.overwrite]);
+              return [{ path: 'left-only', status: 'copied' }];
+            case 'refresh_transfer':
+              return new Promise((resolve) => {
+                mock.patch = () =>
+                  resolve({ rows: [copied], removed: [], errors: [] });
+              });
+            case 'recover_transfer_comparison':
+              mock.calls.push(['recover']);
+              if (!mock.online) throw Error('연결 끊김');
+              return { id: 'new', rows: [copied, right] };
+            default:
+              throw Error(command);
+          }
+        },
+      };
+    });
+    await page.goto(url);
+    await page
+      .getByRole('combobox', { name: '폴더 비교 방식' })
+      .selectOption('quick');
+    const button = (name) => page.getByRole('button', { name, exact: true });
+    for (const side of ['왼쪽', '오른쪽']) {
+      await button(`${side} 비교 항목 선택`).click();
+    }
+    const preview = page.getByRole('dialog', { name: '폴더 동기화 미리보기' });
+    const mode = preview.getByRole('combobox', { name: '동기화 방향' });
+    const approve = preview.getByRole('button', { name: '계획 승인 및 실행' });
+    const deleteCandidates = preview.getByRole('checkbox', {
+      name: '미러 삭제 후보 포함',
+    });
+    await button('동기화 미리보기').click();
+    await mode.selectOption('mirror-left');
+    assert.equal(await deleteCandidates.isChecked(), false);
+    await deleteCandidates.check();
+    const deleteApproval = preview.getByRole('checkbox', {
+      name: /휴지통으로 이동하는 데 동의/,
+    });
+    await deleteApproval.waitFor();
+    assert.equal(await deleteApproval.isChecked(), false);
+    assert.equal(await approve.isDisabled(), true);
+    await deleteApproval.check();
+    assert.equal(await approve.isEnabled(), true);
+    await page.keyboard.press('Escape');
+    assert.deepEqual(await page.evaluate(() => window.syncQueueMock.calls), []);
+
+    await button('동기화 미리보기').click();
+    await mode.selectOption('two-way');
+    await approve.click();
+    await page.waitForFunction(() => window.syncQueueMock.patch);
+    assert.deepEqual(await page.evaluate(() => window.syncQueueMock.calls), [
+      ['prepare', ['left-only'], true, false],
+      ['approve', 'left-only', []],
+      ['prepare', ['right-only'], true, false],
+      ['approve', 'right-only', []],
+      ['activate', 'left-only'],
+      ['execute', 7, []],
+    ]);
+    await page.evaluate(() => window.syncQueueMock.patch());
+    await button('목록 다시 확인').click();
+    await page.getByRole('alert').filter({ hasText: '연결 끊김' }).waitFor();
+    await page.evaluate(() => {
+      window.syncQueueMock.online = true;
+    });
+    await button('목록 다시 확인').click();
+    await button('목록 다시 확인').waitFor({ state: 'hidden' });
+    const queue = page.getByText('전송 대기 1건 · 대기열 중지됨', {
+      exact: true,
+    });
+    await queue.click();
+    await page.getByText('남은 상대 경로', { exact: true }).click();
+    await page
+      .getByRole('list', { name: '전송 대기 순서' })
+      .getByText('right-only', { exact: true })
+      .waitFor();
+    await page
+      .getByRole('status')
+      .filter({ hasText: /^1개 복사 완료$/ })
+      .waitFor();
+    assert.deepEqual(
+      await page.evaluate(() => window.syncQueueMock.calls.slice(-3)),
+      [['activate', 'right-only'], ['recover'], ['recover']],
+    );
+  } finally {
+    await page.close();
+  }
+}
+
 export async function testCopy(browser, url) {
+  await testSyncQueue(browser, url);
   const page = await browser.newPage();
   page.setDefaultTimeout(8000);
   try {
