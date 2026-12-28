@@ -331,7 +331,13 @@ export async function testStructureFilter(page, respond, file, dir, roots) {
   await swap.click();
   await setGlob(page, 'Include', 'both');
   assert.deepEqual(await paths(), []);
-  await setGlob(page, 'Include', 'both/**');
+  await setGlob(page, 'Include', '[abc');
+  await list
+    .getByRole('alert')
+    .filter({ hasText: '잘못된 glob 패턴' })
+    .waitFor();
+  assert.deepEqual(await paths(), []);
+  await setGlob(page, 'Include', 'both/**\n \n');
   assert.deepEqual(await paths(), ['both', 'both/only.ts']);
   await setGlob(page, 'Exclude', '**/only.ts');
   assert.deepEqual(await paths(), []);

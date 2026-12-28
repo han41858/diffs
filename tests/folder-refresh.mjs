@@ -143,6 +143,12 @@ export async function testFolderRefresh(browser) {
                     };
                   });
                 }
+                case 'resolve_comparison':
+                  (mock.reads ??= []).push(args.path);
+                  return {
+                    id: args.id,
+                    row: { path: args.path, status: 'same' },
+                  };
                 case 'cancel_comparison':
                   mock.cancelled.push(args.id);
                   return;
@@ -1000,7 +1006,7 @@ export async function testFolderRefresh(browser) {
         assert.deepEqual(await calls(), [roots, roots]);
         assert.deepEqual(
           await page.evaluate(() => window.folderRefreshMock.patches),
-          [{ id: 4, left: roots[0], right: roots[1] }],
+          [{ id: 4, left: roots[0], right: roots[1], deferPrecision: true }],
         );
         assert.deepEqual(
           await page.evaluate(() => window.folderRefreshMock.plans.at(-1)),
@@ -1472,6 +1478,24 @@ export async function testFolderRefresh(browser) {
         await assertRowStatus(row(targetPath), '내용 다름');
         // The parent lies outside the mounted window while its child has focus.
         await list.evaluate((el) => (el.scrollTop = 0));
+        assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
+
+        await refresh.click();
+        await setGlob(page, 'Include', 'src/**');
+        await setGlob(page, 'Exclude', '**/hidden.ts');
+        await respond([
+          ...final,
+          file('src/probe.ts', 'pending'),
+          file('src/hidden.ts', 'pending'),
+          file('outside.ts', 'pending'),
+        ]);
+        await statusText(
+          /범위 처리 완료 · 1 \/ 1 · 범위 밖 미판정 2개/,
+        ).waitFor();
+        assert.deepEqual(
+          await page.evaluate(() => window.folderRefreshMock.reads),
+          ['src/probe.ts'],
+        );
         assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
       }
     } finally {

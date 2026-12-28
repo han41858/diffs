@@ -9,15 +9,41 @@ import {
 import type { FolderSettings } from './recent';
 
 export type FolderFilter = Pick<FolderSettings, 'mode' | 'include' | 'exclude'>;
+export type PathScope = ((path: string) => boolean) | null;
 export type FilterInput = {
   criteria: FolderFilter;
+  matchesPath: PathScope;
   tree: Entry[];
   partial: boolean;
   empty: { left: Set<string>; right: Set<string> };
 };
 
+const nonBlank = (pattern: string) => pattern.trim() !== '';
+const allPaths = () => true;
+
+export function compilePathScope(
+  include: string[],
+  exclude: string[],
+): PathScope {
+  const options = { dot: true, strictBrackets: true, nonegate: true };
+  try {
+    const included = include
+      .filter(nonBlank)
+      .map((pattern) => match(pattern, options));
+    const excluded = exclude
+      .filter(nonBlank)
+      .map((pattern) => match(pattern, options));
+    if (!included.length && !excluded.length) return allPaths;
+    return (path) =>
+      (!included.length || included.some((test) => test(path))) &&
+      !excluded.some((test) => test(path));
+  } catch {
+    return null;
+  }
+}
+
 export function hasFilter({ mode, include, exclude }: FolderFilter) {
-  return mode !== 'all' || include.length > 0 || exclude.length > 0;
+  return mode !== 'all' || include.some(nonBlank) || exclude.some(nonBlank);
 }
 
 function matchesStatus(
@@ -41,24 +67,20 @@ const projections = new WeakMap<FolderFilter, WeakMap<Entry[], Entry[]>>();
 
 function filterArguments({
   criteria,
+  matchesPath,
   tree,
   partial,
   empty,
 }: FilterInput): Parameters<typeof filterTree> {
+  if (!matchesPath) throw Error('잘못된 glob 패턴입니다.');
   let cache = projections.get(criteria);
   if (!cache) projections.set(criteria, (cache = new WeakMap()));
-  const options = { dot: true, strictBrackets: true, nonegate: true };
-  const included = criteria.include.map((pattern) => match(pattern, options));
-  const excluded = criteria.exclude.map((pattern) => match(pattern, options));
-  const matchesPath = ({ path }: Entry) =>
-    (!included.length || included.some((test) => test(path))) &&
-    !excluded.some((test) => test(path));
   if (criteria.mode === 'structure') {
     // A common folder matches via surviving evidence below it, never by its
     // unfiltered summary. Outside that scope, evidence cannot match on its own.
     return [
       tree,
-      (row: Entry) => row.structureChanged && matchesPath(row),
+      (row: Entry) => row.structureChanged && matchesPath(row.path),
       () => true,
       cache,
       isCommonFolder,
@@ -67,7 +89,7 @@ function filterArguments({
   return [
     tree,
     (row: Entry) =>
-      matchesStatus(row, criteria.mode, partial) && matchesPath(row),
+      matchesStatus(row, criteria.mode, partial) && matchesPath(row.path),
     (row: Entry) => empty.left.has(row.path) || empty.right.has(row.path),
     cache,
     undefined,
