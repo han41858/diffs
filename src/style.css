@@ -410,6 +410,33 @@ button.row:hover {
 .tools {
   flex-wrap: wrap;
 }
+.difference-navigation {
+  flex-wrap: nowrap;
+  flex: none;
+  gap: 4px;
+  padding: 4px 6px;
+}
+@media (max-width: 600px) {
+  .folder:has(.transfer-slot .transfer) .difference-navigation {
+    display: none;
+  }
+}
+.difference-navigation button {
+  flex: none;
+  white-space: nowrap;
+  min-block-size: 28px;
+  padding: 3px 6px;
+}
+.difference-navigation button[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: default;
+}
+.difference-navigation span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
 .text-block-actions select {
   max-width: 100%;
   min-width: 0;

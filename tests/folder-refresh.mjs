@@ -310,7 +310,7 @@ export async function testFolderRefresh(browser) {
       const progress = page.getByRole('progressbar', {
         name: '폴더 비교 진행률',
       });
-      const toolbar = page.locator('.folder .tools');
+      const toolbar = page.getByRole('region', { name: '폴더 비교 도구' });
       const bounds = () =>
         Promise.all([toolbar.boundingBox(), list.boundingBox()]);
       async function toolbarLayout() {
