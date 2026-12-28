@@ -190,6 +190,29 @@ button:not(.row, .zone-trigger, [data-source]):hover {
   flex: 1;
   min-height: 0;
 }
+.text-original:not([hidden]) {
+  display: contents;
+}
+.structured-text {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.structured-text .tools {
+  flex-wrap: wrap;
+}
+.structured-text ol {
+  margin: 0;
+  padding: 8px 22px 8px 46px;
+}
+.structured-text li {
+  padding: 6px 0;
+  overflow-wrap: anywhere;
+}
+.structured-text code {
+  unicode-bidi: isolate;
+  white-space: pre-wrap;
+}
 .monaco-editor .diffs-inline-removed {
   background-color: rgb(63 125 255 / 27%);
 }

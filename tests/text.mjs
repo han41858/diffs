@@ -725,6 +725,142 @@ export async function testTextCommentRule(page, drop) {
   await back.click();
 }
 
+export async function testTextStructure(page, drop) {
+  const region = page.getByRole('region', { name: '구조 비교', exact: true });
+  const structure = page.getByRole('button', {
+    name: '구조 보기',
+    exact: true,
+  });
+  const original = page.getByRole('button', { name: '원문 보기', exact: true });
+  const back = page.getByRole('button', { name: '뒤로 가기', exact: true });
+  const structureStatus = region.getByRole('status', {
+    name: '구조 비교 결과',
+  });
+  const byteStatus = region.getByRole('status', { name: '원본 바이트 비교' });
+  const rows = region.getByRole('listitem');
+
+  async function open(ext, left, right) {
+    const roots = [
+      `/sample/structure-left.${ext}`,
+      `/sample/structure-right.${ext}`,
+    ];
+    await page.evaluate(
+      ([roots, values]) => {
+        window.blockText = Object.fromEntries(
+          roots.map((root, i) => [root, values[i]]),
+        );
+        window.savedText = undefined;
+      },
+      [roots, [left, right]],
+    );
+    await drop(0, roots);
+    await structure.click();
+  }
+
+  async function change(path, action) {
+    const row = rows.filter({ has: page.getByText(path, { exact: true }) });
+    await row.getByText(action, { exact: true }).waitFor();
+  }
+
+  await open('JSON', '{"a":1,"b":2}', '{"b":2,"a":1.0}');
+  await structureStatus.getByText('구조 동일', { exact: true }).waitFor();
+  await byteStatus.getByText('원본 바이트 다름', { exact: true }).waitFor();
+  await original.click();
+  await textPanes(page).nth(1).locator('.view-lines').click();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Shift+End');
+  await page.keyboard.insertText('{"b":2,"a":3}');
+  const saveState = page.getByRole('status', { name: '오른쪽 저장 상태' });
+  await saveState.getByText('미저장').waitFor();
+  await structure.click();
+  await change('$["a"]', '변경');
+  await region
+    .getByText('구조는 미저장 초안 포함 · 바이트는 저장본 기준')
+    .waitFor();
+  assert.equal(
+    await page.getByRole('button', { name: '오른쪽 저장' }).isVisible(),
+    false,
+  );
+  await page.keyboard.press('ControlOrMeta+s');
+  assert.equal(await page.evaluate(() => window.savedText), undefined);
+  await original.click();
+  await saveState.getByText('미저장').waitFor();
+  await textPanes(page).nth(1).locator('.view-lines').click();
+  await page.keyboard.press('ControlOrMeta+z');
+  await saveState.getByText('저장됨').waitFor();
+  await back.click();
+
+  await open('json', '{"array":[1,2],"old":0}', '{"array":[2,1],"new":0}');
+  await change('$["array"][0]', '변경');
+  await change('$["array"][1]', '변경');
+  await change('$["old"]', '삭제');
+  await change('$["new"]', '추가');
+  await page.getByRole('button', { name: '좌우 바꾸기' }).click();
+  await change('$["old"]', '추가');
+  await change('$["new"]', '삭제');
+  await back.click();
+
+  await open('jsonc', '{/* note */"a":1,}', '{"a":1}');
+  await structureStatus.getByText('구조 동일').waitFor();
+  await back.click();
+
+  await open('xml', '<r/>', '<r/>');
+  await structureStatus.getByText('구조 동일').waitFor();
+  await byteStatus.getByText('원본 바이트 동일', { exact: true }).waitFor();
+  await back.click();
+
+  await open(
+    'xml',
+    '<r id="a" old="1"><item>one</item><item>two</item><x/></r>',
+    '<r new="1" id="b"><x/><item>one</item><item>new</item><item>three</item></r>',
+  );
+  await change('/r[1]/@id', '변경');
+  await change('/r[1]/@old', '삭제');
+  await change('/r[1]/@new', '추가');
+  await change('/r[1]/item[2]/#text[1]', '변경');
+  await change('/r[1]/item[3]', '추가');
+  await change('/r[1]/#순서', '변경');
+  assert.equal(await rows.count(), 6);
+  await back.click();
+
+  await open(
+    'xml',
+    '<?xml version="1.0"?><r xmlns:p="urn:example" a="1" b="2"><p:x>&amp;</p:x></r>',
+    '<r b="2" a="1" xmlns:q="urn:example"><q:x><![CDATA[&]]></q:x></r>',
+  );
+  await structureStatus.getByText('구조 동일').waitFor();
+  await byteStatus.getByText('원본 바이트 다름', { exact: true }).waitFor();
+  await back.click();
+
+  for (const [ext, invalid, valid, message] of [
+    ['json', String.raw`{"a":1,"\u0061":2}`, '{}', '중복 JSON 객체 키'],
+    ['json', '{"a":[1,]}', '{}', '구문이 올바르지 않습니다'],
+    ['xml', '<r a="1" a="2"/>', '<r/>', '중복 XML 속성'],
+    [
+      'xml',
+      '<r xmlns:a="urn:x" xmlns:b="urn:x" a:x="1" b:x="2"/>',
+      '<r/>',
+      '중복 XML 속성',
+    ],
+    ['xml', '<r><x></r>', '<r/>', '구문이 올바르지 않습니다'],
+    ['xml', '<!DOCTYPE r><r/>', '<r/>', 'XML DTD는 지원하지 않습니다'],
+    ['json', '['.repeat(65) + '0' + ']'.repeat(65), '[]', '중첩 깊이'],
+    ['xml', '<r>'.repeat(65) + '</r>'.repeat(65), '<r/>', '중첩 깊이'],
+    ['json', ' '.repeat(256 * 1024) + 'null', 'null', '256 KiB'],
+  ]) {
+    await open(ext, invalid, valid);
+    await region
+      .getByRole('alert')
+      .filter({ hasText: `왼쪽: ${message}` })
+      .waitFor();
+    await structureStatus.getByText('구조 비교 불가').waitFor();
+    assert.equal(await rows.count(), 0);
+    await original.click();
+    await textPanes(page).first().waitFor();
+    await back.click();
+  }
+}
+
 export async function testLargeText(page) {
   const mib = 1024 ** 2;
   const pair = async (size, mode = 'last') =>
