@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { setGlob } from './browser-helpers.mjs';
 import { dispatchFolderKey } from './shortcuts.mjs';
 
 export async function testCopy(browser, url) {
@@ -1763,6 +1764,8 @@ export async function testCopy(browser, url) {
       .waitFor();
     assert.equal((await list.boundingBox()).y, listTop);
     assert.equal(await focusPath(), 'renamed');
+    // Include the third file again after the filtered trash scenario.
+    await setGlob(page, 'Exclude', 'src/hidden\nsrc/0-*');
     await cell('왼쪽', 'src/a').click();
     for (const path of ['src/b', 'src/c']) {
       await cell('왼쪽', path).click({ modifiers: ['Control'] });
@@ -1806,6 +1809,16 @@ export async function testCopy(browser, url) {
       copied: 1024,
     });
     await waitTaskbar('normal', 66);
+    await noEstimate();
+    await mixedProgress({
+      index: 3,
+      path: 'src/c',
+      bytes: 3072,
+      committed: 3072,
+      copied: 2048,
+    });
+    await progress.getByText('3 KiB / 3 KiB · 99%', { exact: true }).waitFor();
+    await waitTaskbar('normal', 99);
     await noEstimate();
     await page.evaluate(() =>
       window.copyMock.finish(
