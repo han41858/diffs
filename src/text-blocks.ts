@@ -2,6 +2,7 @@ import type {
   editor,
   Selection,
 } from 'monaco-editor/esm/vs/editor/editor.api.js';
+import type { CommentRange, CommentScannerFactory } from './text-language';
 
 type LineSpan = { start: number; end: number };
 type DiffSide = 'original' | 'modified';
@@ -13,19 +14,56 @@ export type TextNormalization = {
   letterCase: boolean;
 };
 
+const blank = /^[ \t]*$/;
+
+function withoutComments(line: string, ranges: CommentRange[]) {
+  const parts: string[] = [];
+  let offset = 0;
+  let previous = '';
+  for (const [start, end] of ranges) {
+    const part = line.slice(offset, start);
+    parts.push(part);
+    previous = part.at(-1) ?? previous;
+    offset = end;
+    if (/[ \t]/.test(previous)) {
+      // Keep one side of the spacing around an inline comment.
+      while (/[ \t]/.test(line[offset] ?? '')) offset++;
+    } else if (/[\w.+-]/.test(previous) && /[\w.+-]/.test(line[offset] ?? '')) {
+      // Removing a comment must not join two bare tokens.
+      parts.push(' ');
+      previous = ' ';
+    }
+  }
+  const suffix = line.slice(offset);
+  const prefix = parts.join('');
+  return blank.test(suffix) ? prefix.replace(/[ \t]+$/, '') : prefix + suffix;
+}
+
 export function projectLines(
   model: editor.ITextModel,
   options: TextNormalization,
+  comments?: { createScanner: CommentScannerFactory; only: boolean },
 ) {
   const lines: string[] = [];
   const originalLines: number[] = [];
+  const scan = comments?.createScanner();
   for (let line = 1; line <= model.getLineCount(); line++) {
     const original = model.getLineContent(line);
-    if (options.blankLines && /^[ \t]*$/.test(original)) continue;
-    let value = original;
+    const ranges = scan?.(original);
+    if (comments?.only) {
+      if (ranges?.length) {
+        lines.push(
+          ranges.map(([start, end]) => original.slice(start, end)).join(' '),
+        );
+        originalLines.push(line);
+      }
+      continue;
+    }
+    let value = ranges?.length ? withoutComments(original, ranges) : original;
+    if ((ranges?.length || options.blankLines) && blank.test(value)) continue;
     if (options.indentation || options.whitespace) {
-      const indent = /^[ \t]*/.exec(original)![0];
-      let body = original.slice(indent.length);
+      const indent = /^[ \t]*/.exec(value)![0];
+      let body = value.slice(indent.length);
       if (options.whitespace) body = body.replace(/[ \t]/g, '');
       value = (options.indentation ? '' : indent) + body;
     }
