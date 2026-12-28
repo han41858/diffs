@@ -415,6 +415,11 @@ button.row:hover {
   gap: 4px;
   padding: 4px 6px;
 }
+@media (max-width: 600px) {
+  .folder:has(.transfer-slot .transfer) .difference-navigation {
+    display: none;
+  }
+}
 .difference-navigation button {
   min-block-size: 28px;
   padding: 3px 6px;

@@ -295,6 +295,7 @@ async function testDifferenceNavigation(browser, png) {
               case 'read_image':
                 return Uint8Array.from(image).buffer;
               case 'plugin:event|unlisten':
+              case 'show_transfer_taskbar':
               case 'cancel_comparison':
                 return;
               default:
