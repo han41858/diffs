@@ -3,6 +3,7 @@ import { url } from './browser-helpers.mjs';
 import { nativeFolderPaths } from './folder-path.mjs';
 import {
   assertReadOnlyFind,
+  testSelectedCharacters,
   testSelectedLines,
   testTextNormalization,
   testTextCommentRule,
@@ -670,6 +671,7 @@ export async function testNativeDropPairs(browser, images) {
     await leave.getByRole('button', { name: '변경 폐기' }).click();
 
     await testTextFind(page, drop);
+    await testSelectedCharacters(page, drop);
     await testSelectedLines(page, drop);
     await testTextNormalization(page, drop);
     await testTextInline(page, drop);

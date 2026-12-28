@@ -696,6 +696,10 @@ export async function testFolder(browser, dir) {
       await page.getByRole('group', { name: '선택 줄 반영' }).count(),
       0,
     );
+    assert.equal(
+      await page.getByRole('group', { name: '문자 범위 반영' }).count(),
+      0,
+    );
     if (keyboard) await page.keyboard.press('Escape');
     else await back.click();
     await leaf.waitFor();
