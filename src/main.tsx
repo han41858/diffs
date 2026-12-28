@@ -20,7 +20,7 @@ import { listen } from '@tauri-apps/api/event';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { ChevronDown, ArrowLeft, X } from 'lucide-react';
+import { ChevronDown, ArrowLeft, FolderSearch, X } from 'lucide-react';
 import {
   cancelComparison,
   fileName,
@@ -1630,7 +1630,9 @@ function App() {
   const listingRows = rows ?? partialRows;
   const initialWork = useRef<AbortController | null>(null);
   const initialRegistration = useRef<Promise<void> | null>(null);
+  const [scopeChanging, setScopeChanging] = useState(false);
   const stopInitialScan = useCallback(() => {
+    setScopeChanging(false);
     initialWork.current?.abort();
     initialWork.current = null;
     setPartialRows(null);
@@ -1967,7 +1969,6 @@ function App() {
   const scopeDialog = useRef<HTMLDialogElement>(null);
   const [scanScope, setScanScope] = useState<string[]>([]);
   const [omittedCount, setOmittedCount] = useState(0);
-  const [scopeChanging, setScopeChanging] = useState(false);
 
   async function run(
     a: Source,
@@ -2012,6 +2013,7 @@ function App() {
       initialWork.current = initial;
       setInitialProgress({ id: '', phase: 'started' });
     }
+    setScopeChanging(scopeChange !== undefined);
     if (scopeChange !== undefined) baseline.current = null;
     if (isPatch || recoveryBaseline) {
       patchLock.current = id;
@@ -2253,7 +2255,10 @@ function App() {
         patchLock.current = null;
         updatePrecisionGate();
       }
-      if (id === generation.current) setPending(null);
+      if (id === generation.current) {
+        setScopeChanging(false);
+        setPending(null);
+      }
     }
   }
   async function changeFolder(index: number, path: string) {
@@ -2476,6 +2481,8 @@ function App() {
           <>
             <button
               type="button"
+              title="폴더 탐색 범위"
+              aria-label="폴더 탐색 범위"
               disabled={
                 busy ||
                 preparing ||
@@ -2486,10 +2493,11 @@ function App() {
               onClick={() => {
                 const dialog = scopeDialog.current;
                 dialog?.querySelector('form')?.reset();
+                dialog?.querySelector('textarea')?.setCustomValidity('');
                 dialog?.showModal();
               }}
             >
-              폴더 탐색 범위
+              <FolderSearch size={15} aria-hidden="true" />
             </button>
             <dialog ref={scopeDialog} aria-labelledby="scan-scope-title">
               <form
@@ -2538,7 +2546,6 @@ function App() {
                     setScanScope(paths);
                     return;
                   }
-                  setScopeChanging(true);
                   void run(
                     pair[0],
                     pair[1],
@@ -2549,7 +2556,7 @@ function App() {
                     },
                     undefined,
                     paths,
-                  ).finally(() => setScopeChanging(false));
+                  );
                 }}
               >
                 <h2 id="scan-scope-title">폴더 탐색 범위</h2>

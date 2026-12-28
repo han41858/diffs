@@ -465,10 +465,11 @@ mod tests {
     #[test]
     fn explicit_scope_is_literal_and_symmetric() {
         let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(temp.path(), 1, 1);
+        let paths = fixture(&temp.path().canonicalize().unwrap(), 1, 1);
         fs::create_dir(paths[0].join("excluded-only-left")).unwrap();
         fs::write(paths[1].join("excluded-only-left"), b"also outside scope").unwrap();
-        #[cfg(unix)]
+        // APFS rejects invalid UTF-8 at file creation.
+        #[cfg(target_os = "linux")]
         {
             use std::os::unix::ffi::OsStrExt;
             let invalid = std::ffi::OsStr::from_bytes(b"invalid-\xff");
@@ -488,6 +489,24 @@ mod tests {
         assert!(scope.is_limited());
         assert!(scope.excludes("group-0/nested/file"));
         assert!(!scope.excludes("group-0/nested-other"));
+        // Adding children under an omitted root must not add any scan steps.
+        let steps = || {
+            let count = std::cell::Cell::new(0);
+            scan_root_scoped(
+                &paths[0],
+                &|| {
+                    count.set(count.get() + 1);
+                    Ok(())
+                },
+                None,
+                &scope,
+            )
+            .unwrap();
+            count.get()
+        };
+        let before = steps();
+        fs::create_dir_all(paths[0].join("excluded-only-left/deep/subtree")).unwrap();
+        assert_eq!(steps(), before);
         let roots = paths.map(|path| {
             let mut root = ReadRoot::discover(&path).unwrap();
             root.scope = scope.clone();

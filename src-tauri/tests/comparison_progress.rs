@@ -47,11 +47,17 @@ fn refresh_inherits_committed_exclusions_and_empty_scope_clears_them() {
         .unwrap();
     assert_eq!(refreshed.omitted, ["cache"]);
     assert!(refreshed.rows.is_empty());
+    for root in [&left, &right] {
+        assert!(copies.lock().unwrap().require_folder_write(root).is_err());
+    }
 
     let full = begin(&copies)
         .run_scoped(&copies, [&left, &right], true, Vec::new(), |_| {})
         .unwrap();
     assert!(full.omitted.is_empty());
+    for root in [&left, &right] {
+        copies.lock().unwrap().require_folder_write(root).unwrap();
+    }
     assert!(full
         .rows
         .iter()

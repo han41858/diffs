@@ -65,6 +65,10 @@ export async function testFilterPublication(
   await dialog.getByRole('button', { name: '취소' }).click();
   await scope.click();
   assert.equal(await pathsField.inputValue(), '');
+  assert.equal(
+    await pathsField.evaluate((field) => field.validity.valid),
+    true,
+  );
   await dialog.getByRole('button', { name: '범위 적용 및 다시 탐색' }).click();
   assert.equal(await scanCount(), scans);
   const commands = () =>
