@@ -139,8 +139,10 @@ export async function testFolderRefresh(browser) {
                     exclusions: args.scanExclusions ?? null,
                   });
                   const id = String(mock.calls.length);
+                  const startedAt = performance.now();
                   return new Promise((resolve, reject) => {
                     mock.pending = {
+                      startedAt,
                       resolve: (rows, omitted) =>
                         resolve({ id, rows, omitted }),
                       reject,
@@ -1546,34 +1548,42 @@ export async function testFolderRefresh(browser) {
         const copy = toolbar.getByRole('button', { name: '오른쪽으로 복사' });
         await copy.waitFor();
         assert.equal(await copy.isEnabled(), true);
+      }
 
-        // Synthetic UNC selection and channel responses, not a live SMB mount.
+      // Replay the same synthetic channel responses, not a live SMB mount.
+      for (const share of platform === 'Win32' ? [false, true] : []) {
         await page.reload();
-        await page.evaluate(() => {
+        await page.evaluate((share) => {
           const mock = window.folderRefreshMock;
           mock.shareRoots = [
             String.raw`\\server\share\left`,
             String.raw`\\server\share\right`,
           ];
-          mock.paths = mock.shareRoots.slice();
-        });
+          mock.paths = share ? mock.shareRoots.slice() : ['/left', '/right'];
+        }, share);
         await chooseFolders();
         await page.waitForFunction(() => window.folderRefreshMock.pending);
-        const children = Array.from({ length: 96 }, (_, index) =>
-          file(`src/m${String(index).padStart(2, '0')}.ts`, 'left'),
+        const batchSize = 128;
+        const children = Array.from({ length: 1024 }, (_, index) =>
+          file(`src/m${String(index).padStart(4, '0')}.ts`, 'left'),
         );
         const scanLeft = (files) =>
           files.map(({ path }) => entry('left', path));
         await report({
           phase: 'scanning',
-          left: children.length,
+          left: batchSize,
           right: 0,
-          entries: scanLeft(children),
+          entries: scanLeft(children.slice(0, batchSize)),
         });
+        await row('src').waitFor();
+        const firstRowMs = await page.evaluate(
+          () => performance.now() - window.folderRefreshMock.pending.startedAt,
+        );
         await statusText(/폴더 탐색 중/).waitFor();
+        await filterStatus(/차이만/);
         await row('src').locator('.left [data-folder-toggle]').click();
         assert.ok(
-          (await list.locator('[role="listitem"]').count()) < children.length,
+          (await list.locator('[role="listitem"]').count()) < batchSize,
         );
         await assertRowStatus(row('src'), '파일 정보 확인 대기');
         const targetPath = children[48].path;
@@ -1582,11 +1592,13 @@ export async function testFolderRefresh(browser) {
         for (let i = 0; i < 48; i++) await page.keyboard.press('ArrowDown');
         assert.equal(await focusPath(), targetPath);
         assert.ok(await list.evaluate((el) => el.scrollTop > 0));
+        await targetCell.click();
+        assert.equal(await list.locator('[data-picked]').count(), 0);
         const y = (await targetCell.boundingBox()).y;
         const first = file('src/a-scan.ts', 'left');
         await report({
           phase: 'scanning',
-          left: children.length + 1,
+          left: batchSize + 1,
           right: 1,
           entries: [...scanLeft([first]), entry('right', targetPath)],
         });
@@ -1594,6 +1606,27 @@ export async function testFolderRefresh(browser) {
         assert.equal(await row(targetPath).count(), 1);
         await assertRowStatus(row(targetPath), '파일 정보 확인 대기');
         assert.ok(Math.abs((await targetCell.boundingBox()).y - y) < 1);
+
+        for (
+          let offset = batchSize;
+          offset < children.length;
+          offset += batchSize
+        ) {
+          const end = offset + batchSize;
+          await report({
+            phase: 'scanning',
+            left: end + 1,
+            right: 1,
+            entries: scanLeft(children.slice(offset, end)),
+          });
+        }
+        const discoveries = children.length + 2;
+        await statusText(
+          `폴더 탐색 중 · 발견한 파일 ${discoveries}개`,
+        ).waitFor();
+        console.log(
+          `Synthetic ${share ? 'UNC' : 'local'}: first row observed ${firstRowMs.toFixed(1)} ms, reported files ${discoveries}`,
+        );
 
         const second = file('src/a-metadata.ts', 'right');
         const confirmed = file(targetPath);
@@ -1645,6 +1678,8 @@ export async function testFolderRefresh(browser) {
         await list.evaluate((el) => (el.scrollTop = 0));
         assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
 
+        if (!share) continue;
+        await filterStatus('전체');
         // The comparison survived the cancelled scan. Lose the result of a move
         // and return an empty patch: that is not evidence that it is safe to retry.
         await page.evaluate(

@@ -1819,6 +1819,17 @@ export async function testCopy(browser, url) {
     });
     await waitTaskbar('normal', 66);
     await noEstimate();
+    for (const partial of [256, 512]) {
+      await mixedProgress({
+        index: 3,
+        path: 'src/c',
+        bytes: 2048 + partial,
+        committed: 2048,
+        copied: 1024 + partial,
+        write_sample: { elapsed_ms: partial === 256 ? 3000 : 4000, epoch: 0 },
+      });
+    }
+    await waitEstimate('256 B/s · 약 2초');
     await mixedProgress({
       index: 3,
       path: 'src/c',
