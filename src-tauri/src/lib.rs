@@ -295,8 +295,8 @@ fn metadata_rows(
             };
             let result = (|| -> Result<&'static str, String> {
                 let side_info = |side: usize| {
-                    if roots[side].is_share() {
-                        Ok(scans[side].1.get(key).cloned())
+                    if let Some(files) = &scans[side].1 {
+                        Ok(files.get(key).cloned())
                     } else {
                         info(
                             &roots[side].path.join(key),

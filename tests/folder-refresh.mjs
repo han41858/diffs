@@ -143,6 +143,14 @@ export async function testFolderRefresh(browser) {
                     };
                   });
                 }
+                case 'recover_transfer_comparison':
+                  mock.recoveries ??= [];
+                  mock.recoveries.push(args);
+                  return new Promise((resolve) => {
+                    mock.pending = {
+                      resolve: (rows) => resolve({ id: 'recovered', rows }),
+                    };
+                  });
                 case 'cancel_comparison':
                   mock.cancelled.push(args.id);
                   return;
@@ -215,6 +223,8 @@ export async function testFolderRefresh(browser) {
                     overwrite: args.overwrite,
                   });
                   const plan = mock.plans[args.id - 1];
+                  if (mock.loseExecutionResponse)
+                    throw Error('전송 결과 연결 끊김');
                   if (!plan.moving) {
                     args.progress.onmessage({
                       index: 1,
@@ -1473,6 +1483,47 @@ export async function testFolderRefresh(browser) {
         // The parent lies outside the mounted window while its child has focus.
         await list.evaluate((el) => (el.scrollTop = 0));
         assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
+
+        // The comparison survived the cancelled scan. Lose the result of a move
+        // and return an empty patch: that is not evidence that it is safe to retry.
+        await page.evaluate(
+          () => (window.folderRefreshMock.loseExecutionResponse = true),
+        );
+        await row(first.path).locator('button.left').click();
+        await page.getByRole('button', { name: '오른쪽으로 이동' }).click();
+        await page
+          .getByRole('dialog')
+          .getByRole('button', { name: '이동', exact: true })
+          .click();
+        await respond([]);
+        const recover = page.getByRole('button', { name: '목록 다시 확인' });
+        await recover.click();
+        await page.waitForFunction(
+          () => window.folderRefreshMock.recoveries?.length === 1,
+        );
+        const back = page.getByRole('button', { name: '뒤로 가기' });
+        assert.equal(await back.isDisabled(), true);
+        assert.equal(await row(first.path).count(), 1);
+        await respond(final);
+        await recover.waitFor({ state: 'detached' });
+        await assertRowStatus(row(first.path), '왼쪽에만');
+        assert.equal(await focusPath(), first.path);
+        assert.deepEqual(
+          await page.evaluate(() => {
+            const mock = window.folderRefreshMock;
+            return { recoveries: mock.recoveries, executions: mock.executions };
+          }),
+          {
+            recoveries: [
+              {
+                baseline: '1',
+                left: String.raw`\\server\share\left`,
+                right: String.raw`\\server\share\right`,
+              },
+            ],
+            executions: [{ id: 1, overwrite: [] }],
+          },
+        );
       }
     } finally {
       await page.close();
