@@ -431,6 +431,89 @@ export async function testTextNormalization(page, drop) {
   }
 }
 
+const sharedInline = `한글🙂${'공통'.repeat(8)}`;
+const inlineSamples = [
+  `L${sharedInline}A🙂 가운데\t유지+끝${sharedInline}`,
+  `${sharedInline}B😃 가운데유지끝${sharedInline}R`,
+];
+
+async function assertInline(page, left, right, anchors, spaceClass = '') {
+  await page.waitForFunction(
+    ({ left, right, anchors, spaceClass }) => {
+      const spans = (pane, kind) => [
+        ...document.querySelectorAll(
+          `.editor.${pane} .view-line .diffs-inline-${kind}`,
+        ),
+      ];
+      const text = (parts) => parts.map((part) => part.textContent).join('');
+      const removed = spans('original', 'removed');
+      const inserted = spans('modified', 'inserted');
+      const spaces = [
+        ['original:removed', removed],
+        ['modified:inserted', inserted],
+        ['original:ignored', spans('original', 'ignored')],
+        ['modified:ignored', spans('modified', 'ignored')],
+      ].filter(([, parts]) => /\s/.test(text(parts)));
+      return (
+        text(removed).replace(/\s/g, '') === left &&
+        text(inserted).replace(/\s/g, '') === right &&
+        spans('original', 'inserted-anchor').length === anchors[0] &&
+        spans('modified', 'removed-anchor').length === anchors[1] &&
+        spaces.map(([name]) => name).join(',') === spaceClass
+      );
+    },
+    { left, right, anchors, spaceClass },
+  );
+}
+
+export async function testTextInline(page, drop) {
+  const roots = ['/sample/inline-left.txt', '/sample/inline-right.txt'];
+  await page.evaluate(
+    ([paths, values]) => {
+      window.blockText = Object.fromEntries(
+        paths.map((path, i) => [path, values[i]]),
+      );
+    },
+    [roots, inlineSamples],
+  );
+  await drop(0, roots);
+  const raw = () =>
+    assertInline(page, 'LA🙂+', 'B😃R', [1, 3], 'original:removed');
+  await raw();
+  const whitespace = page.getByRole('checkbox', { name: '본문·끝 공백 무시' });
+  await whitespace.check();
+  await assertInline(page, 'LA🙂+', 'B😃R', [1, 2]);
+  assert.equal(
+    await page
+      .getByRole('button', { name: '바꾸기', exact: true })
+      .isDisabled(),
+    true,
+  );
+  await page.getByRole('button', { name: '원문 편집', exact: true }).click();
+  await assertInline(page, 'LA🙂+', 'B😃R', [1, 2], 'original:ignored');
+  const swap = page.getByRole('button', { name: '좌우 바꾸기' });
+  await swap.click();
+  await assertInline(page, 'B😃R', 'LA🙂+', [2, 1], 'modified:ignored');
+  await swap.click();
+  await whitespace.uncheck();
+  await raw();
+
+  await textPanes(page).nth(1).locator('.view-line').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Backspace');
+  await assertInline(page, 'LA🙂+', 'B😃', [0, 3], 'original:removed');
+  await page.keyboard.press('ControlOrMeta+z');
+  await raw();
+  await page
+    .getByRole('button', { name: /블록을 왼쪽에서 오른쪽으로 반영/ })
+    .click();
+  await page.getByText('텍스트 동일', { exact: true }).waitFor();
+  await assertInline(page, '', '', [0, 0]);
+  await page.keyboard.press('ControlOrMeta+z');
+  await raw();
+  await page.getByRole('button', { name: '뒤로 가기', exact: true }).click();
+}
+
 export async function testTextCommentRule(page, drop) {
   const rule = page.getByRole('checkbox', { name: 'JSONC 주석 무시' });
   const comments = page.getByRole('button', { name: '주석 차이 보기' });
@@ -583,6 +666,21 @@ export async function testFileDrops({
     }
     await returnHome();
   }
+
+  await writeFile(join(dir, 'inline-left.txt'), inlineSamples[0]);
+  await writeFile(join(dir, 'inline-right.txt'), inlineSamples[1]);
+  await choose(0, 'inline-left.txt', false);
+  await choose(1, 'inline-right.txt', false);
+  await assertInline(page, 'LA🙂+', 'B😃R', [1, 3], 'original:removed');
+  await assertReadOnlyFind(page, 1, '가운데');
+  await page.keyboard.press('End');
+  await page.keyboard.press('Backspace');
+  assert.match(
+    await textPanes(page).nth(1).locator('.view-line').textContent(),
+    /R$/,
+  );
+  await assertInline(page, 'LA🙂+', 'B😃R', [1, 3], 'original:removed');
+  await returnHome();
 
   await choose(0, 'a');
   await choose(1, 'b');

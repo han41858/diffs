@@ -13,6 +13,7 @@ import {
   type SelectedLines,
   type TextNormalization,
 } from './text-blocks';
+import { inlineDecorations } from './text-inline';
 import { textComparisonRule, textLanguage } from './text-language';
 
 self.MonacoEnvironment = { getWorker: () => new Worker() };
@@ -26,9 +27,10 @@ editor.defineTheme('diffs', {
   rules: [],
   colors: {
     'diffEditor.removedLineBackground': left + '19',
-    'diffEditor.removedTextBackground': left + '45',
     'diffEditor.insertedLineBackground': right + '1f',
-    'diffEditor.insertedTextBackground': right + '50',
+    // Keep Monaco's line decorations, but paint our own finer inline ranges.
+    'diffEditor.removedTextBackground': '#00000000',
+    'diffEditor.insertedTextBackground': '#00000000',
     'diffEditorOverview.removedForeground': left + 'aa',
     'diffEditorOverview.insertedForeground': right + 'aa',
     'editorOverviewRuler.deletedForeground': left,
@@ -351,12 +353,27 @@ export default function Text({
       ];
     });
     const subscriptions = [modifiedPane.onDidChangeCursorPosition(update)];
+    const leftInline = originalPane.createDecorationsCollection();
+    const rightInline = modifiedPane.createDecorationsCollection();
     const stop = observeDiffBlocks(
       view,
       viewModel,
       (snapshot) => {
         current = snapshot;
         setDiffBlocks(snapshot);
+        if (snapshot) {
+          const { original, modified } = viewModel.model;
+          const [removed, inserted] = inlineDecorations(
+            [original, modified],
+            view.getLineChanges() ?? [],
+            !projected && hasNormalization ? normalization : undefined,
+          );
+          leftInline.set(removed);
+          rightInline.set(inserted);
+        } else {
+          leftInline.clear();
+          rightInline.clear();
+        }
         const start = snapshot?.blocks[0]?.modifiedAnchor;
         if (first && start !== undefined) {
           first = false;
@@ -376,6 +393,8 @@ export default function Text({
       for (const listener of searchListeners) listener?.dispose();
       for (const subscription of subscriptions) subscription.dispose();
       if (diff.current === view) {
+        leftInline.clear();
+        rightInline.clear();
         if (!projected)
           rawView.current = { side: leftSide, state: view.saveViewState() };
         view.setModel(null);
@@ -389,6 +408,7 @@ export default function Text({
     leftSide,
     rightSide,
     normalization,
+    hasNormalization,
     projected,
     activeRule,
     commentsOnly,
