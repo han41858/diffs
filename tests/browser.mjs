@@ -16,6 +16,19 @@ import {
 import { testProgressiveComparison, testVerdictWork } from './precision.mjs';
 import { testFolder } from './folder.mjs';
 
+// Report only the test location, never fixture content or user paths.
+if (process.env.GITHUB_ACTIONS === 'true') {
+  process.on('uncaughtExceptionMonitor', (error) => {
+    const location = error.stack?.match(/\/tests\/([\w-]+\.mjs):(\d+):\d+/);
+    if (location) {
+      const [, file, line] = location;
+      console.error(
+        `::error file=tests/${file},line=${line}::브라우저 비교 검증 실패 (${file}:${line})`,
+      );
+    }
+  });
+}
+
 await testProjectionWork();
 await testVerdictWork();
 

@@ -4,6 +4,7 @@ import { nativeFolderPaths } from './folder-path.mjs';
 import {
   assertReadOnlyFind,
   testSelectedLines,
+  testTextNormalization,
   testTextFind,
 } from './text.mjs';
 
@@ -370,7 +371,11 @@ export async function testNativeDropPairs(browser, images) {
               };
             case 'save_text':
               if (window.rejectTextSave) throw Error('외부 변경 감지');
-              await window.writeSelectedLineFixture?.(args);
+              if (args.root.startsWith('/sample/normalized-')) {
+                await window.writeNormalizedFixture(args);
+              } else {
+                await window.writeSelectedLineFixture?.(args);
+              }
               window.savedText = args;
               return {
                 value: args.value,
@@ -636,6 +641,7 @@ export async function testNativeDropPairs(browser, images) {
 
     await testTextFind(page, drop);
     await testSelectedLines(page, drop);
+    await testTextNormalization(page, drop);
 
     const trigger = zones.nth(0).locator('.zone-trigger');
     const choose = async (path, key) => {
