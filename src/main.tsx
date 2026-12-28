@@ -1,3 +1,4 @@
+import { LargeText } from './LargeText';
 import { useRowWindow } from './use-row-window';
 import { useVisibleFileTypeIcons } from './file-type-icons';
 import {
@@ -1868,7 +1869,13 @@ function App() {
   const [failedPaths, setFailedPaths] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const [text, setText] = useState<[TextFile, TextFile] | null>(null);
+  type OpenText = TextFile & { large?: boolean };
+  const [text, setText] = useState<[OpenText, OpenText] | null>(null);
+  const reading = useRef<AbortController | null>(null);
+  const stopReading = useCallback(() => {
+    reading.current?.abort();
+    reading.current = null;
+  }, []);
   const [image, setImage] = useState<Pair | null>(null);
   const [swapped, setSwapped] = useState(false);
   const [key, setKey] = useState('');
@@ -2224,14 +2231,35 @@ function App() {
   const [scanScope, setScanScope] = useState<string[]>([]);
   const [omittedPaths, setOmittedPaths] = useState<readonly string[]>([]);
 
-  async function openText(source: Source, path = ''): Promise<TextFile> {
-    const result = await read(source, path);
-    const name = fileName(source, path);
-    return (path && scanScope.length > 0) ||
-      source.share ||
-      result.snapshot?.parent === ''
-      ? { name, value: result.value, readOnly: true }
-      : { name, ...result };
+  function startTextRead(path = '') {
+    stopReading();
+    const controller = new AbortController();
+    reading.current = controller;
+    const requestId = native ? crypto.randomUUID() : '';
+    if (native)
+      controller.signal.addEventListener(
+        'abort',
+        () => {
+          void invoke('cancel_text_read', { requestId }).catch(() => {});
+        },
+        { once: true },
+      );
+    return async (source: Source): Promise<OpenText> => {
+      const result = await read(source, path, requestId, controller.signal);
+      if (result.large)
+        return {
+          name: fileName(source, path),
+          value: result.value,
+          readOnly: true,
+          large: true,
+        };
+      const name = fileName(source, path);
+      return (path && scanScope.length > 0) ||
+        source.share ||
+        result.snapshot?.parent === ''
+        ? { name, value: result.value, readOnly: true }
+        : { name, ...result };
+    };
   }
 
   function showFolderFile(row: Row, fromDetail = false) {
@@ -2277,9 +2305,10 @@ function App() {
         readOnly: true,
         missing: true,
       };
+      const openText = startTextRead(path);
       void Promise.all([
-        row.left ? openText(a, path) : missing,
-        row.right ? openText(b, path) : missing,
+        row.left ? openText(a) : missing,
+        row.right ? openText(b) : missing,
       ])
         .then((files) => {
           if (id !== generation.current) return;
@@ -2287,10 +2316,16 @@ function App() {
           setText(files);
         })
         .catch((error) => {
-          if (id === generation.current) fail(String(error));
+          if (id === generation.current) {
+            stopReading();
+            fail(String(error));
+          }
         })
         .finally(() => {
-          if (id === generation.current) setPending(null);
+          if (id === generation.current) {
+            reading.current = null;
+            setPending(null);
+          }
         });
     });
   }
@@ -2322,6 +2357,7 @@ function App() {
           baseline.current !== recoveryBaseline))
     )
       return;
+    stopReading();
     const id = ++generation.current;
     const startedAt = performance.now();
     const pinnedRefresh = Boolean(
@@ -2571,6 +2607,7 @@ function App() {
         setRows(next);
         return true;
       } else {
+        const openText = startTextRead();
         const values = await Promise.all([openText(a), openText(b)]);
         if (id === generation.current) {
           setText(values);
@@ -2581,6 +2618,7 @@ function App() {
       }
     } catch (e) {
       if (id === generation.current) {
+        stopReading();
         if (recoveryBaseline || session) throw e;
         if (isPatch) stopPrecision();
         fail(String(e));
@@ -2595,6 +2633,7 @@ function App() {
         updatePrecisionGate();
       }
       if (id === generation.current) {
+        reading.current = null;
         setScopeChanging(false);
         setPending(null);
       }
@@ -2716,6 +2755,7 @@ function App() {
   useLayoutEffect(() => {
     if (installed) return;
     generation.current++;
+    stopReading();
     stopInitialScan();
     setInitialProgress(null);
     setSort(undefined);
@@ -2789,6 +2829,7 @@ function App() {
   const back = useCallback(() => {
     requestLeave(() => {
       generation.current++;
+      stopReading();
       stopInitialScan();
       setInitialProgress(null);
       setPending(null);
@@ -2805,7 +2846,7 @@ function App() {
         setHover(-1);
       }
     });
-  }, [detail, requestLeave, rows, stopInitialScan, stopPrecision]);
+  }, [detail, requestLeave, rows, stopInitialScan, stopPrecision, stopReading]);
   useEffect(() => {
     function handleEscape(event: KeyboardEvent) {
       // Text Compare handles Escape in capture while its find widget is open.
@@ -2840,7 +2881,21 @@ function App() {
   const feedback = (
     <>
       {pending === 'compare' && !initialFolders && (
-        <p role="status">비교 중…</p>
+        <div className="precision-progress">
+          <span role="status">비교 중…</span>
+          {reading.current && (
+            <button
+              onClick={() => {
+                generation.current++;
+                stopReading();
+                setPending(null);
+                if (!rows || detail) back();
+              }}
+            >
+              텍스트 읽기 취소
+            </button>
+          )}
+        </div>
       )}
       {pending === 'refresh' && initialWork.current && (
         <div className="precision-progress">
@@ -3479,17 +3534,20 @@ function App() {
       {image && (
         <ImageView key={key} path={key} sources={image} swapped={swapped} />
       )}
-      {text && (
-        <Suspense fallback={<p>편집기 준비 중…</p>}>
-          <Text
-            files={text}
-            swapped={swapped}
-            reportDirty={reportDirty}
-            back={back}
-            saveFile={saveFile}
-          />
-        </Suspense>
-      )}
+      {text &&
+        (text.some((file) => file.large) ? (
+          <LargeText key={key} files={text} swapped={swapped} onCancel={back} />
+        ) : (
+          <Suspense fallback={<p>편집기 준비 중…</p>}>
+            <Text
+              files={text}
+              swapped={swapped}
+              reportDirty={reportDirty}
+              back={back}
+              saveFile={saveFile}
+            />
+          </Suspense>
+        ))}
       <dialog
         ref={leaveDialog}
         aria-labelledby="leave-text-title"

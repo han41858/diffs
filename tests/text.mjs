@@ -725,6 +725,92 @@ export async function testTextCommentRule(page, drop) {
   await back.click();
 }
 
+export async function testLargeText(page) {
+  const mib = 1024 ** 2;
+  const pair = async (size, mode = 'last') =>
+    page.evaluate(
+      ({ size, mode }) => {
+        const drop = new DataTransfer();
+        for (let side = 0; side < 2; side++) {
+          const bytes = new Uint8Array(size).fill(97);
+          if (mode === 'last') bytes[size - 1] = 65 + side;
+          if (mode === 'same')
+            bytes.set(new TextEncoder().encode('한🙂'), 1024 * 1024 - 1);
+          drop.items.add(new File([bytes], side + '.txt'));
+        }
+        document
+          .querySelector('.zone')
+          .dispatchEvent(
+            new DragEvent('drop', { bubbles: true, dataTransfer: drop }),
+          );
+      },
+      { size, mode },
+    );
+  const large = page.getByRole('region', { name: '대용량 텍스트 비교' });
+  const back = page.getByRole('button', { name: '뒤로 가기' });
+  const home = page.locator('.zone').first();
+  await home.waitFor();
+  // Cancel after the first block, before an equal pair can be called identical.
+  await page.evaluate(() => {
+    const observer = new MutationObserver(() => {
+      const cancel = document.querySelector('.large-text .tools button');
+      if (
+        !document.querySelector('.large-pages') ||
+        cancel?.textContent !== '비교 취소'
+      )
+        return;
+      observer.disconnect();
+      window.partialVerdict = document.querySelector(
+        '.large-text [role=status]',
+      ).textContent;
+      cancel.click();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
+  await pair(8 * mib, 'same');
+  await page.waitForFunction(() => Boolean(window.partialVerdict));
+  assert.equal(await page.evaluate(() => window.partialVerdict), '비교 중…');
+  await home.waitFor();
+  await pair(5 * mib + 1);
+  await large.getByText('다른 구간 1개', { exact: true }).waitFor();
+  assert.equal(await page.locator('.monaco-editor').count(), 0);
+  await large.getByRole('button', { name: '다음 차이' }).click();
+  assert.equal(await large.locator('mark').count(), 2);
+  assert.equal(await large.getByLabel('왼쪽 원문').innerText(), 'A');
+  await page.getByRole('button', { name: '좌우 바꾸기' }).click();
+  assert.equal(await large.getByLabel('왼쪽 원문').innerText(), 'B');
+  await back.click();
+  await pair(8 * mib, 'same');
+  await large.getByText('전체 동일', { exact: true }).waitFor();
+  await back.click();
+  await pair(8 * mib + 1);
+  await page.getByRole('alert').filter({ hasText: '8 MiB' }).waitFor();
+  await page.reload();
+  await home.waitFor();
+  // Defer a read past cancellation and completion of the next comparison.
+  await page.evaluate(() => {
+    const original = Blob.prototype.arrayBuffer;
+    Blob.prototype.arrayBuffer = async function () {
+      Blob.prototype.arrayBuffer = original;
+      await new Promise((resolve) => (window.resumeOldText = resolve));
+      return original.call(this);
+    };
+  });
+  await pair(6 * mib);
+  await page.getByRole('button', { name: '텍스트 읽기 취소' }).click();
+  await home.waitFor();
+  await pair(6 * mib, 'same');
+  await large.getByText('전체 동일', { exact: true }).waitFor();
+  await page.evaluate(async () => {
+    window.resumeOldText();
+    await new Promise((r) =>
+      requestAnimationFrame(() => requestAnimationFrame(r)),
+    );
+  });
+  assert.equal(await large.getByText('전체 동일', { exact: true }).count(), 1);
+  await back.click();
+}
+
 export async function testFileDrops({
   drop,
   page,
@@ -735,6 +821,7 @@ export async function testFileDrops({
   returnHome,
   choose,
 }) {
+  await testLargeText(page);
   const textSamples = [
     ['sample.TSX', 'typescript', 'const node = <div />;'],
     ['sample.unknown', 'plaintext', 'const node = <div />;'],

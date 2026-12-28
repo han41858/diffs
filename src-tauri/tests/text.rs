@@ -120,3 +120,45 @@ fn rejects_linked_paths_replaced_entries_and_special_files() {
     let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     assert!(text::open(&socket, None).is_err());
 }
+
+#[test]
+fn view_limit_does_not_authorize_saving_and_reads_can_stop() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().canonicalize().unwrap().join("large.txt");
+    let mib = 1024 * 1024;
+    for size in [5 * mib - 1, 5 * mib, 5 * mib + 1, 8 * mib, 8 * mib + 1] {
+        let mut data = "한글".repeat(size / 6);
+        data.push_str(&"a".repeat(size % 6));
+        fs::write(&path, &data).unwrap();
+        let start = std::time::Instant::now();
+        let result = text::open(&path, None);
+        eprintln!("text read: {size} bytes {:?}", start.elapsed());
+        if size > 8 * mib {
+            assert!(result.is_err());
+            continue;
+        }
+        let snapshot = result.unwrap();
+        assert_eq!(snapshot.value, data);
+        assert_eq!(snapshot.large, size > 5 * mib);
+        if size > 5 * mib {
+            assert!(text::save(&path, None, &snapshot, "small").is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), data);
+        } else {
+            text::save(&path, None, &snapshot, "small").unwrap();
+        }
+    }
+    fs::write(&path, vec![b'a'; 6 * mib]).unwrap();
+    let calls = std::cell::Cell::new(0);
+    let cancelled = text::open_cancellable(&path, None, &|| {
+        calls.set(calls.get() + 1);
+        calls.get() >= 3
+    });
+    assert!(cancelled.err().unwrap().to_string().contains("취소"));
+    assert_eq!(calls.get(), 3);
+    let mut data = vec![b'a'; 6 * mib];
+    for invalid in [0, 255] {
+        *data.last_mut().unwrap() = invalid;
+        fs::write(&path, &data).unwrap();
+        assert!(text::open(&path, None).is_err());
+    }
+}

@@ -1196,3 +1196,32 @@ header dialog textarea {
     width: 100%;
   }
 }
+.large-text {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+.large-text .tools {
+  flex-wrap: wrap;
+}
+.large-pages {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  min-height: 0;
+  flex: 1;
+  background: white;
+}
+.large-pages pre {
+  margin: 0;
+  padding: 1rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.large-pages[data-different='true'] pre:first-child {
+  background: #edf4ff;
+}
+.large-pages[data-different='true'] pre:last-child {
+  background: #fff3e6;
+}

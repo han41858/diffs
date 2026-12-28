@@ -60,6 +60,19 @@ async fn available_space(path: PathBuf) -> Result<u64, String> {
     .map_err(|e| e.to_string())?
 }
 
+// Both sides share a request ID. A delayed cancel cannot affect a newer pair.
+static CANCELLED_TEXT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+#[tauri::command]
+fn cancel_text_read(request_id: String) {
+    if let Ok(mut ids) = CANCELLED_TEXT.lock() {
+        if ids.len() >= 32 {
+            ids.remove(0);
+        }
+        ids.push(request_id);
+    }
+}
+
 #[tauri::command]
 async fn sync_trash_available(
     roots: [PathBuf; 2],
@@ -81,12 +94,18 @@ async fn sync_trash_available(
 
 #[tauri::command]
 async fn read_text(
+    request_id: String,
     root: PathBuf,
     key: Option<String>,
     pin: Option<String>,
     selections: tauri::State<'_, SelectedFiles>,
     _state: tauri::State<'_, Copies>,
 ) -> Result<Snapshot, String> {
+    let cancelled = move || {
+        CANCELLED_TEXT
+            .lock()
+            .map_or(true, |ids| ids.contains(&request_id))
+    };
     let selections = selections.inner().clone();
     #[cfg(windows)]
     let copies = _state.inner().clone();
@@ -98,10 +117,10 @@ async fn read_text(
                 .map_err(|_| "폴더 비교 상태를 읽을 수 없습니다.")?
                 .share_detail(&root, key)?;
             if let Some(detail) = detail {
-                return detail.text();
+                return detail.text(&cancelled);
             }
         }
-        selections.read_text(&root, key.as_deref(), pin.as_deref())
+        selections.read_text(&root, key.as_deref(), pin.as_deref(), &cancelled)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -604,6 +623,7 @@ fn main() {
             available_space,
             sync_trash_available,
             read_text,
+            cancel_text_read,
             save_text,
             approve_exit,
             read_image,
