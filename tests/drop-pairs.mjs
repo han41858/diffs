@@ -116,6 +116,11 @@ async function testShareFolders(browser, images) {
                   : { value: 'share', parent: '', revision: null };
               case 'read_image':
                 if (args.key !== 'pixel.png') throw Error('비교 키 누락');
+                if (mock.deferImage && args.root === local) {
+                  mock.deferImage = false;
+                  await new Promise((resolve) => (mock.finishImage = resolve));
+                  throw Error('취소된 이미지의 읽기 오류');
+                }
                 return Uint8Array.from(image).buffer;
               case 'prepare_copy':
                 mock.writes.push([
@@ -194,8 +199,31 @@ async function testShareFolders(browser, images) {
       null,
     );
     await sessions.getByRole('button', { name: '닫기' }).click();
+    await page.evaluate(() => (window.shareFolderMock.deferImage = true));
+    const pixel = side('pixel.png');
+    await pixel.press('Enter');
+    await page.waitForFunction(
+      () => typeof window.shareFolderMock.finishImage === 'function',
+    );
+    await button('이미지 읽기 취소').click();
+    await pixel.waitFor();
+    assert.equal(
+      await pixel.evaluate((el) => el === document.activeElement),
+      true,
+    );
     await side('note.txt').press('Enter');
     await page.getByText('공유 파일 · 읽기 전용').waitFor();
+    await page.evaluate(async () => {
+      window.shareFolderMock.finishImage();
+      await new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      );
+    });
+    assert.equal(await page.getByText('취소된 이미지의 읽기 오류').count(), 0);
+    assert.equal(
+      await page.getByText('Text Compare', { exact: true }).isVisible(),
+      true,
+    );
     assert.equal(await button('오른쪽 저장').isDisabled(), true);
     await button('뒤로 가기').click();
     await side('pixel.png').press('Enter');
@@ -711,6 +739,8 @@ export async function testNativeDropPairs(browser, images) {
     for (const [index, paths, reason] of [
       [0, [folders[0], texts[0]], '폴더와 파일'],
       [1, [pictures[0], texts[0]], '이미지와 텍스트'],
+      [0, [texts[0], pictures[0]], '이미지와 텍스트'],
+      [0, ['/sample/unsupported.GIF', texts[0]], '지원하지 않는 파일 형식'],
       [0, [...texts, '/sample/third.txt'], '최대 두 항목'],
       [1, [texts[0], '/sample/missing.txt'], '경로를 확인할 수 없습니다'],
     ]) {

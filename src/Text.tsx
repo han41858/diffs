@@ -148,13 +148,15 @@ export default function Text({
     ? '계산 중…'
     : diffBlocks.blocks.length
       ? `${selectedBlock + 1} / ${diffBlocks.blocks.length}`
-      : commentsOnly
-        ? '주석 내용 동일'
-        : showEndingDifference
-          ? '본문 동일'
-          : projected
-            ? '옵션 적용 후 동일'
-            : '텍스트 동일';
+      : files.some((file) => file.missing)
+        ? '한쪽 파일만 있음'
+        : commentsOnly
+          ? '주석 내용 동일'
+          : showEndingDifference
+            ? '본문 동일'
+            : projected
+              ? '옵션 적용 후 동일'
+              : '텍스트 동일';
   const searchSide = activeSide ?? rightSide;
 
   function activePane() {

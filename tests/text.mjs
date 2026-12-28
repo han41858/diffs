@@ -1047,6 +1047,22 @@ export async function testFileDrops({
     await returnHome();
   }
 
+  await writeFile(join(dir, 'unsupported.GIF'), 'GIF89a');
+  await choose(0, 'unsupported.GIF', false);
+  await page
+    .getByRole('alert')
+    .filter({ hasText: '지원하지 않는 파일 형식' })
+    .waitFor();
+  assert.equal(await page.locator('.monaco-editor').count(), 0);
+  await writeFile(join(dir, 'empty.txt'), '');
+  await choose(0, 'empty.txt', false);
+  await page.getByRole('button', { name: '단독 열기', exact: true }).click();
+  await page.getByText('한쪽 파일만 있음', { exact: true }).waitFor();
+  await assertPaths('empty.txt', '파일 없음');
+  await swap.click();
+  await assertPaths('파일 없음', 'empty.txt');
+  await returnHome(true);
+
   await writeFile(join(dir, 'inline-left.txt'), inlineSamples[0]);
   await writeFile(join(dir, 'inline-right.txt'), inlineSamples[1]);
   await choose(0, 'inline-left.txt', false);
