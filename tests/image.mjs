@@ -221,9 +221,48 @@ export async function testImages({
   assert.equal(await composite.locator('.image-mask').count(), 1);
   await assertPixel(composite, clear.x, clear.y);
   await highlight.uncheck();
-  const compositeFrame = composite.locator('.image-frame');
-  const sampleAlpha = async () =>
-    (await capturePixelArea(compositeFrame, clear.x, clear.y)).slice(48, 52);
+  // At 2× the pixelated layers give each source pixel a 2×2 CSS area.
+  // Sample its center in page coordinates, not in a rounded element crop.
+  await zoomIn.click();
+  const layers = composite.locator('img');
+  const sampleAlpha = async () => {
+    const bounds = await layers.evaluateAll(async (images) => {
+      await Promise.all(images.map((image) => image.decode()));
+      return images.map((image) => {
+        const { x, y, width, height } = image.getBoundingClientRect();
+        return {
+          x: x + window.scrollX,
+          y: y + window.scrollY,
+          scaleX: width / image.naturalWidth,
+          scaleY: height / image.naturalHeight,
+        };
+      });
+    });
+    assert.equal(bounds.length, 2);
+    const [base, upper] = bounds;
+    assert.deepEqual(base, upper);
+    assert.equal(base.scaleX, 2);
+    assert.equal(base.scaleY, 2);
+    const clip = {
+      x: Math.floor(base.x + (clear.x + 0.5) * base.scaleX),
+      y: Math.floor(base.y + (clear.y + 0.5) * base.scaleY),
+      width: 1,
+      height: 1,
+    };
+    const png = (await page.screenshot({ clip, scale: 'css' })).toString(
+      'base64',
+    );
+    return page.evaluate(async (png) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${png}`;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 1;
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0);
+      return Array.from(context.getImageData(0, 0, 1, 1).data);
+    }, png);
+  };
   const half = await sampleAlpha();
   await opacity.press('Home');
   assert.equal(await opacity.inputValue(), '0');
@@ -233,12 +272,19 @@ export async function testImages({
   const shown = await sampleAlpha();
   assert.deepEqual(hidden, [237, 241, 246, 255]);
   assert.ok(hidden[0] > half[0] && half[0] > shown[0]);
-  await swap.click();
-  await composite
-    .locator('img')
-    .evaluateAll((images) =>
-      Promise.all(images.map((image) => image.decode())),
+  // The upper fixture has alpha 128/255 before applying the slider opacity.
+  for (const [actual, expected] of [
+    [half, [193, 212, 248]],
+    [shown, [150, 183, 251]],
+  ]) {
+    assert.equal(actual[3], 255);
+    assert.ok(
+      expected.every((channel, i) => Math.abs(channel - actual[i]) <= 2),
+      `합성 픽셀: ${actual} (기대 RGB: ${expected})`,
     );
+  }
+  await swap.click();
+  assert.equal(await opacity.inputValue(), '100');
   // The transparent upper pixel must not cover the partially opaque lower one.
   const swappedSample = await sampleAlpha();
   assert.ok(
