@@ -44,6 +44,85 @@ pub fn actual(_: &File, name: &str) -> io::Result<String> {
     Ok(name.into())
 }
 
+#[cfg(target_os = "linux")]
+fn local_move_fs(file: &File) -> bool {
+    fs::fstatfs(file).is_ok_and(|stat| {
+        // ext2/3/4, XFS, Btrfs and tmpfs. Exclude network, FUSE and overlay
+        // filesystems (an overlay rename may copy up the file).
+        matches!(
+            stat.f_type as u32,
+            0xef53 | 0x5846_5342 | 0x9123_683e | 0x0102_1994
+        )
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn local_move_fs(file: &File) -> bool {
+    use std::os::fd::AsRawFd;
+
+    #[repr(C)]
+    struct AttrList {
+        count: u16,
+        reserved: u16,
+        common: u32,
+        volume: u32,
+        directory: u32,
+        file: u32,
+        fork: u32,
+    }
+    unsafe extern "C" {
+        fn fgetattrlist(
+            fd: std::ffi::c_int,
+            attrs: *mut AttrList,
+            buffer: *mut std::ffi::c_void,
+            size: usize,
+            options: std::ffi::c_ulong,
+        ) -> std::ffi::c_int;
+    }
+    const ATTR_VOL_INFO: u32 = 0x8000_0000;
+    const ATTR_VOL_MOUNTFLAGS: u32 = 0x0000_4000;
+    const MNT_LOCAL: u32 = 0x1000;
+    let mut attrs = AttrList {
+        count: 5,
+        reserved: 0,
+        common: 0,
+        volume: ATTR_VOL_INFO | ATTR_VOL_MOUNTFLAGS,
+        directory: 0,
+        file: 0,
+        fork: 0,
+    };
+    let mut result = [0u32; 2]; // returned byte length, then mount flags
+                                // SAFETY: the open fd, attrlist and writable fixed-size buffer live through the call.
+    let status = unsafe {
+        fgetattrlist(
+            file.as_raw_fd(),
+            &mut attrs,
+            result.as_mut_ptr().cast(),
+            std::mem::size_of_val(&result),
+            0,
+        )
+    };
+    status == 0 && result[0] == 8 && result[1] & MNT_LOCAL != 0
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn local_move_fs(_: &File) -> bool {
+    false
+}
+
+pub(super) fn same_move_volume(dirs: [&Dir; 4], source: &File) -> io::Result<bool> {
+    let metadata = source.metadata()?;
+    if metadata.nlink() != 1 || !local_move_fs(source) {
+        return Ok(false);
+    }
+    for dir in dirs {
+        if dir.0.metadata()?.dev() != metadata.dev() || !local_move_fs(&dir.0) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 impl Dir {
     pub fn root(path: &Path) -> io::Result<Self> {
         let mut dir = Self(File::open("/")?);
@@ -151,6 +230,49 @@ impl Dir {
                 io::ErrorKind::Unsupported,
                 "덮어쓰기 없는 이름 변경을 지원하지 않습니다.",
             ))
+        }
+    }
+
+    pub(super) fn move_to(
+        &self,
+        destination: &Self,
+        name: &str,
+        new_name: &str,
+        expected: &str,
+    ) -> io::Result<Option<File>> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            use rustix::io::Errno;
+            if !self.has_name(name)? {
+                return Err(super::changed_error());
+            }
+            let file = self.check_rename_source(name, false, expected)?;
+            // The kernel guards the destination independently of the last source check.
+            match fs::renameat_with(
+                &self.0,
+                name,
+                &destination.0,
+                new_name,
+                fs::RenameFlags::NOREPLACE,
+            ) {
+                Ok(()) => Ok(Some(file)),
+                Err(Errno::XDEV | Errno::NOSYS | Errno::INVAL | Errno::ACCES | Errno::PERM) => {
+                    Ok(None)
+                }
+                Err(error) => {
+                    let error = io::Error::from(error);
+                    match error.kind() {
+                        io::ErrorKind::Unsupported => Ok(None),
+                        io::ErrorKind::AlreadyExists | io::ErrorKind::NotFound => Err(error),
+                        _ => Err(super::direct::uncertain(error)),
+                    }
+                }
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = (destination, name, new_name, expected);
+            Ok(None)
         }
     }
 

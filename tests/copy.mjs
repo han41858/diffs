@@ -966,12 +966,14 @@ export async function testCopy(browser, url) {
             return { id: 90, required: 1024, available: 8192 };
           case 'execute_copy':
             mock.queueCalls.push(['execute', args.id, args.overwrite]);
-            mock.sendQueueProgress = (bytes) =>
+            mock.sendQueueProgress = (bytes, committed = 0) =>
               args.progress.onmessage({
                 index: 1,
                 path: args.id === 7 ? 'src/a' : 'src/b',
                 bytes,
-                committed: 0,
+                committed,
+                copied: bytes,
+                renamed: 0,
               });
             if (args.id === 7) mock.oldQueueProgress = mock.sendQueueProgress;
             return new Promise((resolve) => {
@@ -1099,6 +1101,10 @@ export async function testCopy(browser, url) {
     await page.evaluate(() => window.copyMock.oldQueueProgress(1024));
     await progress.getByText(/src\/b/).waitFor();
     assert.equal(await taskbarCount(), nextJobCalls);
+    // An approved overwrite can publish all bytes before removing its source.
+    await page.evaluate(() => window.copyMock.sendQueueProgress(1024, 1024));
+    await progress.getByText('1 KiB / 1 KiB · 99%', { exact: true }).waitFor();
+    await waitTaskbar('normal', 99);
     await page.evaluate(() =>
       window.copyMock.finishQueue([{ path: 'src/b', status: 'cancelled' }]),
     );
@@ -1481,6 +1487,28 @@ export async function testCopy(browser, url) {
       .waitFor();
     assert.equal((await list.boundingBox()).y, listTop);
     assert.equal(await focusPath(), 'renamed');
+    await cell('왼쪽', 'src/a').click();
+    await button('오른쪽으로 이동').click();
+    await dialog.getByRole('button', { name: '이동', exact: true }).click();
+    await progress.waitFor();
+    await page.evaluate(() =>
+      window.copyMock.sendProgress({
+        index: 1,
+        path: 'src/a',
+        bytes: 1024,
+        committed: 1024,
+        copied: 0,
+        renamed: 1024,
+      }),
+    );
+    await progress.getByText(/1 \/ 1번째 파일 · src\/a/).waitFor();
+    await progress.getByText('1 KiB / 1 KiB · 99%', { exact: true }).waitFor();
+    await waitTaskbar('normal', 99);
+    await page.evaluate(() =>
+      window.copyMock.finish([{ path: 'src/a', status: 'moved' }]),
+    );
+    await progress.waitFor({ state: 'hidden' });
+    await waitTaskbar('none');
     console.log('Synthetic Tauri transfer, rename and context menu passed');
   } finally {
     await page.close();
