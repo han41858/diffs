@@ -188,7 +188,26 @@ impl Copies {
         key: &str,
         new_name: &str,
     ) -> Result<Renamed, String> {
-        self.rename_with(baseline, roots, side, key, new_name, Dir::rename_entry)
+        self.rename_with_precision(baseline, roots, side, key, new_name, false)
+    }
+
+    pub fn rename_with_precision(
+        &mut self,
+        baseline: &str,
+        roots: [&Path; 2],
+        side: usize,
+        key: &str,
+        new_name: &str,
+        defer_precision: bool,
+    ) -> Result<Renamed, String> {
+        self.rename_with(
+            baseline,
+            roots,
+            side,
+            key,
+            (new_name, defer_precision),
+            Dir::rename_entry,
+        )
     }
 
     fn rename_with(
@@ -197,7 +216,7 @@ impl Copies {
         roots: [&Path; 2],
         side: usize,
         key: &str,
-        new_name: &str,
+        (new_name, defer_precision): (&str, bool),
         apply: impl FnOnce(&Dir, &str, &str, bool, &str) -> io::Result<()>,
     ) -> Result<Renamed, String> {
         self.reviews.require_reviewed_patch()?;
@@ -314,7 +333,7 @@ impl Copies {
             self.trash = None;
             self.affected.clear();
             self.published.clear();
-            self.refresh_paths_checked(first, keys, true, |pair, patch| {
+            self.refresh_paths_checked(first, keys, true, defer_precision, |pair, patch| {
                 let Some((parent_id, source_id)) = &identities else {
                     return Ok(());
                 };
@@ -419,7 +438,7 @@ mod tests {
                 roots,
                 1,
                 key,
-                "new",
+                ("new", false),
                 |dir, old, new, folder, rev| {
                     calls += 1;
                     match scenario {
@@ -456,9 +475,14 @@ mod tests {
                     assert!(result.err().unwrap().contains("결과를 확인할 수 없습니다"));
                     *state.lock().unwrap() = None;
                     assert!(copies
-                        .rename_with("baseline", roots, 1, key, "new", |_, _, _, _, _| {
-                            panic!("unexpected retry without a new comparison")
-                        })
+                        .rename_with(
+                            "baseline",
+                            roots,
+                            1,
+                            key,
+                            ("new", false),
+                            |_, _, _, _, _| { panic!("unexpected retry without a new comparison") }
+                        )
                         .is_err());
                     assert_eq!(a.join("parent/new").exists(), scenario == "lost_after");
                 }

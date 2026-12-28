@@ -76,6 +76,7 @@ fn read_row(
     key: &str,
     published: Option<[String; 2]>,
     rename: bool,
+    defer_precision: bool,
 ) -> Result<Option<Row>, String> {
     let [left, right] = pair.map(|side| side.entry(key, rename).map_err(|e| e.to_string()));
     let (left, right) = (left?, right?);
@@ -109,16 +110,20 @@ fn read_row(
         row.left.as_ref().and_then(|m| m.revision.as_ref()) == Some(&a)
             && row.right.as_ref().and_then(|m| m.revision.as_ref()) == Some(&b)
     });
-    let status = row_status(&row, |size| match (&left, &right) {
-        (Entry::File(a), Entry::File(b)) => {
-            if known_equal {
-                Ok(true)
-            } else {
-                same_bytes(a, b, size)
+    let status = if defer_precision && !known_equal {
+        crate::metadata_status(&row)
+    } else {
+        row_status(&row, |size| match (&left, &right) {
+            (Entry::File(a), Entry::File(b)) => {
+                if known_equal {
+                    Ok(true)
+                } else {
+                    same_bytes(a, b, size)
+                }
             }
-        }
-        _ => unreachable!(),
-    });
+            _ => unreachable!(),
+        })
+    };
     match status {
         Ok(status) => row.status = status,
         Err(error) if rename => row.error = Some(error),
@@ -134,6 +139,16 @@ impl Copies {
         left: &Path,
         right: &Path,
     ) -> Result<Patch, String> {
+        self.refresh_transfer_with_precision(serial, left, right, false)
+    }
+
+    pub fn refresh_transfer_with_precision(
+        &mut self,
+        serial: u32,
+        left: &Path,
+        right: &Path,
+        defer_precision: bool,
+    ) -> Result<Patch, String> {
         let stale = "만료된 전송 갱신 요청입니다.";
         let pair = self.pair.as_ref().ok_or(stale)?;
         if serial != self.serial {
@@ -147,7 +162,7 @@ impl Copies {
             return Err(stale.into());
         };
         let keys = std::mem::take(&mut self.affected);
-        let result = self.refresh_paths_checked(first, keys, false, |_, _| Ok(()));
+        let result = self.refresh_paths_checked(first, keys, false, defer_precision, |_, _| Ok(()));
         // Even a cancel before the first write needs a valid pair and a completed patch.
         let reliable = result.is_ok()
             && self
@@ -163,6 +178,7 @@ impl Copies {
         first: usize,
         mut keys: std::collections::BTreeSet<String>,
         rename: bool,
+        defer_precision: bool,
         verify: impl FnOnce(&[Side; 2], &Patch) -> Result<(), String>,
     ) -> Result<Patch, String> {
         let pair = self.pair.as_deref().ok_or("폴더 비교 결과가 없습니다.")?;
@@ -177,7 +193,13 @@ impl Copies {
                     r.swap(0, 1);
                 }
             }
-            let row = match read_row([&pair[first], &pair[1 - first]], &key, published, rename) {
+            let row = match read_row(
+                [&pair[first], &pair[1 - first]],
+                &key,
+                published,
+                rename,
+                defer_precision,
+            ) {
                 Ok(row) => row,
                 Err(e) => {
                     patch.errors.push((key, e));
@@ -191,7 +213,9 @@ impl Copies {
             }
         }
         verify(pair, &patch)?;
-        patch.comparison_id = self.comparisons.finish_patch(keys.iter().cloned())?;
+        patch.comparison_id =
+            self.comparisons
+                .finish_patch(keys.iter().cloned(), &pair[first].root, &patch.rows)?;
         if !patch.rows.is_empty() || !patch.removed.is_empty() {
             let pair = std::sync::Arc::make_mut(self.pair.as_mut().unwrap());
             for row in &patch.rows {

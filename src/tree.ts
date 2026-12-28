@@ -294,7 +294,35 @@ export function visibleRows(
   return result;
 }
 
-type Counts = { remaining: number; errors: number; differences: number };
+// Metadata describes a pending pair without resolving its content status.
+export function pendingMetadata(row: Row) {
+  if (
+    row.status !== 'pending' ||
+    row.scan ||
+    row.left_dir ||
+    row.right_dir ||
+    !row.left ||
+    !row.right ||
+    row.metadata_incomplete?.some(Boolean) ||
+    !Number.isFinite(row.left.modified) ||
+    !Number.isFinite(row.right.modified)
+  )
+    return;
+  return row.left.size === row.right.size &&
+    row.left.modified === row.right.modified
+    ? 'metadata-same'
+    : 'metadata-different';
+}
+
+type Counts = {
+  remaining: number;
+  errors: number;
+  differences: number;
+  sameFiles: number;
+  changedFiles: number;
+  metadataSame: number;
+  metadataDifferent: number;
+};
 type Snapshot = {
   positions: ReadonlyMap<string, number>;
   counts: Counts;
@@ -304,16 +332,32 @@ type Snapshot = {
 const snapshots = new WeakMap<Row[], Snapshot>();
 
 function count(counts: Counts, row: Row, delta: number) {
-  if (row.status === 'pending') counts.remaining += delta;
-  else if (row.status === 'error') counts.errors += delta;
+  if (row.status === 'pending') {
+    counts.remaining += delta;
+    const metadata = pendingMetadata(row);
+    if (metadata === 'metadata-same') counts.metadataSame += delta;
+    else if (metadata === 'metadata-different')
+      counts.metadataDifferent += delta;
+  } else if (row.status === 'error') counts.errors += delta;
   else if (row.status !== 'same') counts.differences += delta;
+  if (hasContentChange(row)) counts.changedFiles += delta;
+  else if (row.status === 'same' && row.left && row.right)
+    counts.sameFiles += delta;
 }
 
 export function snapshot(rows: Row[]): Snapshot {
   const cached = snapshots.get(rows);
   if (cached) return cached;
   const positions = new Map<string, number>();
-  const counts = { remaining: 0, errors: 0, differences: 0 };
+  const counts: Counts = {
+    remaining: 0,
+    errors: 0,
+    differences: 0,
+    sameFiles: 0,
+    changedFiles: 0,
+    metadataSame: 0,
+    metadataDifferent: 0,
+  };
   rows.forEach((row, i) => {
     positions.set(row.path, i);
     count(counts, row, 1);

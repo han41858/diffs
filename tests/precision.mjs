@@ -182,8 +182,9 @@ export async function testProgressiveComparison(browser) {
     const progress = status.getByRole('progressbar', {
       name: '정밀 비교 진행률',
     });
-    const cancel = status.getByRole('button', { name: '정밀 비교 취소' });
-    const restart = status.getByRole('button', { name: '정밀 비교 다시 시작' });
+    const cancel = status.getByRole('button', { name: '자동 정밀 일시중지' });
+    const restart = status.getByRole('button', { name: '자동 정밀 재개' });
+    const comparison = page.getByRole('combobox', { name: '폴더 비교 방식' });
     async function assertStatusLayout(transfer) {
       const geometry = await status.evaluate((el) => {
         const list = el.parentElement.querySelector('.list');
@@ -306,9 +307,6 @@ export async function testProgressiveComparison(browser) {
       .waitFor();
     const firstSession = await calls(7);
     await cancel.click();
-    await page.waitForFunction(() =>
-      window.precisionMock.cancelled.includes('1'),
-    );
     await status
       .getByRole('status')
       .filter({ hasText: '정밀 비교 중단' })
@@ -321,22 +319,54 @@ export async function testProgressiveComparison(browser) {
     const seventh = firstSession[6];
     await complete('1', sixth.path, 'same');
     await complete('1', seventh.path, 'same');
-    await assertRowStatus(row(sixth.path), '정밀 비교 대기');
-    await assertRowStatus(row(seventh.path), '정밀 비교 대기');
+    await progress.and(page.locator('[value="7"]')).waitFor();
+    const counts = () =>
+      page.evaluate(() => ({
+        reads: window.precisionMock.requests.length,
+        scans: window.precisionMock.starts.length,
+        cancellations: window.precisionMock.cancelled.length,
+      }));
+    assert.deepEqual(await counts(), { reads: 7, scans: 1, cancellations: 0 });
 
+    await comparison.selectOption('quick');
+    await filter('메타데이터 일치');
+    await setGlob(page, 'Include', 'a10.txt');
+    await assertRowStatus(row('a10.txt'), '메타데이터 일치 · 내용 미판정');
+    assert.deepEqual(await counts(), { reads: 7, scans: 1, cancellations: 0 });
+    await comparison.selectOption('manual');
+    await filter('차이만');
+    await assertRowStatus(row('a10.txt'), '정밀 비교 대기');
+    await row('a10.txt').locator('button.left').click();
+    await status.getByRole('button', { name: '선택 항목 정밀 비교' }).click();
+    const requested = (await calls(8))[7];
+    assert.deepEqual([requested.id, requested.path], ['1', 'a10.txt']);
+    await complete('1', 'a10.txt', 'changed');
+    await row('a10.txt').locator('[aria-label="내용 다름"]').waitFor();
+    await assertRowStatus(row('a10.txt'), '내용 다름');
+    assert.deepEqual(await counts(), { reads: 8, scans: 1, cancellations: 0 });
+    await setGlob(page, 'Include', '');
+    await comparison.selectOption('automatic');
     await swap.click();
     await assertRowStatus(row('one.txt'), '오른쪽에만');
     await restart.click();
+    const resumed = (await calls(10)).slice(8);
+    assert.ok(resumed.every(({ id }) => id === '1'));
+    assert.equal(await progress.getAttribute('value'), '8');
+    assert.deepEqual(await counts(), { reads: 10, scans: 1, cancellations: 0 });
+
+    await refresh.click();
     await page.waitForFunction(() => window.precisionMock.finishScan);
-    await status
-      .getByRole('status')
-      .filter({ hasText: '정밀 비교 대기' })
-      .waitFor();
-    assert.equal(await restart.getAttribute('aria-disabled'), 'true');
-    await assertRowStatus(row(sixth.path), '정밀 비교 대기');
+    await page.waitForFunction(() =>
+      window.precisionMock.cancelled.includes('1'),
+    );
+    for (const { id, path } of resumed) await complete(id, path, 'same');
     await swap.click();
     await page.evaluate(() => window.precisionMock.finishScan());
-    await calls(9);
+    await page.waitForFunction(
+      () =>
+        window.precisionMock.requests.filter(({ id }) => id === '2').length ===
+        2,
+    );
     const scans = await page.evaluate(() => window.precisionMock.starts);
     assert.deepEqual(scans, [
       { left: '/left', right: '/right' },
@@ -477,6 +507,49 @@ export async function testVerdictWork() {
     treeBuilder,
   } = await loadTreeModule('tree');
   const meta = { size: 10, modified: 8 };
+  const paired = { path: 'paired', left: meta, right: meta, status: 'pending' };
+  const newer = {
+    ...paired,
+    path: 'newer',
+    right: { ...meta, modified: 9 },
+  };
+  const incomplete = {
+    ...paired,
+    path: 'incomplete',
+    metadata_incomplete: [false, true],
+  };
+  const bigger = {
+    ...paired,
+    path: 'bigger',
+    right: { ...meta, size: 11 },
+    status: 'changed',
+  };
+  const evidence = [paired, newer, incomplete, bigger];
+  assert.deepEqual(snapshot(evidence).counts, {
+    remaining: 3,
+    errors: 0,
+    differences: 1,
+    sameFiles: 0,
+    changedFiles: 1,
+    metadataSame: 1,
+    metadataDifferent: 1,
+  });
+  const resolved = applyVerdicts(
+    evidence,
+    new Map([
+      ['paired', { previous: paired, row: { ...paired, status: 'changed' } }],
+      ['newer', { previous: newer, row: { ...newer, status: 'same' } }],
+    ]),
+  );
+  assert.deepEqual(snapshot(resolved).counts, {
+    remaining: 1,
+    errors: 0,
+    differences: 2,
+    sameFiles: 1,
+    changedFiles: 2,
+    metadataSame: 0,
+    metadataDifferent: 0,
+  });
   const folder = (path) => ({
     path,
     status: 'same',

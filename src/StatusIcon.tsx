@@ -1,19 +1,22 @@
 import type { ReactNode } from 'react';
 import type { Row } from './files';
 import type { FolderSettings } from './recent';
-import { isCommonFolder, type Entry } from './tree';
+import { isCommonFolder, pendingMetadata, type Entry } from './tree';
 
 type Mode = FolderSettings['mode'];
+type MetadataStatus = NonNullable<ReturnType<typeof pendingMetadata>>;
 export type ComparisonStatus =
-  Row['status'] | 'structure' | 'structure-and-content';
+  Row['status'] | MetadataStatus | 'structure' | 'structure-and-content';
 type Status = Mode | ComparisonStatus;
 
 export function comparisonStatus(
   row: Entry,
   partial: boolean,
+  showMetadata = false,
 ): ComparisonStatus {
   if (row.scan) return 'pending';
-  if (row.status === 'error' || !isCommonFolder(row)) return row.status;
+  if (row.status === 'error' || !isCommonFolder(row))
+    return (showMetadata && pendingMetadata(row)) || row.status;
   if (row.descendantStructureChanged)
     return row.contentChanged ? 'structure-and-content' : 'structure';
   if (row.contentChanged) return 'changed';
@@ -23,9 +26,10 @@ export function comparisonStatus(
 export function comparisonStatusLabel(
   status: Exclude<ComparisonStatus, 'pending'>,
 ) {
-  return status === 'structure-and-content'
-    ? '구성 및 내용 다름'
-    : statusLabels[status];
+  if (status === 'structure-and-content') return '구성 및 내용 다름';
+  if (status === 'metadata-same' || status === 'metadata-different')
+    return `${statusLabels[status]} · 내용 미판정`;
+  return statusLabels[status];
 }
 
 export const statusLabels: Record<Mode, string> = {
@@ -36,6 +40,9 @@ export const statusLabels: Record<Mode, string> = {
   left: '왼쪽에만',
   right: '오른쪽에만',
   same: '동일',
+  'metadata-same': '메타데이터 일치',
+  'metadata-different': '메타데이터 차이',
+  pending: '미판정',
   error: '오류',
 };
 
@@ -57,6 +64,8 @@ const icons: Record<Exclude<Status, 'structure-and-content'>, ReactNode> = {
     </>
   ),
   same: <path d="M3 6h10M3 10h10" />,
+  'metadata-same': <path d="M3 2h10v12H3zM6 7h4M6 10h4" />,
+  'metadata-different': <path d="M3 2h10v12H3zM6 7h4M6 10h4M10 5l-4 7" />,
   error: <path d="M8 3v6M8 13h.01" />,
   pending: <path d="M3 8h.01M8 8h.01M13 8h.01" />,
 };

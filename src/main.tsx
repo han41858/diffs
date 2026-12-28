@@ -368,6 +368,12 @@ function folderRowId(listId: string, path: string) {
   return `${listId}-row-${encoded}`;
 }
 
+const comparisonLabels: Record<FolderSettings['comparison'], string> = {
+  quick: '빠른 비교',
+  automatic: '자동 정밀 비교',
+  manual: '수동 정밀 비교',
+};
+
 function Listing({
   roots,
   comparisonBaseline,
@@ -387,7 +393,9 @@ function Listing({
   onPrepareChange,
   precisionView,
   precisionProgress,
-  cancelPrecision,
+  automaticPaused,
+  toggleAutomatic,
+  requestPrecision,
   refresh,
   rename,
   preparing,
@@ -414,7 +422,9 @@ function Listing({
   onPrepareChange: (active: boolean) => void;
   precisionView: RefObject<PrecisionView | null>;
   precisionProgress: PrecisionProgress;
-  cancelPrecision: () => void;
+  automaticPaused: boolean;
+  toggleAutomatic: () => void;
+  requestPrecision: (paths: Iterable<string>) => void;
   refresh: (beforeReplace: () => void, transferId?: number) => Promise<boolean>;
   rename: RenameEntry;
   preparing: boolean;
@@ -1076,6 +1086,12 @@ function Listing({
         run: () => void runEntryAction(target, 'path'),
       });
     }
+    if (manualPaths.length)
+      items.push({
+        label: '선택 항목 정밀 비교',
+        disabled: manualBlocked,
+        run: runManualPrecision,
+      });
     if (!items.length) return null;
     const side = (target.side === 'left') !== swapped ? '왼쪽' : '오른쪽';
     return (
@@ -1113,6 +1129,29 @@ function Listing({
     select(path);
     setSelection({ side: target.side, paths: new Set([path]) });
   }
+  const comparison = settings.comparison;
+  const showMetadata =
+    comparison === 'quick' ||
+    mode === 'metadata-same' ||
+    mode === 'metadata-different';
+  // Selection targets cover the filtered subtree, including collapsed rows.
+  const manualPaths = useMemo(
+    () =>
+      comparison === 'manual'
+        ? targets.filter(
+            (path) => rows[positions.get(path)!]?.status === 'pending',
+          )
+        : [],
+    [comparison, targets, rows, positions],
+  );
+  const manualBlocked =
+    partial || commandsBlocked || transferring || !precisionProgress.running;
+  function runManualPrecision() {
+    if (manualBlocked || !manualPaths.length) return;
+    cancelCollapse();
+    requestPrecision(manualPaths);
+  }
+
   const { remaining, errors, differences } = counts;
   const { startedAt } = precisionProgress;
   const [elapsed, setElapsed] = useState<{
@@ -1137,9 +1176,9 @@ function Listing({
     ? errors
       ? outcome
       : `정밀 비교 완료 · ${outcome}`
-    : busy || transferring
+    : busy || transferring || preparing
       ? '정밀 비교 대기'
-      : precisionProgress.running
+      : precisionProgress.running && !automaticPaused
         ? '정밀 비교 중'
         : '정밀 비교 중단';
   const toolbar = (
@@ -1303,18 +1342,23 @@ function Listing({
           >
             {indices.map((index) => {
               const row = visible.at(index)!;
-              const displayStatus = comparisonStatus(row, partial);
+              const displayStatus = comparisonStatus(
+                row,
+                partial,
+                showMetadata,
+              );
               const opened = currentProjection.expanded(row.path);
               const left = swapped ? 'right' : 'left';
               const right = swapped ? 'left' : 'right';
               const leftDir = Boolean(sourceFolder(row, left));
               const rightDir = Boolean(sourceFolder(row, right));
+              const selectionEnabled = native || comparison === 'manual';
               const leftSource =
-                native && (row.scan?.[left] || canSelect(row, left))
+                selectionEnabled && (row.scan?.[left] || canSelect(row, left))
                   ? left
                   : undefined;
               const rightSource =
-                native && (row.scan?.[right] || canSelect(row, right))
+                selectionEnabled && (row.scan?.[right] || canSelect(row, right))
                   ? right
                   : undefined;
               const selectable = Boolean(leftSource || rightSource);
@@ -1371,6 +1415,7 @@ function Listing({
     ),
     [
       busy,
+      comparison,
       filtered,
       currentProjection,
       indices,
@@ -1382,6 +1427,7 @@ function Listing({
       selection,
       setSelectedRow,
       setSort,
+      showMetadata,
       sort,
       sortDirection,
       swapped,
@@ -1431,7 +1477,26 @@ function Listing({
             {entryNotice.text}
           </p>
         )}
-        {partial ? null : precisionProgress.total > 0 ? (
+        {partial ? null : comparison !== 'automatic' ? (
+          <div className="precision-progress">
+            <span role="status">
+              {comparisonLabels[comparison]} · 내용 동일 {counts.sameFiles}개 ·
+              내용 다름 {counts.changedFiles}개 · 내용 미판정 {remaining}개
+              {(comparison === 'quick' || mode.startsWith('metadata-')) &&
+                ` (메타데이터 일치 ${counts.metadataSame}개, 메타데이터 차이 ${counts.metadataDifferent}개)`}
+              {errors > 0 && ` · 비교 오류 ${errors}개`}
+            </span>
+            {comparison === 'manual' && (
+              <button
+                type="button"
+                aria-disabled={manualBlocked || !manualPaths.length}
+                onClick={runManualPrecision}
+              >
+                선택 항목 정밀 비교
+              </button>
+            )}
+          </div>
+        ) : precisionProgress.total > 0 || remaining > 0 ? (
           <div className="precision-progress">
             <span role="status">
               {precisionLabel}
@@ -1445,16 +1510,18 @@ function Listing({
             />
             <button
               type="button"
-              aria-disabled={!remaining || busy || transferring}
+              aria-disabled={!remaining || busy || transferring || preparing}
               onClick={() => {
-                if (!remaining || busy || transferring) return;
-                if (precisionProgress.running) cancelPrecision();
-                else requestRefresh();
+                if (!remaining || busy || transferring || preparing) return;
+                if (precisionProgress.running) toggleAutomatic();
+                else void requestRefresh();
               }}
             >
-              {remaining && !precisionProgress.running
+              {remaining > 0 && !precisionProgress.running
                 ? '정밀 비교 다시 시작'
-                : '정밀 비교 취소'}
+                : automaticPaused
+                  ? '자동 정밀 재개'
+                  : '자동 정밀 일시중지'}
             </button>
           </div>
         ) : (
@@ -1558,9 +1625,10 @@ function App() {
     updatePrecisionGate();
     setPreparing(active);
   }
+  const [automaticPaused, setAutomaticPaused] = useState(false);
   useLayoutEffect(() => {
-    precision.current?.schedule();
-  }, [rows]);
+    precision.current?.setPolicy(settings.comparison, automaticPaused);
+  }, [rows, settings.comparison, automaticPaused]);
   const [hover, setHover] = useState(-1);
   const generation = useRef(0);
   const baseline = useRef<string | null>(null);
@@ -1727,6 +1795,8 @@ function App() {
     comparisonId?: string;
   };
 
+  const deferPrecision = settings.comparison !== 'automatic' || automaticPaused;
+
   function applyFolderPatch(patch: FolderPatch, beforeReplace: () => void) {
     precision.current?.forget([
       ...patch.rows.map((row) => row.path),
@@ -1735,10 +1805,25 @@ function App() {
     ]);
     if (patch.comparisonId && precision.current) {
       precision.current.rebind(patch.comparisonId);
+      precision.current.add(patch.rows);
     } else if (patch.comparisonId) {
       cancelComparison(patch.comparisonId);
     }
     if (patch.rows.length || patch.removed.length || patch.errors.length) {
+      if (rows) {
+        const { positions } = snapshot(rows);
+        const wasPending = (path: string) =>
+          rows[positions.get(path)!]?.status === 'pending';
+        const added = patch.rows.filter(
+          (row) => row.status === 'pending' && !wasPending(row.path),
+        ).length;
+        const removed = patch.removed.filter(wasPending).length;
+        if (added !== removed)
+          setPrecisionProgress((previous) => ({
+            ...previous,
+            total: previous.total + added - removed,
+          }));
+      }
       beforeReplace();
       setFailedPaths((current) => {
         const next = new Set(current);
@@ -1822,6 +1907,7 @@ function App() {
         side: target.side === 'left' ? 0 : 1,
         path: target.path,
         newName,
+        ...(deferPrecision ? { deferPrecision } : {}),
       },
     );
     // Keep the preparation gate paused until old responses are discarded.
@@ -1877,6 +1963,7 @@ function App() {
             id: refresh.transferId,
             left: a.path,
             right: b.path,
+            ...(deferPrecision ? { deferPrecision } : {}),
           });
           if (id !== generation.current) return false;
           applyFolderPatch(patch, refresh.beforeReplace);
@@ -1989,40 +2076,36 @@ function App() {
         refresh?.beforeReplace();
         if (initial) precisionView.current?.beforeBatch();
         if (refresh) fail('');
-        if (total) {
-          precision.current = new PrecisionQueue(
-            result.id,
-            next,
-            async (session, previous, signal) => {
-              const answer = await resolveComparison(
-                left,
-                right,
-                session,
-                reverse ? flipRow(previous) : previous,
-                signal,
-              );
-              return reverse ? { ...answer, row: flipRow(answer.row) } : answer;
-            },
-            () => precisionView.current?.priority() ?? [],
-            (verdicts) => {
-              precisionView.current?.beforeBatch();
-              startTransition(() =>
-                setRows(
-                  (current) => current && applyVerdicts(current, verdicts),
-                ),
-              );
-            },
-            () => {
-              stopPrecision();
-              fail(
-                '정밀 비교 응답이 현재 요청과 일치하지 않습니다. 다시 비교하세요.',
-              );
-            },
-          );
-        } else {
-          cancelComparison(result.id);
-        }
-        setPrecisionProgress({ total, running: total > 0, startedAt });
+        // Even an empty queue can receive new pending pairs from a path patch.
+        precision.current = new PrecisionQueue(
+          result.id,
+          next,
+          async (session, previous, signal) => {
+            const answer = await resolveComparison(
+              left,
+              right,
+              session,
+              reverse ? flipRow(previous) : previous,
+              signal,
+            );
+            return reverse ? { ...answer, row: flipRow(answer.row) } : answer;
+          },
+          () => precisionView.current?.priority() ?? [],
+          (verdicts) => {
+            precisionView.current?.beforeBatch();
+            startTransition(() =>
+              setRows((current) => current && applyVerdicts(current, verdicts)),
+            );
+          },
+          () => {
+            stopPrecision();
+            fail(
+              '정밀 비교 응답이 현재 요청과 일치하지 않습니다. 다시 비교하세요.',
+            );
+          },
+        );
+        updatePrecisionGate();
+        setPrecisionProgress({ total, running: true, startedAt });
         setFailedPaths(new Set());
         setRows(next);
       } else {
@@ -2122,7 +2205,12 @@ function App() {
       setImage([a, b]);
       return;
     }
-    configure(initialSettings);
+    setAutomaticPaused(false);
+    configure(
+      initialSettings === defaultSettings
+        ? { ...defaultSettings, comparison: settings.comparison }
+        : initialSettings,
+    );
     void run(a, b);
   }, [pair, initialSettings, installed, stopInitialScan]);
   async function saveFile(
@@ -2273,9 +2361,31 @@ function App() {
           </button>
         )}
         Diffs
+        <span className="spacer" />
+        {(home || initialFolders || (rows && !detail)) && (
+          <select
+            aria-label="폴더 비교 방식"
+            value={settings.comparison}
+            disabled={Boolean(
+              rows && (busy || preparing || transferring || pathChanging),
+            )}
+            onChange={(event) => {
+              const comparison = event.target.value;
+              if (
+                comparison === 'quick' ||
+                comparison === 'automatic' ||
+                comparison === 'manual'
+              )
+                configure((previous) => ({ ...previous, comparison }));
+            }}
+          >
+            <option value="quick">{comparisonLabels.quick}</option>
+            <option value="automatic">{comparisonLabels.automatic}</option>
+            <option value="manual">{comparisonLabels.manual}</option>
+          </select>
+        )}
         {!home && (
           <>
-            <span className="spacer" />
             <button
               type="button"
               disabled={
@@ -2521,7 +2631,9 @@ function App() {
             onPrepareChange={onPrepareChange}
             precisionView={precisionView}
             precisionProgress={precisionProgress}
-            cancelPrecision={stopPrecision}
+            automaticPaused={automaticPaused}
+            toggleAutomatic={() => setAutomaticPaused((paused) => !paused)}
+            requestPrecision={(paths) => precision.current?.request(paths)}
             rename={renameEntry}
             preparing={preparing}
             inspectEntry={inspectEntry}
