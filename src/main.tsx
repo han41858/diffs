@@ -1,10 +1,7 @@
-import { LargeText } from './LargeText';
 import { useRowWindow } from './use-row-window';
 import { useVisibleFileTypeIcons } from './file-type-icons';
 import {
-  lazy,
   startTransition,
-  Suspense,
   useState,
   useEffect,
   useLayoutEffect,
@@ -24,13 +21,11 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { ChevronDown, ArrowLeft, FolderSearch, X } from 'lucide-react';
 import {
   cancelComparison,
-  fileName,
   fromFiles,
   fromPath,
   mergeScanEntries,
   native,
   pick,
-  read,
   resolveComparison,
   startComparison,
   textTarget,
@@ -65,8 +60,11 @@ import SyncPreview, { type SyncApprovalHandler } from './SyncPreview';
 import StatusIcon, { comparisonStatus, statusLabels } from './StatusIcon';
 import { PrecisionQueue, viewportRows, type PrecisionView } from './precision';
 import { capacity, spaceLabel } from './TransferProgress';
-import ImageView from './ImageView';
-import { imageType } from './image-format';
+import {
+  resolveFileViewer,
+  type FileSides as Pair,
+  type OpenFileViewer,
+} from './file-viewer';
 import {
   compilePathScope,
   filterFolder,
@@ -108,10 +106,11 @@ import {
   statusModes,
   type FolderSettings,
 } from './recent';
-import type { TextFile, TextSide } from './Text';
+import type { TextSide } from './Text';
 import './style.css';
-const Text = lazy(() => import('./Text'));
-type Pair = [Source | null, Source | null];
+type ViewerState =
+  | { phase: 'loading'; label: string }
+  | { phase: 'ready'; View: OpenFileViewer };
 type PrecisionProgress = {
   running: boolean;
   startedAt?: number;
@@ -121,10 +120,9 @@ function pairError(a: Source, b: Source) {
   if (a.folder !== b.folder) {
     return '폴더와 파일은 함께 비교할 수 없습니다. 파일끼리 또는 폴더끼리 선택하세요.';
   }
-  if (!a.folder && Boolean(imageType(a.path)) !== Boolean(imageType(b.path))) {
-    return '이미지와 텍스트는 함께 비교할 수 없습니다. PNG, JPEG, WebP 정지 이미지 두 개 또는 텍스트 두 개를 선택하세요.';
-  }
-  return '';
+  if (a.folder) return '';
+  const route = resolveFileViewer([a, b]);
+  return 'error' in route ? route.error : '';
 }
 
 function checkDropLimit(count: number) {
@@ -1854,6 +1852,8 @@ function App() {
   const selectionRevision = useRef(0);
   const [picker, setPicker] = useState(-1);
   const pickerTrigger = useRef<HTMLButtonElement>(null);
+  const homeZones = useRef<HTMLDivElement>(null);
+  const homeFocus = useRef<number | null>(null);
   const [initialRecent] = useState(loadRecent);
   const [recent, setRecent] = useState(initialRecent.items);
   const [recentWarning, setRecentWarning] = useState(initialRecent.warning);
@@ -1869,17 +1869,16 @@ function App() {
   const [failedPaths, setFailedPaths] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  type OpenText = TextFile & { large?: boolean };
-  const [text, setText] = useState<[OpenText, OpenText] | null>(null);
-  const reading = useRef<AbortController | null>(null);
-  const stopReading = useCallback(() => {
-    reading.current?.abort();
-    reading.current = null;
+  const [viewer, setViewer] = useState<ViewerState | null>(null);
+  const viewerWork = useRef<AbortController | null>(null);
+  const stopViewer = useCallback(() => {
+    viewerWork.current?.abort();
+    viewerWork.current = null;
   }, []);
-  const [image, setImage] = useState<Pair | null>(null);
+  useLayoutEffect(() => stopViewer, [stopViewer]);
   const [swapped, setSwapped] = useState(false);
   const [key, setKey] = useState('');
-  const detail = Boolean(text || image || key);
+  const detail = Boolean(viewer || key);
   const [error, fail] = useState('');
   const [pending, setPending] = useState<'compare' | 'refresh' | null>(null);
   const [initialProgress, setInitialProgress] = useState<
@@ -1896,7 +1895,7 @@ function App() {
     initialWork.current = null;
     setPartialRows(null);
   }, []);
-  const busy = pending !== null;
+  const busy = pending !== null || viewer?.phase === 'loading';
   const [transferring, setTransferring] = useState(false);
   const [savingText, setSavingText] = useState(false);
   const saveLock = useRef(false);
@@ -1958,7 +1957,8 @@ function App() {
   const baseline = useRef<string | null>(null);
   const initialFolders = !rows && !detail && pair[0]?.folder && pair[1]?.folder;
   const scanningFolders = initialFolders && pending === 'compare';
-  const home = !rows && !detail && !initialFolders;
+  // Keep the input zones available while opening files directly from home.
+  const home = !rows && !initialFolders && viewer?.phase !== 'ready';
   const requestLeave = useCallback((action: () => void) => {
     if (transferLock.current) {
       fail(
@@ -2231,35 +2231,56 @@ function App() {
   const [scanScope, setScanScope] = useState<string[]>([]);
   const [omittedPaths, setOmittedPaths] = useState<readonly string[]>([]);
 
-  function startTextRead(path = '') {
-    stopReading();
-    const controller = new AbortController();
-    reading.current = controller;
-    const requestId = native ? crypto.randomUUID() : '';
-    if (native)
-      controller.signal.addEventListener(
-        'abort',
-        () => {
-          void invoke('cancel_text_read', { requestId }).catch(() => {});
-        },
-        { once: true },
-      );
-    return async (source: Source): Promise<OpenText> => {
-      const result = await read(source, path, requestId, controller.signal);
-      if (result.large)
-        return {
-          name: fileName(source, path),
-          value: result.value,
-          readOnly: true,
-          large: true,
-        };
-      const name = fileName(source, path);
-      return (path && scanScope.length > 0) ||
-        source.share ||
-        result.snapshot?.parent === ''
-        ? { name, value: result.value, readOnly: true }
-        : { name, ...result };
-    };
+  function showFile(sources: Pair, path = '', fromDetail = false) {
+    const route = resolveFileViewer(sources, path);
+    if ('error' in route) return fail(route.error);
+    const { format } = route;
+    function open() {
+      stopViewer();
+      const controller = new AbortController();
+      viewerWork.current = controller;
+      const current = () =>
+        viewerWork.current === controller && !controller.signal.aborted;
+      const rememberPath = () =>
+        configure((old) => ({ ...old, lastFile: path }));
+      const [left, right] = sources;
+      fail('');
+      setKey(path);
+      setViewer({ phase: 'loading', label: format.label });
+      if (fromDetail) rememberPath();
+      void format
+        .open({
+          sources,
+          path,
+          readOnly: Boolean(path && scanScope.length),
+          signal: controller.signal,
+        })
+        .then((View) => {
+          if (!current()) return;
+          setPicker(-1);
+          setViewer({ phase: 'ready', View });
+          if (path && !fromDetail) rememberPath();
+          if (!path && left && right && format.rememberPair) {
+            setRecent((items) =>
+              remember(items, {
+                pair: [left, right],
+                settings: defaultSettings,
+              }),
+            );
+          }
+        })
+        .catch((error) => {
+          if (!current()) return;
+          stopViewer();
+          setViewer(null);
+          // An unsuccessful move within detail still has a navigation target.
+          if (!fromDetail) setKey('');
+          fail(String(error));
+        });
+    }
+    // Home selection has already passed the leave guard. List navigation has not.
+    if (path) requestLeave(open);
+    else open();
   }
 
   function showFolderFile(row: Row, fromDetail = false) {
@@ -2277,57 +2298,10 @@ function App() {
       return;
     if (row.error) return fail(row.error);
     if (!row.left && !row.right) return;
-    requestLeave(() => {
-      const id = ++generation.current;
-      const path = row.path;
-      const enter = () => {
-        setKey(path);
-        configure((old) => ({ ...old, lastFile: path }));
-      };
-      fail('');
-      if (imageType(path)) {
-        enter();
-        setText(null);
-        setImage([row.left ? a : null, row.right ? b : null]);
-        return;
-      }
-      // Retire the outgoing draft before loading. If the new read fails,
-      // keep its path and the detail navigation available.
-      if (fromDetail) {
-        enter();
-        setImage(null);
-        setText(null);
-      }
-      setPending('compare');
-      const missing: TextFile = {
-        name: '파일 없음',
-        value: '',
-        readOnly: true,
-        missing: true,
-      };
-      const openText = startTextRead(path);
-      void Promise.all([
-        row.left ? openText(a) : missing,
-        row.right ? openText(b) : missing,
-      ])
-        .then((files) => {
-          if (id !== generation.current) return;
-          if (!fromDetail) enter();
-          setText(files);
-        })
-        .catch((error) => {
-          if (id === generation.current) {
-            stopReading();
-            fail(String(error));
-          }
-        })
-        .finally(() => {
-          if (id === generation.current) {
-            reading.current = null;
-            setPending(null);
-          }
-        });
-    });
+    if (row.left_dir || row.right_dir) {
+      return fail('폴더와 파일은 함께 비교할 수 없습니다.');
+    }
+    showFile([row.left ? a : null, row.right ? b : null], row.path, fromDetail);
   }
 
   async function run(
@@ -2357,7 +2331,6 @@ function App() {
           baseline.current !== recoveryBaseline))
     )
       return;
-    stopReading();
     const id = ++generation.current;
     const startedAt = performance.now();
     const pinnedRefresh = Boolean(
@@ -2527,8 +2500,8 @@ function App() {
           setSwapped(session.swapped);
           setScanScope(session.scope);
           setAutomaticPaused(false);
-          setText(null);
-          setImage(null);
+          stopViewer();
+          setViewer(null);
           setKey('');
           setInitialProgress(null);
           setListingRevision((value) => value + 1);
@@ -2537,8 +2510,8 @@ function App() {
           stopPrecision();
           setInput((old) => ({ ...old, pair: [a, b], installed: true }));
           configure((old) => ({ ...old, lastFile: '' }));
-          setText(null);
-          setImage(null);
+          stopViewer();
+          setViewer(null);
           setKey('');
           setListingRevision((value) => value + 1);
         }
@@ -2606,19 +2579,9 @@ function App() {
         setFailedPaths(new Set());
         setRows(next);
         return true;
-      } else {
-        const openText = startTextRead();
-        const values = await Promise.all([openText(a), openText(b)]);
-        if (id === generation.current) {
-          setText(values);
-          setRecent((items) =>
-            remember(items, { pair: [a, b], settings: defaultSettings }),
-          );
-        }
       }
     } catch (e) {
       if (id === generation.current) {
-        stopReading();
         if (recoveryBaseline || session) throw e;
         if (isPatch) stopPrecision();
         fail(String(e));
@@ -2633,7 +2596,6 @@ function App() {
         updatePrecisionGate();
       }
       if (id === generation.current) {
-        reading.current = null;
         setScopeChanging(false);
         setPending(null);
       }
@@ -2755,7 +2717,7 @@ function App() {
   useLayoutEffect(() => {
     if (installed) return;
     generation.current++;
-    stopReading();
+    stopViewer();
     stopInitialScan();
     setInitialProgress(null);
     setSort(undefined);
@@ -2765,18 +2727,20 @@ function App() {
     setPrecisionProgress({ running: false });
     setPending(null);
     setRows(null);
-    setText(null);
-    setImage(null);
+    setViewer(null);
     setKey('');
     fail('');
     const [a, b] = pair;
-    if (!a || !b) return;
-    const error = pairError(a, b);
-    if (error) return fail(error);
-    if (!a.folder && imageType(a.path)) {
-      setImage([a, b]);
+    if (!a || !b) {
+      if ((a ?? b)?.folder === false) {
+        const route = resolveFileViewer(pair);
+        if ('error' in route) fail(route.error);
+      }
       return;
     }
+    if (!a.folder && !b.folder) return showFile(pair);
+    const error = pairError(a, b);
+    if (error) return fail(error);
     setAutomaticPaused(false);
     configure(
       initialSettings === defaultSettings
@@ -2784,7 +2748,7 @@ function App() {
         : initialSettings,
     );
     void run(a, b);
-  }, [pair, initialSettings, installed, stopInitialScan]);
+  }, [pair, initialSettings, installed, stopInitialScan, stopViewer]);
   async function saveFile(
     side: TextSide,
     expected: TextSnapshot,
@@ -2829,15 +2793,16 @@ function App() {
   const back = useCallback(() => {
     requestLeave(() => {
       generation.current++;
-      stopReading();
+      stopViewer();
       stopInitialScan();
       setInitialProgress(null);
       setPending(null);
       fail('');
-      setText(null);
-      setImage(null);
+      setViewer(null);
       setKey('');
       if (!detail || !rows) {
+        selectionRevision.current++;
+        homeFocus.current = pair[0] ? 0 : 1;
         stopPrecision();
         setSwapped(false);
         setRows(null);
@@ -2846,7 +2811,22 @@ function App() {
         setHover(-1);
       }
     });
-  }, [detail, requestLeave, rows, stopInitialScan, stopPrecision, stopReading]);
+  }, [
+    detail,
+    pair,
+    requestLeave,
+    rows,
+    stopInitialScan,
+    stopPrecision,
+    stopViewer,
+  ]);
+  useLayoutEffect(() => {
+    if (!home || homeFocus.current === null) return;
+    const triggers =
+      homeZones.current?.querySelectorAll<HTMLButtonElement>('.zone-trigger');
+    triggers?.[homeFocus.current]?.focus({ preventScroll: true });
+    homeFocus.current = null;
+  }, [home, pair]);
   useEffect(() => {
     function handleEscape(event: KeyboardEvent) {
       // Text Compare handles Escape in capture while its find widget is open.
@@ -2858,7 +2838,7 @@ function App() {
         event.isComposing
       )
         return;
-      if (home) {
+      if (home && (!detail || picker !== -1)) {
         if (picker === -1) return;
         event.preventDefault();
         pickerTrigger.current?.focus();
@@ -2870,7 +2850,7 @@ function App() {
     }
     window.addEventListener('keydown', handleEscape);
     return () => window.removeEventListener('keydown', handleEscape);
-  }, [back, home, picker]);
+  }, [back, detail, home, picker]);
   const progressEvent =
     initialProgress === 'cancelled' ? null : initialProgress;
   const metadata = progressEvent?.phase === 'metadata' ? progressEvent : null;
@@ -2878,25 +2858,26 @@ function App() {
     progressEvent?.phase === 'scanning'
       ? progressEvent.left + progressEvent.right
       : 0;
+  const View = viewer?.phase === 'ready' ? viewer.View : null;
+  const singleFile =
+    home &&
+    !detail &&
+    (!pair[0] || !pair[1]) &&
+    (pair[0] ?? pair[1])?.folder === false;
   const feedback = (
     <>
-      {pending === 'compare' && !initialFolders && (
+      {viewer?.phase === 'loading' ? (
+        <div className="precision-progress">
+          <span role="status">{viewer.label} 읽는 중…</span>
+          <button type="button" onClick={back}>
+            {viewer.label} 읽기 취소
+          </button>
+        </div>
+      ) : pending === 'compare' && !initialFolders ? (
         <div className="precision-progress">
           <span role="status">비교 중…</span>
-          {reading.current && (
-            <button
-              onClick={() => {
-                generation.current++;
-                stopReading();
-                setPending(null);
-                if (!rows || detail) back();
-              }}
-            >
-              텍스트 읽기 취소
-            </button>
-          )}
         </div>
-      )}
+      ) : null}
       {pending === 'refresh' && initialWork.current && (
         <div className="precision-progress">
           <span role="status">
@@ -2932,7 +2913,7 @@ function App() {
       }}
     >
       <header>
-        {!home && (
+        {(!home || detail) && (
           <button
             type="button"
             aria-label="뒤로 가기"
@@ -2950,6 +2931,20 @@ function App() {
         )}
         Diffs
         <span className="spacer" />
+        {singleFile && (
+          <button
+            type="button"
+            onClick={() =>
+              requestLeave(() => {
+                selectionRevision.current++;
+                setPicker(-1);
+                showFile(pair);
+              })
+            }
+          >
+            단독 열기
+          </button>
+        )}
         {native && (
           <>
             <button
@@ -3250,7 +3245,7 @@ function App() {
       </header>
       {home ? (
         <>
-          <div className="zones">
+          <div className="zones" ref={homeZones}>
             {pair.map((s, i) => {
               const side = i ? '오른쪽' : '왼쪽';
               const name = native ? s?.path.split(/[/\\]/).pop() : s?.path;
@@ -3280,6 +3275,7 @@ function App() {
                   onDrop={(e) => {
                     e.preventDefault();
                     if (native) return;
+                    selectionRevision.current++;
                     setHover(-1);
                     try {
                       const files = Array.from(e.dataTransfer.files);
@@ -3353,11 +3349,19 @@ function App() {
                               ?.querySelector('button')
                               ?.focus();
                             setPicker(-1);
+                            const revision = ++selectionRevision.current;
                             void pick(folder)
                               .then((source) => {
-                                if (source) setSide(i, source);
+                                if (
+                                  source &&
+                                  selectionRevision.current === revision
+                                )
+                                  setSide(i, source);
                               })
-                              .catch((err) => fail(String(err)));
+                              .catch((err) => {
+                                if (selectionRevision.current === revision)
+                                  fail(String(err));
+                              });
                           }}
                         >
                           {folder ? '폴더' : '파일'} {s ? '교체' : '선택'}
@@ -3371,6 +3375,7 @@ function App() {
                               .closest('.zone')
                               ?.querySelector('button')
                               ?.focus();
+                            selectionRevision.current++;
                             setSide(i, null);
                           }}
                         >
@@ -3429,7 +3434,11 @@ function App() {
       ) : (
         <div className="paths">
           {(swapped ? [pair[1], pair[0]] : pair).map((source, i) => {
-            const path = key ? `${source!.path}/${key}` : source!.path;
+            const path = source
+              ? key
+                ? `${source.path}/${key}`
+                : source.path
+              : '파일 없음';
             if (rows && !detail) {
               return (
                 <FolderPath
@@ -3450,7 +3459,7 @@ function App() {
           })}
         </div>
       )}
-      {detail && feedback}
+      {detail && !home && feedback}
       {listingRows && (
         <Listing
           key={listingRevision}
@@ -3482,7 +3491,7 @@ function App() {
           rename={renameEntry}
           preparing={preparing}
           inspectEntry={inspectEntry}
-          feedback={rows ? feedback : null}
+          feedback={rows && !detail ? feedback : null}
           refresh={async (options) =>
             (await run(pair[0]!, pair[1]!, { swapped, ...options })) === true
           }
@@ -3531,23 +3540,14 @@ function App() {
           </div>
         </div>
       )}
-      {image && (
-        <ImageView key={key} path={key} sources={image} swapped={swapped} />
+      {View && (
+        <View
+          swapped={swapped}
+          reportDirty={reportDirty}
+          back={back}
+          saveFile={saveFile}
+        />
       )}
-      {text &&
-        (text.some((file) => file.large) ? (
-          <LargeText key={key} files={text} swapped={swapped} onCancel={back} />
-        ) : (
-          <Suspense fallback={<p>편집기 준비 중…</p>}>
-            <Text
-              files={text}
-              swapped={swapped}
-              reportDirty={reportDirty}
-              back={back}
-              saveFile={saveFile}
-            />
-          </Suspense>
-        ))}
       <dialog
         ref={leaveDialog}
         aria-labelledby="leave-text-title"

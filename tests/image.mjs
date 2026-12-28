@@ -358,6 +358,40 @@ export async function testImages({
   await summary.click();
 
   await writeFile(join(dir, 'renamed.PNG'), alphaBase);
+  const openSingle = page.getByRole('button', {
+    name: '단독 열기',
+    exact: true,
+  });
+  await page.evaluate(() => {
+    const read = Blob.prototype.arrayBuffer;
+    Blob.prototype.arrayBuffer = async function () {
+      Blob.prototype.arrayBuffer = read;
+      await new Promise((resolve) => (window.resumeOldImage = resolve));
+      return read.call(this);
+    };
+  });
+  await drop(1, 'old.png', 'renamed.PNG');
+  await openSingle.click();
+  await page.waitForFunction(() => typeof window.resumeOldImage === 'function');
+  await returnHome(true);
+  assert.ok(await focused(zone(1).locator('.zone-trigger')));
+  await choose(0, 'renamed.PNG', false);
+  await openSingle.click();
+  const currentImage = { name: 'renamed.PNG', exact: true };
+  await left.getByRole('img', currentImage).waitFor();
+  await right.getByText('파일 없음', { exact: true }).waitFor();
+  assert.equal(await highlight.count(), 0);
+  await page.evaluate(async () => {
+    window.resumeOldImage();
+    await new Promise((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(resolve)),
+    );
+  });
+  await swap.click();
+  await right.getByRole('img', currentImage).waitFor();
+  await left.getByText('파일 없음', { exact: true }).waitFor();
+  await returnHome();
+
   await choose(0, 'a/images/same.png', false);
   await choose(1, 'renamed.PNG', false);
   await preview.locator('input:enabled').waitFor();

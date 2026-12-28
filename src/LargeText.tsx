@@ -90,7 +90,9 @@ export function LargeText({
           {complete
             ? count
               ? '다른 구간 ' + count + '개'
-              : '전체 동일'
+              : files.some((file) => file.missing)
+                ? '한쪽 파일만 있음'
+                : '전체 동일'
             : '비교 중…'}
         </span>
         {!complete && <button onClick={onCancel}>비교 취소</button>}
