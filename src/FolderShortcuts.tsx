@@ -159,7 +159,9 @@ export function DifferenceNavigation({
       >
         다음 차이 파일
       </button>
-      <span role="status">{status}</span>
+      <span role="status" title={status}>
+        {status}
+      </span>
     </div>
   );
 }

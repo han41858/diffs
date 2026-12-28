@@ -411,6 +411,7 @@ button.row:hover {
   flex-wrap: wrap;
 }
 .difference-navigation {
+  flex-wrap: nowrap;
   flex: none;
   gap: 4px;
   padding: 4px 6px;
@@ -421,6 +422,8 @@ button.row:hover {
   }
 }
 .difference-navigation button {
+  flex: none;
+  white-space: nowrap;
   min-block-size: 28px;
   padding: 3px 6px;
 }
@@ -429,6 +432,9 @@ button.row:hover {
   cursor: default;
 }
 .difference-navigation span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;
 }
 .text-block-actions select {
