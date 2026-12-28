@@ -30,6 +30,16 @@ export function spaceLabel(bytes: number | null, label = '여유 공간') {
     : `${label}: ${capacity(bytes)}`;
 }
 
+export function transferPercent(total: number, progress?: Progress) {
+  if (!progress || total <= 0) return undefined;
+  return Math.min(
+    progress.committed === total ? 100 : 99,
+    Math.floor((progress.bytes / total) * 100),
+  );
+}
+
+type Action = 'resume' | 'pause' | 'cancel';
+
 export default function TransferProgress({
   id,
   progress,
@@ -37,6 +47,9 @@ export default function TransferProgress({
   count,
   moving,
   includesFolders,
+  percent,
+  paused,
+  onPausedChange,
 }: {
   id: number;
   progress?: Progress;
@@ -44,28 +57,25 @@ export default function TransferProgress({
   count: number;
   moving: boolean;
   includesFolders: boolean;
+  percent?: number;
+  paused: boolean;
+  onPausedChange: (paused: boolean) => void;
 }) {
-  const [state, setState] = useState<'resume' | 'pause' | 'cancel'>('resume');
-  const [pending, setPending] = useState<typeof state>();
+  const [cancelAccepted, setCancelAccepted] = useState(false);
+  const [pending, setPending] = useState<Action>();
   const changing = useRef(false);
   const [error, setError] = useState('');
   const bytes = progress?.bytes ?? 0;
-  const paused = state === 'pause';
-  const cancelled = state === 'cancel' || pending === 'cancel';
-  const percent = total
-    ? Math.min(
-        progress?.committed === total ? 100 : 99,
-        Math.floor((bytes / total) * 100),
-      )
-    : 0;
-  async function change(action: typeof state) {
+  const cancelled = cancelAccepted || pending === 'cancel';
+  async function change(action: Action) {
     if (!progress || changing.current || cancelled) return;
     changing.current = true;
     setPending(action);
     setError('');
     try {
       await invoke('transfer_control', { id, action });
-      setState(action);
+      if (action === 'cancel') setCancelAccepted(true);
+      else onPausedChange(action === 'pause');
     } catch (e) {
       setError(String(e));
     } finally {
@@ -96,14 +106,10 @@ export default function TransferProgress({
             {progress.index} / {count}번째 {item} · <bdi>{progress.path}</bdi>
           </div>
         )}
-        <progress
-          aria-label="전송 진행률"
-          max={100}
-          value={total ? percent : undefined}
-        />
+        <progress aria-label="전송 진행률" max={100} value={percent} />
         <div className="transfer-amount">
           {capacity(bytes)} / {capacity(total)}
-          {total > 0 && ' · ' + percent + '%'}
+          {percent !== undefined && ' · ' + percent + '%'}
         </div>
         {error && (
           <div className="transfer-error" role="alert">
