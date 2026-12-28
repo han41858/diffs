@@ -456,6 +456,22 @@ async fn refresh_transfer(
 ) -> Result<diffs::copy::Patch, String> {
     with_copies(state, move |s| s.refresh_transfer(id, &left, &right)).await
 }
+
+#[tauri::command]
+async fn recover_transfer_comparison(
+    state: tauri::State<'_, Copies>,
+    baseline: String,
+    left: PathBuf,
+    right: PathBuf,
+) -> Result<ComparisonResult, String> {
+    let copies = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        diffs::copy::Copies::recover_transfer_comparison(&copies, &baseline, &left, &right)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn transfer_control(
     control: tauri::State<'_, std::sync::Arc<diffs::transfer::Control>>,
@@ -534,6 +550,7 @@ fn main() {
             transfer_control,
             transfer_taskbar::show_transfer_taskbar,
             refresh_transfer,
+            recover_transfer_comparison,
             execute_copy
         ])
         .build(tauri::generate_context!())

@@ -368,6 +368,13 @@ function folderRowId(listId: string, path: string) {
   return `${listId}-row-${encoded}`;
 }
 
+type FolderRefresh = {
+  beforeReplace: () => void;
+  transferId?: number;
+  recoveryBaseline?: string;
+  uncertain?: boolean;
+};
+
 function Listing({
   roots,
   comparisonBaseline,
@@ -415,7 +422,7 @@ function Listing({
   precisionView: RefObject<PrecisionView | null>;
   precisionProgress: PrecisionProgress;
   cancelPrecision: () => void;
-  refresh: (beforeReplace: () => void, transferId?: number) => Promise<boolean>;
+  refresh: (options: FolderRefresh) => Promise<boolean>;
   rename: RenameEntry;
   preparing: boolean;
   inspectEntry: (target: RenameTarget, action: EntryAction) => Promise<string>;
@@ -693,12 +700,16 @@ function Listing({
   }, [active, capturePosition, precisionView]);
 
   const requestRefresh = useCallback(
-    async (transferId?: number) => {
+    async (transferId?: number, uncertain?: boolean) => {
       if (transferId === undefined && (busy || transferring || preparing))
         return false;
       // Capacity is independent of the potentially slow network patch.
       setSpaceRevision((value) => value + 1);
-      return refresh(() => capturePosition(false, transferId), transferId);
+      return refresh({
+        beforeReplace: () => capturePosition(false, transferId),
+        transferId,
+        uncertain,
+      });
     },
     [busy, capturePosition, preparing, refresh, transferring],
   );
@@ -1196,6 +1207,14 @@ function Listing({
                 onTransferChange={onTransferChange}
                 onPrepareChange={onPrepareChange}
                 refresh={requestRefresh}
+                refreshComparison={(recoveryBaseline) => {
+                  if (commandsBlocked) return Promise.resolve(false);
+                  setSpaceRevision((value) => value + 1);
+                  return refresh({
+                    beforeReplace: () => capturePosition(false),
+                    recoveryBaseline,
+                  });
+                }}
                 renderMenu={(commands) => (
                   <>
                     <FolderShortcutListener
@@ -1725,6 +1744,7 @@ function App() {
     removed: string[];
     errors: [string, string][];
     comparisonId?: string;
+    recoveryRequired?: boolean;
   };
 
   function applyFolderPatch(patch: FolderPatch, beforeReplace: () => void) {
@@ -1834,24 +1854,33 @@ function App() {
     a: Source,
     b: Source,
     path = '',
-    refresh?: {
-      swapped: boolean;
-      beforeReplace: () => void;
-      transferId?: number;
-    },
+    refresh?: FolderRefresh & { swapped: boolean },
     replacementSide?: 0 | 1,
   ) {
     const isPatch = refresh?.transferId !== undefined;
+    const recoveryBaseline = refresh?.recoveryBaseline;
     const replacing = replacementSide !== undefined;
     if (
       patchLock.current !== null ||
-      (!isPatch && mutationLocked()) ||
-      (pathLock.current && !replacing)
+      (!isPatch && !recoveryBaseline && mutationLocked()) ||
+      (pathLock.current && !replacing) ||
+      (recoveryBaseline &&
+        (busy ||
+          preparing ||
+          prepareLock.current ||
+          saveLock.current ||
+          detail ||
+          !rows ||
+          a !== pair[0] ||
+          b !== pair[1] ||
+          baseline.current !== recoveryBaseline))
     )
       return;
     const id = ++generation.current;
     const startedAt = performance.now();
-    const shareRefresh = Boolean(refresh && !isPatch && (a.share || b.share));
+    const shareRefresh = Boolean(
+      refresh && !isPatch && !recoveryBaseline && (a.share || b.share),
+    );
     const initial =
       a.folder && !path && !replacing && (!refresh || shareRefresh)
         ? new AbortController()
@@ -1860,9 +1889,10 @@ function App() {
       initialWork.current = initial;
       setInitialProgress({ id: '', phase: 'started' });
     }
-    if (isPatch) {
+    if (isPatch || recoveryBaseline) {
       patchLock.current = id;
       updatePrecisionGate();
+      if (recoveryBaseline || refresh?.uncertain) stopPrecision();
     } else if (a.folder && !path && !replacing) {
       stopPrecision();
     }
@@ -1879,12 +1909,26 @@ function App() {
             right: b.path,
           });
           if (id !== generation.current) return false;
+          const reliable =
+            !patch.recoveryRequired &&
+            !patch.errors.length &&
+            !patch.rows.some((row) => row.error);
+          if (!reliable) stopPrecision();
           applyFolderPatch(patch, refresh.beforeReplace);
-          return !patch.errors.length && !patch.rows.some((row) => row.error);
+          return reliable;
         }
         const reverse = !!refresh?.swapped;
         const [left, right] = reverse ? [b, a] : [a, b];
         const result = await (async () => {
+          if (recoveryBaseline)
+            return invoke<Awaited<ReturnType<typeof startComparison>>>(
+              'recover_transfer_comparison',
+              {
+                left: left.path,
+                right: right.path,
+                baseline: recoveryBaseline,
+              },
+            );
           if (!initial) return startComparison(left, right, replacementSide);
           // Do not let a fast retry register before the superseded native scan.
           // The first event releases this gate without waiting for the rows.
@@ -2022,9 +2066,11 @@ function App() {
         } else {
           cancelComparison(result.id);
         }
+        if (recoveryBaseline) updatePrecisionGate();
         setPrecisionProgress({ total, running: total > 0, startedAt });
         setFailedPaths(new Set());
         setRows(next);
+        return true;
       } else {
         const openText = async (source: Source): Promise<TextFile> => {
           const result = await read(source, path);
@@ -2048,6 +2094,7 @@ function App() {
       }
     } catch (e) {
       if (id === generation.current) {
+        if (recoveryBaseline) throw e;
         if (isPatch) stopPrecision();
         fail(String(e));
       }
@@ -2526,12 +2573,9 @@ function App() {
             preparing={preparing}
             inspectEntry={inspectEntry}
             feedback={rows ? feedback : null}
-            refresh={async (beforeReplace, transferId) =>
-              (await run(pair[0]!, pair[1]!, '', {
-                swapped,
-                beforeReplace,
-                transferId,
-              })) === true
+            refresh={async (options) =>
+              (await run(pair[0]!, pair[1]!, '', { swapped, ...options })) ===
+              true
             }
             show={(r) => {
               if (

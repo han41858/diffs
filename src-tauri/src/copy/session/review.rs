@@ -345,7 +345,7 @@ impl TransferReviews {
         self.0.lock().unwrap().taint();
     }
 
-    pub(super) fn finish(&self, id: u32, reliable: bool) {
+    pub(super) fn finish(&self, id: u32, reliable: bool) -> bool {
         let mut state = self.0.lock().unwrap();
         if state.flight.as_ref().is_some_and(|flight| flight.id == id) {
             state.flight = None;
@@ -353,6 +353,7 @@ impl TransferReviews {
         if !reliable {
             state.taint();
         }
+        !state.uncertain
     }
 }
 
@@ -842,8 +843,8 @@ mod tests {
 
     #[test]
     fn simulated_connection_loss_preserves_completed_data_and_invalidates_queued_approval() {
-        let (_tmp, [a, b], copies, baseline) = setup();
-        let mut copies = copies.lock().unwrap();
+        let (_tmp, [a, b], state, baseline) = setup();
+        let mut copies = state.lock().unwrap();
         let connection = Arc::new(Mutex::new(None));
         Arc::make_mut(copies.pair.as_mut().unwrap())[1]
             .read
@@ -876,13 +877,19 @@ mod tests {
         assert_eq!(fs::read(b.join("done")).unwrap(), b"source");
         assert_eq!(fs::read(a.join("pause")).unwrap(), b"source");
         assert!(!b.join("pause").exists());
-        assert!(!copies
-            .refresh_transfer(plan.id, &a, &b)
-            .unwrap()
-            .errors
-            .is_empty());
+        let patch = copies.refresh_transfer(plan.id, &a, &b).unwrap();
+        assert!(!patch.errors.is_empty());
+        assert!(patch.recovery_required && patch.comparison_id.is_none());
+        drop(copies);
+        for _ in 0..2 {
+            assert!(Copies::recover_transfer_comparison(&state, &baseline, &a, &b).is_err());
+        }
         *connection.lock().unwrap() = None;
-        assert!(copies.activate_transfer_review(&next).is_err());
+        assert!(state
+            .lock()
+            .unwrap()
+            .activate_transfer_review(&next)
+            .is_err());
         assert_eq!(
             reviews
                 .prepare(&baseline, [&a, &b], vec!["other".into()], false)
@@ -890,5 +897,65 @@ mod tests {
                 .reason,
             Some(UNCERTAIN)
         );
+        fs::write(a.join("other"), b"changed source").unwrap();
+        fs::write(b.join("other"), b"new conflict").unwrap();
+        let current = Copies::recover_transfer_comparison(&state, &baseline, &b, &a).unwrap();
+        assert_ne!(current.id, baseline);
+        let fresh = reviews
+            .prepare(&current.id, [&a, &b], vec!["other".into()], false)
+            .unwrap();
+        assert_eq!(fresh.files.len(), 1);
+        assert!(fresh.files[0].exists);
+        assert_eq!(fresh.files[0].size, 14);
+        let fresh = fresh.id.unwrap();
+        assert_ne!(fresh, next);
+        reviews.approve(&fresh, HashSet::new()).unwrap();
+        let mut copies = state.lock().unwrap();
+        assert!(copies.activate_transfer_review(&fresh).is_err());
+        assert!(copies.refresh_transfer(plan.id, &a, &b).is_err());
+        assert_eq!(fs::read(b.join("other")).unwrap(), b"new conflict");
+        assert_eq!(fs::read(a.join("other")).unwrap(), b"changed source");
+        assert_eq!(fs::read(b.join("done")).unwrap(), b"source");
+        assert_eq!(fs::read(a.join("pause")).unwrap(), b"source");
+    }
+
+    #[test]
+    fn recovery_after_a_lost_reviewed_patch_requires_the_original_root_identity() {
+        let (tmp, [a, b], state, baseline) = setup();
+        let mut copies = state.lock().unwrap();
+        let reviews = copies.transfer_reviews();
+        let ticket = reviews
+            .prepare(&baseline, [&a, &b], vec!["done".into()], true)
+            .unwrap()
+            .id
+            .unwrap();
+        reviews.approve(&ticket, HashSet::new()).unwrap();
+        let plan = copies.activate_transfer_review(&ticket).unwrap();
+        assert_eq!(
+            copies
+                .execute(plan.id, HashSet::new(), &Control::default(), |_| {})
+                .unwrap()[0]
+                .status,
+            "moved"
+        );
+        assert!(copies.begin_comparison().is_err());
+        assert!(Copies::recover_transfer_comparison(&state, &baseline, &a, &b).is_err());
+        drop(copies);
+        let retained = tmp.path().join("retained");
+        fs::rename(&b, &retained).unwrap();
+        fs::create_dir(&b).unwrap();
+        assert!(Copies::recover_transfer_comparison(&state, &baseline, &a, &b).is_err());
+        fs::remove_dir(&b).unwrap();
+        fs::rename(retained, &b).unwrap();
+        let current = Copies::recover_transfer_comparison(&state, &baseline, &a, &b).unwrap();
+        assert!(Copies::recover_transfer_comparison(&state, &baseline, &a, &b).is_err());
+        assert_ne!(current.id, baseline);
+        let mut copies = state.lock().unwrap();
+        assert!(copies.refresh_transfer(plan.id, &a, &b).is_err());
+        assert!(copies
+            .execute(plan.id, HashSet::new(), &Control::default(), |_| {})
+            .is_err());
+        assert!(!a.join("done").exists());
+        assert_eq!(fs::read(b.join("done")).unwrap(), b"source");
     }
 }

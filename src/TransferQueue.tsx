@@ -12,6 +12,8 @@ export default function TransferQueue({
   jobs,
   paused,
   busy,
+  needsRecovery,
+  recovering,
   onPauseChange,
   onReorder,
   onRemove,
@@ -21,6 +23,8 @@ export default function TransferQueue({
   jobs: WaitingTransfer[];
   paused?: string;
   busy: boolean;
+  needsRecovery: boolean;
+  recovering: boolean;
   onPauseChange: (pause: boolean) => void;
   onReorder: (key: number, offset: -1 | 1) => void;
   onRemove: (key: number) => void;
@@ -32,15 +36,22 @@ export default function TransferQueue({
   return (
     <details className="transfer-queue">
       <summary>
-        전송 대기 {jobs.length}건{paused || blocked ? ' · 대기열 중지됨' : ''}
+        전송 대기 {jobs.length}건
+        {paused || blocked || needsRecovery ? ' · 대기열 중지됨' : ''}
       </summary>
       {paused && <p role="status">{paused}</p>}
-      {blocked && <p role="status">첫 대기 작업을 재확인하거나 제거하세요.</p>}
+      {blocked && !needsRecovery && (
+        <p role="status">첫 대기 작업을 재확인하거나 제거하세요.</p>
+      )}
       <div className="transfer-queue-actions">
-        <button type="button" onClick={() => onPauseChange(!paused)}>
-          {paused ? '대기열 계속' : '대기열 일시중지'}
+        <button
+          type="button"
+          disabled={needsRecovery || (Boolean(paused) && Boolean(blocked))}
+          onClick={() => onPauseChange(!paused)}
+        >
+          {paused || needsRecovery ? '대기열 계속' : '대기열 일시중지'}
         </button>
-        <button type="button" onClick={onRemoveAll}>
+        <button type="button" disabled={recovering} onClick={onRemoveAll}>
           전체 대기 작업 제거
         </button>
       </div>
@@ -67,7 +78,11 @@ export default function TransferQueue({
                 <div className="transfer-queue-actions">
                   {([-1, 1] as const).map((offset) => {
                     const neighbor = jobs[i + offset];
-                    const disabled = !neighbor || !!reason || !!neighbor.reason;
+                    const disabled =
+                      needsRecovery ||
+                      !neighbor ||
+                      !!reason ||
+                      !!neighbor.reason;
                     const direction = offset < 0 ? '위로' : '아래로';
                     return (
                       <button
@@ -86,7 +101,7 @@ export default function TransferQueue({
                   {reason && (
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={busy || needsRecovery}
                       aria-label={`${label} 재확인`}
                       onClick={() => onReview(key)}
                     >
@@ -95,6 +110,7 @@ export default function TransferQueue({
                   )}
                   <button
                     type="button"
+                    disabled={recovering}
                     aria-label={`${label} 제거`}
                     onClick={(event) => {
                       event.currentTarget

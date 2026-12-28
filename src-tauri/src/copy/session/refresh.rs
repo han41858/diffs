@@ -1,4 +1,5 @@
-use super::{record_row, Copies, Side};
+use super::{comparison_pair, record_row, record_rows, review::checked_roots, Copies, Side};
+use crate::comparison::{Comparison, ComparisonResult};
 use crate::copy::{actual, directory_revision, id, revision, validate, Dir};
 use crate::{directory_modified, file_info, row_status, same_bytes, Info, Row};
 use serde::Serialize;
@@ -6,6 +7,7 @@ use std::{
     fs::File,
     io::{self, ErrorKind},
     path::Path,
+    sync::{Arc, Mutex},
 };
 
 #[derive(Default, Serialize)]
@@ -15,6 +17,8 @@ pub struct Patch {
     pub errors: Vec<(String, String)>,
     #[serde(rename = "comparisonId", skip_serializing_if = "Option::is_none")]
     pub comparison_id: Option<String>,
+    #[serde(rename = "recoveryRequired")]
+    pub recovery_required: bool,
 }
 
 enum Entry {
@@ -128,6 +132,66 @@ fn read_row(
 }
 
 impl Copies {
+    pub fn recover_transfer_comparison(
+        copies: &Mutex<Self>,
+        baseline: &str,
+        left: &Path,
+        right: &Path,
+    ) -> Result<ComparisonResult, String> {
+        let stale = "갱신할 비교 폴더가 변경되었습니다.";
+        let busy = "다른 파일 작업이 진행 중입니다.";
+        let (request, serial, previous) = {
+            // A lost execution response does not mean that its worker has stopped.
+            let mut copies = copies.try_lock().map_err(|_| busy)?;
+            let pair = copies.pair.as_ref().ok_or(stale)?;
+            if copies.baseline_id.as_deref() != Some(baseline) {
+                return Err(stale.into());
+            }
+            let first = if pair[0].root == left && pair[1].root == right {
+                0
+            } else if pair[1].root == left && pair[0].root == right {
+                1
+            } else {
+                return Err(stale.into());
+            };
+            let previous = [pair[first].clone(), pair[1 - first].clone()];
+            // Retain the old baseline and roots for retry, but never its approval
+            // tickets, transfer serial or precision results.
+            copies.reviews.taint();
+            let serial = copies.next_serial()?;
+            copies.pending = None;
+            copies.trash = None;
+            copies.discard_activation();
+            (copies.comparisons.begin()?, serial, previous)
+        };
+        let [left, right] = previous.each_ref().map(|side| side.read.clone().recheck());
+        let roots = [left?, right?];
+        let _pins = checked_roots(&previous)?;
+        let mut pair = comparison_pair(&roots);
+        if (0..2).any(|side| pair[side].identity != previous[side].identity) {
+            return Err(stale.into());
+        }
+        let checkpoint = || request.checkpoint();
+        let comparison = Comparison::scan_prepared(roots, &checkpoint, None)?;
+        record_rows(&mut pair, &comparison.rows);
+        let rows = comparison.rows.clone();
+        let _current = checked_roots(&pair)?;
+        let mut copies = copies.try_lock().map_err(|_| busy)?;
+        if copies.serial != serial || copies.baseline_id.as_deref() != Some(baseline) {
+            return Err(stale.into());
+        }
+        let id = request.id();
+        request.if_current(|active| {
+            copies.reset_comparison()?;
+            copies.pair = Some(Arc::new(pair));
+            copies.baseline_id = Some(id.clone());
+            copies.publish_snapshot();
+            *active = Some(Arc::new(comparison));
+            Ok::<(), String>(())
+        })??;
+        Ok(ComparisonResult { id, rows })
+    }
+
     pub fn refresh_transfer(
         &mut self,
         serial: u32,
@@ -154,8 +218,17 @@ impl Copies {
                 .pair
                 .as_deref()
                 .is_some_and(|pair| super::review::checked_roots(pair).is_ok());
-        self.reviews.finish(serial, reliable);
-        result
+        let recovery_required = !self.reviews.finish(serial, reliable);
+        if recovery_required {
+            self.comparisons.invalidate()?;
+        }
+        result.map(|mut patch| {
+            patch.recovery_required = recovery_required;
+            if recovery_required {
+                patch.comparison_id = None;
+            }
+            patch
+        })
     }
 
     pub(super) fn refresh_paths_checked(
