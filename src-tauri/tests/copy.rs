@@ -262,10 +262,12 @@ fn move_batch_preserves_skipped_and_failed_sources_and_works_in_reverse() {
 fn move_preserves_source_changed_after_destination_publication() {
     let (_tmp, a, b) = pair();
     fs::write(a.join("x"), "copied bytes").unwrap();
+    fs::write(b.join("x"), "previous").unwrap();
     let mut c = Copies::default();
     let id = move_plan(&mut c, &a, &b, &["x"]);
     let result = c
-        .execute(id, set(&[]), &Control::default(), |p| {
+        .execute(id, set(&["x"]), &Control::default(), |p| {
+            assert_eq!(p.renamed, 0);
             if p.committed > 0 {
                 assert_eq!(fs::read(b.join("x")).unwrap(), b"copied bytes");
                 fs::write(a.join("x"), "new source bytes").unwrap();
@@ -281,6 +283,142 @@ fn move_preserves_source_changed_after_destination_publication() {
     );
     assert_eq!(fs::read(a.join("x")).unwrap(), b"new source bytes");
     assert_eq!(fs::read(b.join("x")).unwrap(), b"copied bytes");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[test]
+fn native_move_keeps_identity_and_reports_logical_bytes_without_copying() {
+    #[cfg(target_os = "linux")]
+    fn read_calls() -> u64 {
+        use std::io::Read;
+        let mut buf = [0; 512];
+        let len = fs::File::open("/proc/thread-self/io")
+            .unwrap()
+            .read(&mut buf)
+            .unwrap();
+        std::str::from_utf8(&buf[..len])
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("syscr: "))
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    let tmp = match tempfile::tempdir_in("/dev/shm") {
+        Ok(dir) => dir,
+        Err(error) => {
+            eprintln!("tmpfs test directory unavailable: {error}");
+            return;
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let (a, b) = (root.join("a"), root.join("b"));
+    for dir in [&a, &b] {
+        fs::create_dir_all(dir.join("nested")).unwrap();
+    }
+    let key = "nested/item";
+    let payload = vec![42; 512 * 1024];
+    fs::write(a.join(key), &payload).unwrap();
+    let mut copies = Copies::default();
+    let id = move_plan(&mut copies, &a, &b, &[key]);
+    #[cfg(unix)]
+    let identity = {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(a.join(key)).unwrap().ino()
+    };
+    #[cfg(target_os = "linux")]
+    let before = read_calls();
+    let mut logical = 0;
+    let results = copies
+        .execute(id, set(&[]), &Control::default(), |p| {
+            assert_eq!(p.path, key);
+            assert_eq!(p.index, 1);
+            assert_eq!(p.copied, 0);
+            assert_eq!(p.committed, p.renamed);
+            logical = p.renamed;
+        })
+        .unwrap();
+    #[cfg(target_os = "linux")]
+    assert_eq!(read_calls(), before + 1); // the counter sample itself reads once
+    assert_eq!(results[0].status, "moved", "{results:?}");
+    assert_eq!(logical, payload.len() as u64);
+    assert!(!a.join(key).exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(fs::metadata(b.join(key)).unwrap().ino(), identity);
+    }
+    assert_eq!(fs::read(b.join(key)).unwrap(), payload);
+    let patch = copies.refresh_transfer(id, &a, &b).unwrap();
+    assert!(patch.errors.is_empty());
+    assert!(patch
+        .rows
+        .iter()
+        .any(|row| row.path == key && row.left.is_none() && row.right.is_some()));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn different_volumes_use_copy_and_remove() {
+    use std::os::unix::fs::MetadataExt;
+
+    let (_tmp, a, _) = pair();
+    let Ok(tmpfs) = tempfile::tempdir_in("/dev/shm") else {
+        return;
+    };
+    let b = tmpfs.path().canonicalize().unwrap();
+    if fs::metadata(&a).unwrap().dev() == fs::metadata(&b).unwrap().dev() {
+        return;
+    }
+    fs::write(a.join("x"), b"source").unwrap();
+    let mut copies = Copies::default();
+    let id = move_plan(&mut copies, &a, &b, &["x"]);
+    let mut copied = 0;
+    let result = copies
+        .execute(id, set(&[]), &Control::default(), |p| {
+            assert_eq!(p.renamed, 0);
+            copied = p.copied;
+        })
+        .unwrap();
+    assert_eq!(result[0].status, "moved", "{result:?}");
+    assert_eq!(copied, 6);
+    assert!(!a.join("x").exists());
+    assert_eq!(fs::read(b.join("x")).unwrap(), b"source");
+}
+
+#[test]
+fn move_rechecks_replaced_source_and_new_conflict_before_writing() {
+    for replace_source in [true, false] {
+        let (_tmp, a, b) = pair();
+        fs::write(a.join("x"), b"source").unwrap();
+        let mut copies = Copies::default();
+        let id = move_plan(&mut copies, &a, &b, &["x"]);
+        let result = copies
+            .execute(id, set(&[]), &Control::default(), |p| {
+                assert_eq!(p.copied + p.renamed, 0);
+                if replace_source {
+                    fs::rename(a.join("x"), a.join("saved")).unwrap();
+                    fs::write(a.join("x"), b"replacement").unwrap();
+                } else {
+                    fs::write(b.join("x"), b"conflict").unwrap();
+                }
+            })
+            .unwrap();
+        assert_eq!(result[0].status, "failed");
+        assert!(result[0].changed && !result[0].published);
+        if replace_source {
+            assert_eq!(fs::read(a.join("saved")).unwrap(), b"source");
+            assert_eq!(fs::read(a.join("x")).unwrap(), b"replacement");
+            assert!(!b.join("x").exists());
+        } else {
+            assert_eq!(fs::read(a.join("x")).unwrap(), b"source");
+            assert_eq!(fs::read(b.join("x")).unwrap(), b"conflict");
+        }
+    }
 }
 
 #[cfg(unix)]

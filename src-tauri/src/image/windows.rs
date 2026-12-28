@@ -139,6 +139,7 @@ pub(crate) enum Access {
     Read,
     Create,
     Remove,
+    Rename,
     Verify,
 }
 
@@ -174,6 +175,8 @@ pub(crate) fn open_relative(
     let access = if directory {
         // FILE_LIST_DIRECTORY and FILE_READ_DATA share the same access bit.
         FILE_TRAVERSE | if list { FILE_READ_DATA } else { 0 }
+    } else if mode == Access::Rename {
+        0
     } else {
         FILE_READ_DATA
     };
@@ -185,12 +188,12 @@ pub(crate) fn open_relative(
     let extra = match mode {
         Access::Create if directory => WRITE_ATTRIBUTES,
         Access::Create => WRITE_ATTRIBUTES | WRITE_DATA | DELETE,
-        Access::Remove => DELETE,
+        Access::Remove | Access::Rename => DELETE,
         _ => 0,
     };
     let sharing = match mode {
         Access::Create if !directory => FILE_SHARE_READ,
-        Access::Remove | Access::Verify => FILE_SHARE_READ,
+        Access::Remove | Access::Rename | Access::Verify => FILE_SHARE_READ,
         _ => FILE_SHARE_READ | FILE_SHARE_WRITE | if allow_delete { 4 } else { 0 },
     };
     let (disposition, kind) = if mode == Access::Create {

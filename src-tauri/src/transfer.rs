@@ -46,6 +46,8 @@ impl Control {
         Ok(Transfer {
             control: self,
             committed: 0,
+            copied: 0,
+            renamed: 0,
             index: 0,
             send,
         })
@@ -58,11 +60,17 @@ pub struct Progress {
     pub path: String,
     pub bytes: u64,
     pub committed: u64,
+    /// Bytes accepted by staging-file writes, even for a later failed item.
+    pub copied: u64,
+    /// Logical bytes moved by a verified native rename, without staging I/O.
+    pub renamed: u64,
 }
 
 pub struct Transfer<'a, F> {
     control: &'a Control,
     committed: u64,
+    copied: u64,
+    renamed: u64,
     index: usize,
     send: F,
 }
@@ -95,7 +103,13 @@ impl<F: FnMut(Progress)> Transfer<'_, F> {
             path: path.into(),
             bytes: self.committed + bytes,
             committed: self.committed,
+            copied: self.copied,
+            renamed: self.renamed,
         })
+    }
+    pub(crate) fn commit_rename(&mut self, path: &str, bytes: u64) {
+        self.renamed += bytes;
+        self.commit(path, bytes);
     }
     pub(crate) fn commit(&mut self, path: &str, bytes: u64) {
         self.committed += bytes;
@@ -115,7 +129,18 @@ impl<F: FnMut(Progress)> Transfer<'_, F> {
             self.checkpoint()?;
             let n = (size - written).min(buf.len() as u64) as usize;
             source.read_exact(&mut buf[..n])?;
-            dest.write_all(&buf[..n])?;
+            let mut pending = &buf[..n];
+            while !pending.is_empty() {
+                match dest.write(pending) {
+                    Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                    Ok(count) => {
+                        self.copied += count as u64;
+                        pending = &pending[count..];
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(error),
+                }
+            }
             written += n as u64;
             if last.elapsed() >= Duration::from_millis(80) || written == size {
                 self.report(path, written);
