@@ -1667,6 +1667,17 @@ export async function testFolderRefresh(browser) {
           right: 0,
           entries: [entry('left', 'refresh-only.ts')],
         });
+        if (!share) {
+          // Local refresh keeps the previous list without a pinned scan channel.
+          await refresh.and(page.locator('[aria-disabled="true"]')).waitFor();
+          assert.equal(await row('refresh-only.ts').count(), 0);
+          await assertRowStatus(row(targetPath), '내용 다름');
+          await respond(final);
+          await assertRowStatus(row(targetPath), '내용 다름');
+          await list.evaluate((el) => (el.scrollTop = 0));
+          assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
+          continue;
+        }
         await page
           .getByRole('status')
           .filter({ hasText: '새로 고침 중 · 발견한 파일 1개' })
@@ -1680,7 +1691,6 @@ export async function testFolderRefresh(browser) {
         await list.evaluate((el) => (el.scrollTop = 0));
         assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
 
-        if (!share) continue;
         await filterStatus('전체');
         // The comparison survived the cancelled scan. Lose the result of a move
         // and return an empty patch: that is not evidence that it is safe to retry.
