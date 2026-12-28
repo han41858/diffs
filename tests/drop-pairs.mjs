@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { url } from './browser-helpers.mjs';
 import { nativeFolderPaths } from './folder-path.mjs';
-import { testSelectedLines } from './text.mjs';
+import {
+  assertReadOnlyFind,
+  testSelectedLines,
+  testTextFind,
+} from './text.mjs';
 
 async function testShareFolders(browser, images) {
   const page = await browser.newPage();
@@ -468,6 +472,7 @@ export async function testNativeDropPairs(browser, images) {
       .getByRole('status', { name: '오른쪽 저장 상태' })
       .getByText('공유 파일 · 읽기 전용')
       .waitFor();
+    await assertReadOnlyFind(page, 1, 'z.txt');
     await back.click();
 
     const remotePictures = ['Z:\\z.png', '\\\\server\\share\\a.png'];
@@ -629,6 +634,7 @@ export async function testNativeDropPairs(browser, images) {
     await back.click();
     await leave.getByRole('button', { name: '변경 폐기' }).click();
 
+    await testTextFind(page, drop);
     await testSelectedLines(page, drop);
 
     const trigger = zones.nth(0).locator('.zone-trigger');

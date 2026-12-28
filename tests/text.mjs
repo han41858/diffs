@@ -4,6 +4,148 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assertNarrowFolderPathRow } from './folder-path.mjs';
 
+const textPanes = (page) => page.locator('.editor.original, .editor.modified');
+const findBox = (pane) => pane.locator('.find-widget');
+const findInput = (box) => box.locator('.find-part :is(input, textarea)');
+const replaceInput = (box) => box.locator('.replace-part :is(input, textarea)');
+const findButton = (page, expanded) =>
+  page.getByRole('button', { name: '찾기', exact: true, expanded });
+
+export async function assertReadOnlyFind(page, side, query) {
+  await textPanes(page).nth(side).locator('.view-lines').click();
+  assert.equal(
+    await page
+      .getByRole('button', { name: '바꾸기', exact: true })
+      .isDisabled(),
+    true,
+  );
+  await findButton(page, false).click();
+  const box = findBox(textPanes(page).nth(side));
+  await findInput(box).fill(query);
+  await box.getByText('1 of 1', { exact: true }).waitFor();
+  const mac = await page.evaluate(() => navigator.platform.startsWith('Mac'));
+  await page.keyboard.press(mac ? 'Meta+Alt+f' : 'Control+h');
+  assert.equal(await replaceInput(box).isVisible(), false);
+  await page.keyboard.press('Escape');
+  await findButton(page, false).waitFor();
+}
+
+export async function testTextFind(page, drop) {
+  const roots = ['/sample/find-left.txt', '/sample/find-right.txt'];
+  const original = [
+    'left start\nneedle one\nneedle two',
+    'right start\nneedle red\nneedle green\nneedle blue',
+  ];
+  await page.evaluate(
+    ([roots, original]) => {
+      window.blockText = Object.fromEntries(
+        roots.map((root, i) => [root, original[i]]),
+      );
+      window.savedText = undefined;
+    },
+    [roots, original],
+  );
+  await drop(0, roots);
+  const panes = textPanes(page);
+  const left = findBox(panes.nth(0));
+  const right = findBox(panes.nth(1));
+  const target = page.getByRole('status', { name: '검색 대상' });
+  const state = (side) =>
+    page.getByRole('status', { name: `${side} 저장 상태` });
+  const leave = page.getByRole('dialog', {
+    name: '저장하지 않은 변경이 있습니다',
+  });
+  const replaceAll = right.getByRole('button', { name: /^Replace All\b/ });
+  async function focusStart(side, text) {
+    await panes
+      .nth(side)
+      .locator('.view-line')
+      .filter({ hasText: text })
+      .click();
+    await page.keyboard.press('Home');
+  }
+  async function startReplace() {
+    await page.keyboard.press('Meta+Alt+f');
+    await findInput(right).fill('needle');
+    await right.getByText(/of 3$/).waitFor();
+    await replaceInput(right).fill('changed');
+  }
+  async function closeRightAndUndo() {
+    await page.keyboard.press('Escape');
+    await findButton(page, false).waitFor();
+    assert.equal(
+      await panes.nth(1).evaluate((pane) => {
+        const active = document.activeElement;
+        return pane.contains(active) && !active?.closest('.find-widget');
+      }),
+      true,
+    );
+    assert.equal(await leave.isVisible(), false);
+    await page.keyboard.press('ControlOrMeta+z');
+    await state('오른쪽').getByText('저장됨').waitFor();
+  }
+
+  await focusStart(0, 'left start');
+  await page.keyboard.press('Meta+f');
+  await target.getByText('검색 대상: 왼쪽').waitFor();
+  await findInput(left).fill('needle');
+  await left.getByText(/of 2$/).waitFor();
+
+  await focusStart(1, 'right start');
+  await target.getByText('검색 대상: 오른쪽').waitFor();
+  await findButton(page, false).click();
+  const search = findInput(right);
+  await search.fill('not present');
+  await right.getByText('No results', { exact: true }).waitFor();
+  await search.fill('needle');
+  await right.getByText('1 of 3', { exact: true }).waitFor();
+  await search.press('Enter');
+  await right.getByText('2 of 3', { exact: true }).waitFor();
+  await search.press('Shift+Enter');
+  await right.getByText('1 of 3', { exact: true }).waitFor();
+
+  await startReplace();
+  await right.getByRole('button', { name: /^Replace\b(?! All)/ }).click();
+  await right.getByText(/of 2$/).waitFor();
+  await state('오른쪽').getByText('미저장').waitFor();
+  await closeRightAndUndo();
+
+  await startReplace();
+  await replaceAll.click();
+  await right.getByText('No results', { exact: true }).waitFor();
+  await state('오른쪽').getByText('미저장').waitFor();
+  await state('왼쪽').getByText('저장됨').waitFor();
+  assert.equal(await page.evaluate(() => window.savedText), undefined);
+  await closeRightAndUndo();
+
+  await startReplace();
+  await replaceAll.click();
+  await state('오른쪽').getByText('미저장').waitFor();
+  await page.getByRole('button', { name: '좌우 바꾸기' }).click();
+  await state('왼쪽').getByText('미저장').waitFor();
+  await state('오른쪽').getByText('저장됨').waitFor();
+  await target.getByText('검색 대상: 왼쪽').waitFor();
+  await findButton(page, false).click();
+  await findInput(left).fill('changed');
+  await left.getByText(/of 3$/).waitFor();
+  await page.keyboard.press('Escape');
+  await findButton(page, false).waitFor();
+  assert.equal(await leave.isVisible(), false);
+  await page.keyboard.press('Escape');
+  await leave.getByRole('button', { name: '취소' }).click();
+  await state('왼쪽').getByText('미저장').waitFor();
+  assert.equal(await page.evaluate(() => window.savedText), undefined);
+  await page.getByRole('button', { name: '왼쪽 저장' }).click();
+  await state('왼쪽').getByText('저장됨').waitFor();
+  const saved = await page.evaluate(() => window.savedText);
+  assert.equal(saved.root, roots[1]);
+  assert.equal(saved.value, original[1].replaceAll('needle', 'changed'));
+  await page.keyboard.press('Escape');
+  await page
+    .getByText('Text Compare', { exact: true })
+    .waitFor({ state: 'hidden' });
+}
+
 export async function testSelectedLines(page, drop) {
   const dir = await mkdtemp(join(tmpdir(), 'diffs-selected-lines-'));
   try {
@@ -183,6 +325,8 @@ export async function testFileDrops({
         .locator('.view-lines')
         .click();
       await page.keyboard.insertText('browser must not edit');
+      assert.equal(await identical.isVisible(), true);
+      await assertReadOnlyFind(page, 1, 'node');
       assert.equal(await identical.isVisible(), true);
       await swap.click();
       await assertPaths(rightName, leftName);
