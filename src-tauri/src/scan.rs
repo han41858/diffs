@@ -118,7 +118,8 @@ impl ReadRoot {
     }
 }
 
-pub(super) type Scanned = (Inventory, BTreeMap<String, crate::Info>);
+// Only native share enumeration supplies file metadata alongside the listing.
+pub(super) type Scanned = (Inventory, Option<BTreeMap<String, crate::Info>>);
 
 // A candidate without a validated kind advances only the file count.
 pub(crate) type Discovery<'a> = dyn FnMut(usize, &str, Option<bool>) + 'a;
@@ -139,10 +140,10 @@ pub(super) fn scan_prepared(
                     files: inventory.files.keys().cloned().collect(),
                     dirs: inventory.dirs,
                 },
-                inventory.files,
+                Some(inventory.files),
             ));
         }
-        scan_root(&root.path, &checkpoint, report).map(|listing| (listing, BTreeMap::new()))
+        scan_root(&root.path, &checkpoint, report).map(|listing| (listing, None))
     })
 }
 

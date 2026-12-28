@@ -994,21 +994,30 @@ export async function testCopy(browser, url) {
       mock.deleted = false;
       mock.queueCalls = [];
       let ticket = 0;
+      const sizes = new Map();
       ipc.invoke = async function (command, args) {
         switch (command) {
-          case 'prepare_transfer_review':
+          case 'recover_transfer_comparison':
+            mock.queueCalls.push(['recover', args]);
+            return new Promise((resolve, reject) => {
+              mock.recoveryScan = { resolve, reject };
+            });
+          case 'prepare_transfer_review': {
             mock.queueReview = args;
-            return {
-              id: 'ticket-' + ++ticket,
-              status: 'ready',
-              available: 8192,
-              files: args.paths.map((path) => ({
-                path,
-                target: path,
-                size: 1024,
-                exists: true,
-              })),
-            };
+            const id = 'ticket-' + ++ticket;
+            const recovered = args.baseline === 'recovered';
+            const files = args.paths.map((path) => ({
+              path,
+              target: recovered && path === 'src/a' ? 'src/A' : path,
+              size: recovered && path === 'src/c' ? 2048 : 1024,
+              exists: !mock.recoveryScenario || recovered || path === 'src/b',
+            }));
+            sizes.set(
+              id,
+              files.reduce((total, file) => total + file.size, 0),
+            );
+            return { id, status: 'ready', available: 8192, files };
+          }
           case 'approve_transfer_review':
             mock.queueCalls.push(['approve', args.id, args.overwrite]);
             return;
@@ -1018,7 +1027,13 @@ export async function testCopy(browser, url) {
           case 'activate_transfer_review':
             mock.queueCalls.push(['activate', args.id]);
             if (args.id === 'ticket-2') throw Error('대상 변경 감지');
-            return { id: 90, required: 1024, available: 8192 };
+            return {
+              id: mock.recoveryScenario
+                ? 90 + Number(args.id.split('-')[1])
+                : 90,
+              required: sizes.get(args.id),
+              available: 8192,
+            };
           case 'execute_copy':
             mock.queueCalls.push(['execute', args.id, args.overwrite]);
             mock.sendQueueProgress = (bytes, committed = 0, elapsed_ms) =>
@@ -1041,9 +1056,10 @@ export async function testCopy(browser, url) {
             });
           case 'refresh_transfer':
             mock.queueCalls.push(['patch', args.id]);
-            if (args.id === 90) return { rows: [], removed: [], errors: [] };
-            return new Promise((resolve) => {
+            if (args.id !== 7) return { rows: [], removed: [], errors: [] };
+            return new Promise((resolve, reject) => {
               mock.finishQueuePatch = resolve;
+              mock.rejectQueuePatch = reject;
             });
           default:
             return original.call(this, command, args);
@@ -1219,6 +1235,195 @@ export async function testCopy(browser, url) {
         ['activate', 'ticket-1'],
         ['activate', 'ticket-2'],
       ],
+    );
+    const queueCalls = () => page.evaluate(() => window.copyMock.queueCalls);
+    await page.evaluate(() => {
+      const mock = window.copyMock;
+      mock.queueCalls = [];
+      mock.recoveryScenario = true;
+      delete mock.finishQueuePatch;
+    });
+    await cell('왼쪽', 'src/a').click();
+    await button('오른쪽으로 복사').click();
+    await dialog.getByRole('button', { name: '복사', exact: true }).click();
+    await progress.waitFor();
+    await cell('오른쪽', 'src/b').click();
+    await button('왼쪽으로 이동').click();
+    await dialog.getByRole('checkbox', { name: 'src/b 덮어쓰기' }).check();
+    await dialog.getByRole('button', { name: '대기 등록' }).click();
+    for (const path of ['src/c', 'src/a']) {
+      await cell('왼쪽', path).click();
+      await button('오른쪽으로 복사').click();
+      await dialog.getByRole('button', { name: '대기 등록' }).click();
+    }
+    const queue = page.locator('details.transfer-queue');
+    await queue.locator('summary').click();
+    await page.evaluate(() =>
+      window.copyMock.finishQueue([{ path: 'src/a', status: 'copied' }]),
+    );
+    await page.waitForFunction(() => window.copyMock.finishQueuePatch);
+    const recover = button('목록 다시 확인');
+    assert.equal(await recover.count(), 0);
+    await page.evaluate(() =>
+      window.copyMock.rejectQueuePatch(Error('패치 연결 끊김')),
+    );
+    await recover.waitFor();
+    const comparisonMode = page.getByRole('combobox', {
+      name: '폴더 비교 방식',
+    });
+    assert.equal(await comparisonMode.isDisabled(), true);
+    const stopped = await queueCalls();
+    const oldTickets = stopped
+      .filter(([op]) => op === 'approve')
+      .map(([, id]) => id);
+    assert.deepEqual(
+      stopped.filter(([op]) => op === 'remove').map(([, id]) => id),
+      oldTickets,
+    );
+    assert.deepEqual(
+      stopped.filter(([op]) => op === 'execute'),
+      [['execute', 7, []]],
+    );
+    assert.equal(await button('대기열 계속').isDisabled(), true);
+    assert.equal(await button('1. 왼쪽으로 이동 재확인').isDisabled(), true);
+    for (const name of [
+      '뒤로 가기',
+      '좌우 바꾸기',
+      '이름 변경',
+      '휴지통으로 이동',
+    ]) {
+      assert.equal(await button(name).isDisabled(), true);
+    }
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await recover.evaluate((element) => {
+        element.click();
+        element.click();
+      });
+      await page.waitForFunction(
+        (count) =>
+          window.copyMock.queueCalls.filter(([op]) => op === 'recover')
+            .length === count,
+        attempt,
+      );
+      assert.equal(await button('전체 대기 작업 제거').isDisabled(), true);
+      assert.equal(await row('src/b').count(), 1);
+      if (attempt < 3) {
+        await page.evaluate(() =>
+          window.copyMock.recoveryScan.reject(
+            Error('공유에 연결하지 못했습니다.'),
+          ),
+        );
+        await recover.getAttribute('aria-disabled').then(async () => {
+          await page
+            .getByRole('alert')
+            .filter({ hasText: '공유에 연결하지 못했습니다.' })
+            .waitFor();
+        });
+        await page
+          .getByRole('alert')
+          .filter({ hasText: '패치 연결 끊김' })
+          .waitFor();
+      }
+    }
+    const scan = (await queueCalls()).filter(([op]) => op === 'recover');
+    assert.deepEqual(
+      scan.map(([, args]) => args),
+      Array.from({ length: 3 }, () => ({
+        baseline: '2',
+        left: '/other-left',
+        right: '/other-right',
+      })),
+    );
+    await page.evaluate(() => {
+      const mock = window.copyMock;
+      const info = { size: 1024, modified: 1700000000000 };
+      mock.recoveryScan.resolve({
+        id: 'recovered',
+        rows: [
+          { path: 'src', left_dir: true, right_dir: true, status: 'same' },
+          ...['a', 'b', 'c'].map((name) => ({
+            path: `src/${name}`,
+            status: 'changed',
+            left: { ...info, size: name === 'c' ? 2048 : 1024 },
+            right: info,
+          })),
+          { path: 'other', left_dir: true, right_dir: true, status: 'same' },
+          { path: 'other/nested', left: info, status: 'left' },
+        ],
+      });
+      mock.oldQueueProgress(1024);
+    });
+    await recover.waitFor({ state: 'detached' });
+    assert.equal(await comparisonMode.isDisabled(), true);
+    await button('3. 오른쪽으로 복사 재확인').click();
+    await dialog
+      .getByRole('alert')
+      .filter({ hasText: '대상 경로가 달라졌습니다' })
+      .waitFor();
+    await button('취소').click();
+    await button('3. 오른쪽으로 복사 제거').click();
+    for (const [label, path] of [
+      ['1. 왼쪽으로 이동 재확인', 'src/b'],
+      ['2. 오른쪽으로 복사 재확인', 'src/c'],
+    ]) {
+      await button(label).click();
+      assert.deepEqual(await page.evaluate(() => window.copyMock.queueReview), {
+        baseline: 'recovered',
+        from: path === 'src/b' ? '/other-right' : '/other-left',
+        to: path === 'src/b' ? '/other-left' : '/other-right',
+        paths: [path],
+        ...(path === 'src/b' ? { moving: true } : {}),
+      });
+      const overwrite = dialog.getByRole('checkbox', {
+        name: `${path} 덮어쓰기`,
+      });
+      await overwrite.waitFor();
+      assert.equal(await overwrite.isChecked(), false);
+      assert.equal(
+        await dialog.getByRole('button', { name: '재확인' }).isDisabled(),
+        true,
+      );
+      await overwrite.check();
+      if (path === 'src/c') await dialog.getByText(/2 KiB/).waitFor();
+      await dialog.getByRole('button', { name: '재확인' }).click();
+    }
+    assert.equal(
+      (await queueCalls()).filter(([op]) => op === 'execute').length,
+      1,
+    );
+    await button('대기열 계속').click();
+    await progress.waitFor();
+    await page.evaluate(() =>
+      window.copyMock.finishQueue([{ path: 'src/b', status: 'moved' }]),
+    );
+    await page.waitForFunction(
+      () =>
+        window.copyMock.queueCalls.filter(([op]) => op === 'execute').length ===
+        3,
+    );
+    await page.evaluate(() =>
+      window.copyMock.finishQueue([{ path: 'src/c', status: 'copied' }]),
+    );
+    await page.waitForFunction(
+      () => !document.querySelector('button[aria-label="뒤로 가기"]').disabled,
+    );
+    assert.equal(await comparisonMode.isEnabled(), true);
+    assert.equal(await comparisonMode.inputValue(), 'automatic');
+    const callsAfterRecovery = await queueCalls();
+    assert.deepEqual(
+      callsAfterRecovery
+        .filter(([op]) => op === 'execute')
+        .map(([, , overwrite]) => overwrite),
+      [[], ['src/b'], ['src/c']],
+    );
+    assert.deepEqual(
+      callsAfterRecovery
+        .filter(([op]) => op === 'activate')
+        .map(([, id]) => id),
+      callsAfterRecovery
+        .filter(([op]) => op === 'approve')
+        .slice(-2)
+        .map(([, id]) => id),
     );
     await page.evaluate(() => window.copyMock.restoreQueueInvoke());
     await button('복사 선택 해제').click();
@@ -1462,7 +1667,7 @@ export async function testCopy(browser, url) {
     assert.deepEqual(
       await page.evaluate(() => window.copyMock.renames.at(-1)),
       {
-        baseline: '2',
+        baseline: 'recovered',
         roots: ['/other-left', '/other-right'],
         side: 1,
         path: 'other',
@@ -1526,21 +1731,21 @@ export async function testCopy(browser, url) {
         action,
       })),
       {
-        baseline: '2',
+        baseline: 'recovered',
         roots: ['/other-left', '/other-right'],
         side: 0,
         path: 'src/b',
         action: 'open',
       },
       {
-        baseline: '2',
+        baseline: 'recovered',
         roots: ['/other-left', '/other-right'],
         side: 1,
         path: 'renamed',
         action: 'reveal',
       },
       {
-        baseline: '2',
+        baseline: 'recovered',
         roots: ['/other-left', '/other-right'],
         side: 1,
         path: 'renamed',

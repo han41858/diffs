@@ -17,13 +17,13 @@ export function createTransferEstimate(
   let baseline: { copied: number; time: number } | undefined;
   let rate = 0;
 
-  function reset() {
+  function reset(): undefined {
     previous = undefined;
     baseline = undefined;
     rate = 0;
   }
 
-  function observe(progress: Progress, epoch: number) {
+  function observe(progress: Progress, epoch: number): string | undefined {
     const {
       write_sample: sample,
       copied,
