@@ -1687,6 +1687,7 @@ export async function testCopy(browser, url) {
     await button('복사 선택 해제').click();
     assert.equal(
       await page
+        .locator('.folder-actions')
         .getByRole('button', {
           name: '이름 변경',
           exact: true,

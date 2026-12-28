@@ -70,6 +70,7 @@ import {
   hasFilter,
   reverseFilterMode,
   scheduleFolderFilter,
+  searchKey,
   type FilterInput,
   type PathScope,
 } from './folder-filter';
@@ -785,9 +786,16 @@ function Listing({
     selectedRow.current = element;
   }, []);
 
+  const [query, setQuery] = useState('');
+  const search = searchKey(query);
+  const [collapsedResults, setCollapsedResults] = useState(new Set<string>());
+  function changeSearch(value: string) {
+    setQuery(value);
+    setCollapsedResults(new Set());
+  }
   const criteria = useMemo(
-    () => ({ mode: filterMode, include, exclude }),
-    [filterMode, include, exclude],
+    () => ({ mode: filterMode, include, exclude, search }),
+    [filterMode, include, exclude, search],
   );
   const filtering = hasFilter(criteria);
   // Precision resolves paired files already occupying both sides.
@@ -894,8 +902,24 @@ function Listing({
   });
   // Rebase on the displayed result during render, not in a delayed effect.
   // A filter publication replaces the tree, never the user's open paths.
-  const currentProjection = projection.withTree(filtered);
-  if (currentProjection !== projection) setProjection(currentProjection);
+  const displayedSearch = filterPending
+    ? completion?.input.criteria.search
+    : search;
+  const ordinary = displayedSearch ? projection : projection.withTree(filtered);
+  if (ordinary !== projection) setProjection(ordinary);
+  const currentProjection = useMemo(() => {
+    if (!displayedSearch) return ordinary;
+    const parents = new Set<string>();
+    function expand(nodes: Entry[]) {
+      for (const node of nodes) {
+        if (!node.children.length || collapsedResults.has(node.path)) continue;
+        parents.add(node.path);
+        expand(node.children);
+      }
+    }
+    expand(filtered ?? []);
+    return new FolderProjection(filtered, parents);
+  }, [displayedSearch, ordinary, filtered, collapsedResults]);
   const { visible } = currentProjection;
   const rowWindow = useRowWindow(list, visible, active);
   const { indices, height } = rowWindow;
@@ -923,7 +947,13 @@ function Listing({
   }, [rows, filtered, filterPending]);
 
   function toggle(path: string) {
-    setProjection((previous) => previous.toggle(path));
+    if (displayedSearch) {
+      setCollapsedResults((previous) => {
+        const next = new Set(previous);
+        if (!next.delete(path)) next.add(path);
+        return next;
+      });
+    } else setProjection((previous) => previous.toggle(path));
   }
   function selectableVisibleRows(side: Selection['side']) {
     return visible.filter((item) => canSelect(item, side));
@@ -1164,6 +1194,15 @@ function Listing({
   const manualPaths = useMemo(() => {
     if (comparison !== 'manual' || !matchesPath || !selection.paths.size)
       return [];
+    if (search)
+      return targets.filter((path) => {
+        const index = positions.get(path);
+        return (
+          index !== undefined &&
+          rows[index].status === 'pending' &&
+          matchesPath(path)
+        );
+      });
     const folders = new Set(
       [...selection.paths].filter((path) => {
         const index = positions.get(path);
@@ -1183,7 +1222,7 @@ function Listing({
       }
     }
     return paths;
-  }, [comparison, matchesPath, selection, rows, positions]);
+  }, [comparison, matchesPath, selection, rows, positions, search, targets]);
   const manualBlocked =
     partial || commandsBlocked || transferring || !precisionProgress.running;
   function runManualPrecision() {
@@ -1321,6 +1360,25 @@ function Listing({
           />
         )}
         <div className="folder-summary">
+          <input
+            type="search"
+            className="folder-search"
+            placeholder="경로 검색"
+            aria-label="파일명·폴더명·상대 경로 검색"
+            title="대소문자 구분 없이 검색합니다. /와 &#92; 모두 경로 구분자로 사용합니다."
+            value={query}
+            onChange={(event) => changeSearch(event.target.value)}
+            onKeyDown={(event) => {
+              if (
+                event.key === 'Escape' &&
+                query &&
+                !event.nativeEvent.isComposing
+              ) {
+                event.preventDefault();
+                changeSearch('');
+              }
+            }}
+          />
           {native && (
             <button
               type="button"
