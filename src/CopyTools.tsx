@@ -8,8 +8,10 @@ import TransferNotice, {
 import TransferProgress, {
   capacityParts,
   spaceLabel,
+  transferPercent,
   type Progress,
 } from './TransferProgress';
+import { useTransferTaskbar } from './transferTaskbar';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import {
   useCallback,
@@ -52,6 +54,26 @@ type Job = Request & {
   includesFolders: boolean;
   reason?: string;
 };
+
+type TransferMeasurement = { total: number; progress?: Progress };
+type Execution =
+  | { phase: 'preparing' }
+  | (TransferMeasurement & {
+      phase: 'active';
+      run: symbol;
+      id: number;
+      count: number;
+      moving: boolean;
+      includesFolders: boolean;
+      paused: boolean;
+      onPausedChange: (paused: boolean) => void;
+    })
+  | (TransferMeasurement & {
+      phase: 'settled';
+      report: TransferReport;
+      failed: boolean;
+      stopped: boolean;
+    });
 
 function releaseReview(id: Plan['id'] | undefined) {
   if (typeof id === 'string') {
@@ -122,14 +144,13 @@ export default function CopyTools({
   const [running, setRunning] = useState(false);
   const locked = useRef(false);
   const operation = request?.action;
-  const [transfer, setTransfer] = useState<{
-    id: number;
-    total: number;
-    count: number;
-    moving: boolean;
-    includesFolders: boolean;
-    progress?: Progress;
-  }>();
+  const [execution, setExecution] = useState<Execution>();
+  const transfer = execution?.phase === 'active' ? execution : undefined;
+  const settled = execution?.phase === 'settled' ? execution : undefined;
+  const measurement = transfer ?? settled;
+  const percent = measurement
+    ? transferPercent(measurement.total, measurement.progress)
+    : undefined;
   const [error, setError] = useState('');
   const [plan, setPlan] = useState<Plan>();
   const [available, setAvailable] = useState<number | null>();
@@ -307,6 +328,7 @@ export default function CopyTools({
   }
 
   async function runJob(job: Job) {
+    setExecution({ phase: 'preparing' });
     let id: number;
     try {
       if (typeof job.plan.id === 'number') {
@@ -334,22 +356,37 @@ export default function CopyTools({
       }
     } catch (error) {
       releaseReview(job.plan.id);
+      setExecution(undefined);
       setJobs((items) => [{ ...job, reason: String(error) }, ...items]);
       return;
     }
 
-    setTransfer({
+    const run = Symbol();
+    let receiving = true;
+    setExecution({
+      phase: 'active',
+      run,
       id,
       total: job.total,
       count: job.count,
       moving: job.action === '이동',
       includesFolders: job.includesFolders,
+      paused: false,
+      onPausedChange(paused) {
+        if (!receiving) return;
+        setExecution((current) =>
+          current?.phase === 'active' && current.run === run
+            ? { ...current, paused }
+            : current,
+        );
+      },
     });
-    let receiving = true;
     const progress = new Channel<Progress>((update) => {
       if (!receiving) return;
-      setTransfer((current) =>
-        current?.id === id ? { ...current, progress: update } : current,
+      setExecution((current) =>
+        current?.phase === 'active' && current.run === run
+          ? { ...current, progress: update }
+          : current,
       );
     });
     let results: TransferResult[];
@@ -383,12 +420,28 @@ export default function CopyTools({
     } finally {
       receiving = false;
     }
-    setReports((items) => [...items, { operation: job.action, results }]);
+    const report = { operation: job.action, results };
+    const failed = results.some((item) => item.status === 'failed');
+    const stopped =
+      failed ||
+      results.some((item) => item.status === 'cancelled' || item.changed);
+    setReports((items) => [...items, report]);
     if (
       transferSlot?.querySelector('.transfer')?.contains(document.activeElement)
     )
       restoreFocus();
-    setTransfer(undefined);
+    setExecution((current) =>
+      current?.phase === 'active' && current.run === run
+        ? {
+            phase: 'settled',
+            total: current.total,
+            progress: current.progress,
+            report,
+            failed,
+            stopped,
+          }
+        : current,
+    );
     const refreshed = await refresh(id);
     if (recheck) {
       const reason = recheck;
@@ -404,18 +457,40 @@ export default function CopyTools({
           reason: '비교 기준을 다시 확인해야 합니다.',
         })),
       );
-    } else if (
-      results.some(
-        (item) =>
-          item.status === 'failed' ||
-          item.status === 'cancelled' ||
-          item.changed,
-      )
-    ) {
+    } else if (stopped) {
       setPaused(
         '이전 전송이 실패했거나 취소되었습니다. 결과를 확인한 뒤 대기열을 계속하세요.',
       );
     }
+  }
+
+  const unacknowledgedFailure =
+    settled?.failed && reports.includes(settled.report);
+  const waitingForUser =
+    jobs.length > 0 &&
+    Boolean(paused || jobs[0].reason || (running && settled?.stopped));
+  const taskbarStatus = transfer
+    ? transfer.paused
+      ? 'paused'
+      : percent === undefined
+        ? 'indeterminate'
+        : 'normal'
+    : unacknowledgedFailure
+      ? 'error'
+      : waitingForUser
+        ? 'paused'
+        : execution?.phase === 'preparing'
+          ? 'indeterminate'
+          : 'none';
+  useTransferTaskbar(
+    taskbarStatus,
+    transfer || unacknowledgedFailure ? percent : undefined,
+  );
+
+  function clearSettledTransfer() {
+    setExecution((current) =>
+      current?.phase === 'settled' ? undefined : current,
+    );
   }
 
   useLayoutEffect(() => {
@@ -480,7 +555,10 @@ export default function CopyTools({
     const removing =
       key === undefined ? jobs : jobs.filter((item) => item.key === key);
     for (const item of removing) releaseReview(item.plan.id);
-    if (removing.length === jobs.length) restoreFocus();
+    if (removing.length === jobs.length) {
+      clearSettledTransfer();
+      restoreFocus();
+    }
     setJobs((items) =>
       key === undefined ? [] : items.filter((item) => item.key !== key),
     );
@@ -602,7 +680,13 @@ export default function CopyTools({
       {transferSlot &&
         createPortal(
           <>
-            {transfer && <TransferProgress key={transfer.id} {...transfer} />}
+            {transfer && (
+              <TransferProgress
+                key={transfer.id}
+                {...transfer}
+                percent={percent}
+              />
+            )}
             {running && !transfer && (
               <p role="status">전송 확인 또는 목록 갱신 중…</p>
             )}
@@ -610,9 +694,10 @@ export default function CopyTools({
               jobs={jobs}
               paused={paused}
               busy={blocked}
-              onPauseChange={(pause) =>
-                setPaused(pause ? '대기열을 일시중지했습니다.' : undefined)
-              }
+              onPauseChange={(pause) => {
+                if (!pause) clearSettledTransfer();
+                setPaused(pause ? '대기열을 일시중지했습니다.' : undefined);
+              }}
               onReorder={reorder}
               onRemove={remove}
               onRemoveAll={() => remove()}

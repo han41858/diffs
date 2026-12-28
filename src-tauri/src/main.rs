@@ -13,6 +13,7 @@ mod choose;
 mod entry_shell;
 #[cfg(any(windows, target_os = "macos"))]
 mod file_type_icons;
+mod transfer_taskbar;
 
 #[tauri::command]
 async fn choose_source(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
@@ -487,6 +488,7 @@ fn main() {
         .manage(sessions)
         .manage(SelectedFiles::default())
         .manage(ExitApproved(AtomicBool::new(false)))
+        .manage(transfer_taskbar::Taskbar::default())
         .manage(std::sync::Arc::new(diffs::transfer::Control::default()))
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -530,6 +532,7 @@ fn main() {
             execute_trash,
             cancel_trash,
             transfer_control,
+            transfer_taskbar::show_transfer_taskbar,
             refresh_transfer,
             execute_copy
         ])
