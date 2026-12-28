@@ -65,6 +65,11 @@ export function structureFormat(fileName: string) {
     return textComparisonRule(fileName) ? 'jsonc' : language;
 }
 
+export function tableFormat(fileName: string) {
+  const extension = fileExtension(fileName.toLowerCase());
+  if (extension === 'csv' || extension === 'tsv') return extension;
+}
+
 export type CommentRange = [start: number, end: number];
 export type CommentScannerFactory = () => (line: string) => CommentRange[];
 

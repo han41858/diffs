@@ -18,12 +18,15 @@ import {
 } from './text-blocks';
 import { inlineDecorations } from './text-inline';
 import { StructuredText } from './StructuredText';
+import { TableText } from './TableText';
 import {
   structureFormat,
+  tableFormat,
   textComparisonRule,
   textLanguage,
 } from './text-language';
 import type { StructureSide } from './text-structure';
+import type { TableSide } from './text-table';
 
 self.MonacoEnvironment = { getWorker: () => new Worker() };
 
@@ -55,6 +58,10 @@ export type TextFile = {
   missing?: true;
 };
 export type TextSide = 0 | 1;
+
+type Detail =
+  | { kind: 'structure'; sides: [StructureSide | null, StructureSide | null] }
+  | { kind: 'table'; sides: [TableSide | null, TableSide | null] };
 
 type Draft = {
   model: editor.ITextModel;
@@ -126,9 +133,11 @@ export default function Text({
   const [comparisonView, setComparisonView] = useState<
     'normalized' | 'original' | 'comments'
   >('normalized');
-  const [structure, setStructure] = useState<
-    [StructureSide | null, StructureSide | null] | null
-  >(null);
+  const [detail, setDetail] = useState<Detail | null>(null);
+  const tableFormats = files.map((file) => tableFormat(file.name));
+  const supportsTable =
+    tableFormats.some(Boolean) &&
+    files.every((file, i) => file.missing || tableFormats[i]);
   const formats = files.map((file) => structureFormat(file.name));
   const families = formats.map((format) =>
     format === 'jsonc' ? 'json' : format,
@@ -181,17 +190,20 @@ export default function Text({
               : '텍스트 동일';
   const searchSide = activeSide ?? rightSide;
 
-  function toggleStructure() {
-    if (structure) {
+  function toggleDetail() {
+    if (detail) {
       setComparisonView('original');
-      setStructure(null);
+      setDetail(null);
       return;
     }
     const pair = drafts.current;
     if (!pair || writing.current) return;
-    function readSide(side: TextSide, draft: Draft): StructureSide | null {
+    function readSide<F extends string>(
+      side: TextSide,
+      draft: Draft,
+      format: F | undefined,
+    ) {
       const file = files[side];
-      const format = formats[side];
       if (!format || file.missing) return null;
       const value = draft.model.getValue();
       const unsaved = value !== draft.saved;
@@ -203,7 +215,23 @@ export default function Text({
         draft: unsaved,
       };
     }
-    setStructure([readSide(0, pair[0]), readSide(1, pair[1])]);
+    if (supportsTable) {
+      setDetail({
+        kind: 'table',
+        sides: [
+          readSide(0, pair[0], tableFormats[0]),
+          readSide(1, pair[1], tableFormats[1]),
+        ],
+      });
+    } else if (supportsStructure) {
+      setDetail({
+        kind: 'structure',
+        sides: [
+          readSide(0, pair[0], formats[0]),
+          readSide(1, pair[1], formats[1]),
+        ],
+      });
+    }
   }
 
   function activePane() {
@@ -514,7 +542,7 @@ export default function Text({
     const mac = navigator.platform.startsWith('Mac');
     function onSearchKey(event: KeyboardEvent) {
       if (
-        structure ||
+        detail ||
         event.defaultPrevented ||
         event.isComposing ||
         document.querySelector('dialog[open]')
@@ -571,7 +599,7 @@ export default function Text({
         return;
       event.preventDefault();
       if (
-        structure ||
+        detail ||
         event.repeat ||
         event.isComposing ||
         document.querySelector('dialog[open]')
@@ -883,26 +911,32 @@ export default function Text({
 
   return (
     <>
-      {supportsStructure && (
+      {(supportsStructure || supportsTable) && (
         <div className="tools">
           <button
             type="button"
-            onClick={toggleStructure}
+            onClick={toggleDetail}
             disabled={saving !== null}
           >
-            {structure ? '원문 보기' : '구조 보기'}
+            {detail ? '원문 보기' : supportsTable ? '테이블 보기' : '구조 보기'}
           </button>
-          {structure && <span>읽기 전용</span>}
+          {detail && <span>읽기 전용</span>}
         </div>
       )}
-      <div className="text-original" hidden={structure !== null}>
+      <div className="text-original" hidden={detail !== null}>
         {original}
       </div>
-      {structure && (
+      {detail?.kind === 'structure' && (
         <StructuredText
           key={leftSide}
-          left={structure[leftSide]}
-          right={structure[rightSide]}
+          left={detail.sides[leftSide]}
+          right={detail.sides[rightSide]}
+        />
+      )}
+      {detail?.kind === 'table' && (
+        <TableText
+          left={detail.sides[leftSide]}
+          right={detail.sides[rightSide]}
         />
       )}
     </>
