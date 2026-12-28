@@ -102,7 +102,9 @@ export default memo(function ComparisonRow({
   const expandable = expanded !== undefined;
   const Arrow = expanded ? ChevronDown : ChevronRight;
   const FolderIcon = expanded ? FolderOpen : Folder;
-  const pendingId = waiting ? `${id}-pending` : undefined;
+  const metadataOnly =
+    status === 'metadata-same' || status === 'metadata-different';
+  const pendingId = waiting && !metadataOnly ? `${id}-pending` : undefined;
   const pendingLabel = folder
     ? `하위 정밀 비교 대기 ${waiting}개`
     : '정밀 비교 대기';
@@ -113,7 +115,7 @@ export default memo(function ComparisonRow({
       ? partial && folder
         ? '폴더 상태 집계 대기'
         : (!waiting && error) || pendingLabel
-      : `${error || comparisonStatusLabel(status)}${waiting ? ` · ${pendingLabel}` : ''}`;
+      : `${error || comparisonStatusLabel(status)}${pendingId ? ` · ${pendingLabel}` : ''}`;
 
   function renderCell(
     side: Side,
@@ -127,7 +129,7 @@ export default memo(function ComparisonRow({
     const describedBy = [
       source && bytes !== undefined ? `${metadataId}-size` : '',
       source && modified !== undefined ? `${metadataId}-modified` : '',
-      pendingId,
+      metadataOnly ? statusId : pendingId,
     ]
       .filter(Boolean)
       .join(' ');
@@ -149,12 +151,14 @@ export default memo(function ComparisonRow({
         aria-pressed={source ? picked : undefined}
         aria-label={
           source
-            ? `${side === 'left' ? '왼쪽' : '오른쪽'} ${partial ? '항목' : '전송 선택'}: ${path}`
+            ? `${side === 'left' ? '왼쪽' : '오른쪽'} ${partial ? '항목' : native ? '전송 선택' : '항목 선택'}: ${path}`
             : undefined
         }
         aria-describedby={describedBy || undefined}
         aria-disabled={source && !partial ? busy : undefined}
-        aria-haspopup={source && !partial && !error ? 'menu' : undefined}
+        aria-haspopup={
+          native && source && !partial && !error ? 'menu' : undefined
+        }
         onContextMenu={
           native
             ? (event) => {
@@ -171,7 +175,7 @@ export default memo(function ComparisonRow({
             : undefined
         }
         onKeyDown={
-          source
+          native && source
             ? (event) => {
                 if (
                   event.key !== 'ContextMenu' &&

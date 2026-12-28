@@ -2,7 +2,7 @@
 use crate::{copy, directory, info, metadata_rows, same_bytes_checked, scan::ReadRoot, Info, Row};
 use serde::Serialize;
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     fs::File,
     io,
     path::Path,
@@ -23,7 +23,8 @@ struct State {
     generation: u64,
     active: Option<Active>,
     parked: Option<Arc<Comparison>>,
-    patched: HashSet<String>,
+    // A changed path must never fall back to the original scan's metadata.
+    patched: HashMap<String, Option<Row>>,
 }
 
 struct Active {
@@ -160,14 +161,25 @@ impl CompareSessions {
     pub(crate) fn finish_patch(
         &self,
         paths: impl IntoIterator<Item = String>,
+        left: &Path,
+        rows: &[Row],
     ) -> Result<Option<String>, String> {
         let mut state = self.lock()?;
         if state.active.is_some() || state.parked.is_some() {
-            state.patched.extend(paths);
+            state
+                .patched
+                .extend(paths.into_iter().map(|path| (path, None)));
         }
         let Some(snapshot) = state.parked.take() else {
             return Ok(None);
         };
+        for row in rows.iter().filter(|row| row.status == "pending") {
+            let mut row = row.clone();
+            if snapshot.roots[0].path != left {
+                std::mem::swap(&mut row.left, &mut row.right);
+            }
+            state.patched.insert(row.path.clone(), Some(row));
+        }
         state.generation = state
             .generation
             .checked_add(1)
@@ -190,26 +202,38 @@ impl CompareSessions {
         on_chunk: impl Fn() -> io::Result<()>,
     ) -> Result<PrecisionResult, String> {
         let active = |state: &State| -> Result<(Arc<Comparison>, Arc<AtomicBool>), String> {
-            if state.generation.to_string() != id || state.patched.contains(path) {
+            if state.generation.to_string() != id
+                || state.patched.get(path).is_some_and(Option::is_none)
+            {
                 return Err(STALE.into());
             }
             let session = state.active.as_ref().ok_or(STALE)?;
             let snapshot = session.snapshot.as_ref().ok_or(STALE)?;
             Ok((snapshot.clone(), session.cancelled.clone()))
         };
-        let (snapshot, cancelled) = {
+        let (snapshot, cancelled, patched) = {
             let state = self.lock()?;
-            active(&state)?
+            let (snapshot, cancelled) = active(&state)?;
+            (
+                snapshot,
+                cancelled,
+                state.patched.get(path).cloned().flatten(),
+            )
         };
-        let index = snapshot
-            .rows
-            .binary_search_by(|row| row.path.as_str().cmp(path))
-            .map_err(|_| "비교 목록에 없는 경로입니다.")?;
-        let row = &snapshot.rows[index];
+        let row = match patched {
+            Some(row) => row,
+            None => {
+                let index = snapshot
+                    .rows
+                    .binary_search_by(|row| row.path.as_str().cmp(path))
+                    .map_err(|_| "비교 목록에 없는 경로입니다.")?;
+                snapshot.rows[index].clone()
+            }
+        };
         if row.status != "pending" {
             return Err("정밀 비교 대기 파일이 아닙니다.".into());
         }
-        let row = refine(&snapshot.roots, row.clone(), &|| {
+        let row = refine(&snapshot.roots, row, &|| {
             checkpoint(&cancelled)?;
             on_chunk()
         });

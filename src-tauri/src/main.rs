@@ -278,6 +278,7 @@ async fn rename_entry(
     side: usize,
     path: String,
     new_name: String,
+    defer_precision: Option<bool>,
 ) -> Result<diffs::copy::Renamed, String> {
     let copies = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -285,7 +286,14 @@ async fn rename_entry(
         let mut copies = copies
             .try_lock()
             .map_err(|_| "다른 파일 작업이 진행 중입니다.")?;
-        copies.rename(&baseline, [&roots[0], &roots[1]], side, &path, &new_name)
+        copies.rename_with_precision(
+            &baseline,
+            [&roots[0], &roots[1]],
+            side,
+            &path,
+            &new_name,
+            defer_precision.unwrap_or(false),
+        )
     })
     .await
     .map_err(|e| e.to_string())?
@@ -453,8 +461,12 @@ async fn refresh_transfer(
     id: u32,
     left: PathBuf,
     right: PathBuf,
+    defer_precision: Option<bool>,
 ) -> Result<diffs::copy::Patch, String> {
-    with_copies(state, move |s| s.refresh_transfer(id, &left, &right)).await
+    with_copies(state, move |s| {
+        s.refresh_transfer_with_precision(id, &left, &right, defer_precision.unwrap_or(false))
+    })
+    .await
 }
 
 #[tauri::command]

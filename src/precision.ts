@@ -1,4 +1,5 @@
 import { cancelComparison, type Row } from './files';
+import type { ComparisonMode } from './recent';
 
 export type Verdict = { previous: Row; row: Row };
 export type PrecisionView = {
@@ -20,6 +21,9 @@ export class PrecisionQueue {
   private waiting = new Map<string, Row>();
   private reading = new Map<string, Row>();
   private ready = new Map<string, Verdict>();
+  private requested = new Set<string>();
+  private mode: ComparisonMode = 'quick';
+  private automaticPaused = false;
   private controller = new AbortController();
   private paused = false;
   private closed = false;
@@ -35,9 +39,40 @@ export class PrecisionQueue {
     private publish: (verdicts: Map<string, Verdict>) => void,
     private protocolError: () => void,
   ) {
+    this.add(rows);
+  }
+
+  add(rows: Row[]) {
     for (const row of rows) {
       if (row.status === 'pending') this.waiting.set(row.path, row);
     }
+  }
+
+  // Policy only gates new dispatches. In-flight answers still have to match
+  // the live session and the pending row before they can be published.
+  setPolicy(mode: ComparisonMode, automaticPaused: boolean) {
+    if (mode !== this.mode) this.requested.clear();
+    this.mode = mode;
+    this.automaticPaused = automaticPaused;
+    this.schedule();
+  }
+
+  request(paths: Iterable<string>) {
+    if (this.mode !== 'manual' || this.paused || this.closed) return;
+    for (const path of paths) {
+      if (this.waiting.has(path)) this.requested.add(path);
+    }
+    this.schedule();
+  }
+
+  private manualPath() {
+    for (const path of this.requested) {
+      if (this.waiting.has(path)) return path;
+    }
+  }
+
+  private get automatic() {
+    return this.mode === 'automatic' && !this.automaticPaused;
   }
 
   private clearTimers() {
@@ -65,6 +100,7 @@ export class PrecisionQueue {
       this.waiting.delete(path);
       this.reading.delete(path);
       this.ready.delete(path);
+      this.requested.delete(path);
     }
   }
 
@@ -90,6 +126,7 @@ export class PrecisionQueue {
         this.flushTimer = undefined;
         const ready = this.ready;
         this.ready = new Map();
+        for (const path of ready.keys()) this.requested.delete(path);
         if (ready.size) this.publish(ready);
         this.schedule();
       }, batchInterval);
@@ -98,7 +135,9 @@ export class PrecisionQueue {
       this.dispatchTimer === undefined &&
       this.waiting.size &&
       this.reading.size < parallel &&
-      this.ready.size + this.reading.size < batchSize
+      this.ready.size + this.reading.size < batchSize &&
+      (this.automatic ||
+        (this.mode === 'manual' && this.manualPath() !== undefined))
     ) {
       this.dispatchTimer = window.setTimeout(() => {
         this.dispatchTimer = undefined;
@@ -108,8 +147,10 @@ export class PrecisionQueue {
   }
 
   private pump() {
-    if (this.closed || this.paused) return;
-    const priority = this.priority();
+    const automatic = this.automatic;
+    if (this.closed || this.paused || (!automatic && this.mode !== 'manual'))
+      return;
+    const priority = automatic ? this.priority() : [];
     while (
       this.waiting.size &&
       this.reading.size < parallel &&
@@ -118,10 +159,13 @@ export class PrecisionQueue {
       // Reserve one slot in every eight for FIFO work, even when the viewport
       // keeps changing. An empty viewport also falls back to FIFO.
       const visible =
-        ++this.dispatched % 8 !== 0
+        automatic && ++this.dispatched % 8 !== 0
           ? priority.find((path) => this.waiting.has(path))
           : undefined;
-      const path = visible ?? this.waiting.keys().next().value!;
+      const path = automatic
+        ? (visible ?? this.waiting.keys().next().value)
+        : this.manualPath();
+      if (path === undefined) return;
       const previous = this.waiting.get(path)!;
       this.waiting.delete(path);
       this.reading.set(path, previous);
@@ -141,7 +185,7 @@ export class PrecisionQueue {
           if (
             result.id !== id ||
             result.row.path !== path ||
-            result.row.status === 'pending'
+            !['same', 'changed', 'error'].includes(result.row.status)
           ) {
             this.protocolError();
             return;

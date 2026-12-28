@@ -138,6 +138,44 @@ fn nested_rename_updates_both_spellings_ancestors_and_comparison_generation() {
 }
 
 #[test]
+fn deferred_rename_refines_only_current_metadata() {
+    let (_tmp, left, right) = roots();
+    fs::create_dir(left.join("old")).unwrap();
+    fs::create_dir(right.join("new")).unwrap();
+    for name in ["different", "edited"] {
+        fs::write(left.join("old").join(name), b"abc").unwrap();
+        fs::write(right.join("new").join(name), b"def").unwrap();
+    }
+    let copies = Mutex::new(Copies::default());
+    let baseline = scan(&copies, &right, &left);
+    let mut copies = copies.lock().unwrap();
+    let sessions = copies.comparisons();
+    let renamed = copies
+        .rename_with_precision(&baseline, [&left, &right], 0, "old", "new", true)
+        .unwrap();
+    assert!(renamed.patch.errors.is_empty());
+    for name in ["new/different", "new/edited"] {
+        assert!(renamed
+            .patch
+            .rows
+            .iter()
+            .any(|row| row.path == name && row.status == "pending"));
+        assert!(sessions.resolve(&baseline, name).is_err());
+    }
+    let next = renamed.patch.comparison_id.unwrap();
+    assert!(sessions.resolve(&next, "old/different").is_err());
+    assert_eq!(
+        sessions.resolve(&next, "new/different").unwrap().row.status,
+        "changed"
+    );
+    fs::write(right.join("new/edited"), b"changed after patch").unwrap();
+    assert_eq!(
+        sessions.resolve(&next, "new/edited").unwrap().row.status,
+        "error"
+    );
+}
+
+#[test]
 fn rejects_invalid_names_collisions_stale_paths_and_external_changes() {
     let (_tmp, left, right) = roots();
     fs::create_dir(left.join("folder")).unwrap();
