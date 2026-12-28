@@ -143,6 +143,12 @@ export async function testFolderRefresh(browser) {
                     };
                   });
                 }
+                case 'resolve_comparison':
+                  (mock.reads ??= []).push(args.path);
+                  return {
+                    id: args.id,
+                    row: { path: args.path, status: 'same' },
+                  };
                 case 'recover_transfer_comparison':
                   mock.recoveries ??= [];
                   mock.recoveries.push(args);
@@ -1010,7 +1016,7 @@ export async function testFolderRefresh(browser) {
         assert.deepEqual(await calls(), [roots, roots]);
         assert.deepEqual(
           await page.evaluate(() => window.folderRefreshMock.patches),
-          [{ id: 4, left: roots[0], right: roots[1] }],
+          [{ id: 4, left: roots[0], right: roots[1], deferPrecision: true }],
         );
         assert.deepEqual(
           await page.evaluate(() => window.folderRefreshMock.plans.at(-1)),
@@ -1524,6 +1530,26 @@ export async function testFolderRefresh(browser) {
             executions: [{ id: 1, overwrite: [] }],
           },
         );
+
+        await setGlob(page, 'Include', 'src/**');
+        await setGlob(page, 'Exclude', '**/hidden.ts');
+        await refresh.click();
+        await respond([
+          ...final,
+          file('src/probe.ts', 'pending'),
+          file('src/hidden.ts', 'pending'),
+          file('outside.ts', 'pending'),
+        ]);
+        await page
+          .locator('.precision-progress')
+          .getByRole('status')
+          .filter({ hasText: /범위 처리 완료 · 1 \/ 1 · 범위 밖 미판정 2개/ })
+          .waitFor();
+        assert.deepEqual(
+          await page.evaluate(() => window.folderRefreshMock.reads),
+          ['src/probe.ts'],
+        );
+        assert.equal(await row('src').getAttribute('aria-expanded'), 'true');
       }
     } finally {
       await page.close();

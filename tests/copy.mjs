@@ -1601,6 +1601,7 @@ export async function testCopy(browser, url) {
         side: 1,
         path: 'other',
         newName: 'renamed',
+        deferPrecision: true,
       },
     );
     await button('복사 선택 해제').click();
