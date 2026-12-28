@@ -69,7 +69,7 @@ pub(super) fn run(
     run_with(
         roots,
         expected,
-        checkpoint,
+        &checkpoint,
         |[from, to], file, [old, new]| {
             if !platform::same_move_volume(
                 [&from.root, &to.root, from.parent(), to.parent()],
