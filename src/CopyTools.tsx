@@ -149,7 +149,11 @@ export default function CopyTools({
   const settled = execution?.phase === 'settled' ? execution : undefined;
   const measurement = transfer ?? settled;
   const percent = measurement
-    ? transferPercent(measurement.total, measurement.progress)
+    ? transferPercent(
+        measurement.total,
+        measurement.progress,
+        transfer?.moving ?? settled?.report.operation === '이동',
+      )
     : undefined;
   const [error, setError] = useState('');
   const [plan, setPlan] = useState<Plan>();

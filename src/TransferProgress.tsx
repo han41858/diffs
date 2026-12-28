@@ -6,6 +6,8 @@ export type Progress = {
   path: string;
   bytes: number;
   committed: number;
+  copied: number;
+  renamed: number;
 };
 export function capacityParts(bytes: number): [string, string] {
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
@@ -30,10 +32,14 @@ export function spaceLabel(bytes: number | null, label = '여유 공간') {
     : `${label}: ${capacity(bytes)}`;
 }
 
-export function transferPercent(total: number, progress?: Progress) {
+export function transferPercent(
+  total: number,
+  progress?: Progress,
+  moving = false,
+) {
   if (!progress || total <= 0) return undefined;
   return Math.min(
-    progress.committed === total ? 100 : 99,
+    !moving && progress.committed === total ? 100 : 99,
     Math.floor((progress.bytes / total) * 100),
   );
 }

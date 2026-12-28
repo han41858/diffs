@@ -49,6 +49,69 @@ fn file_info(f: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     Ok(info)
 }
 
+fn local_move_volume(dir: &Dir) -> Option<&str> {
+    let path = dir.1.to_str()?;
+    let device = path.strip_prefix(r"\\?\GLOBALROOT\Device\HarddiskVolume")?;
+    let volume = device.split('\\').next()?;
+    (!volume.is_empty() && volume.bytes().all(|b| b.is_ascii_digit())).then_some(volume)
+}
+
+fn authority(path: &str) -> &str {
+    // Dir::share and its children carry the checked physical server and share.
+    path.match_indices('\\')
+        .nth(1)
+        .map_or(path, |(end, _)| &path[..end])
+}
+
+fn smb_move_handle(file: &File) -> bool {
+    let mut info = FILE_REMOTE_PROTOCOL_INFO::default();
+    // SAFETY: the handle and writable output buffer are live through the call.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileRemoteProtocolInfo,
+            (&mut info as *mut FILE_REMOTE_PROTOCOL_INFO).cast(),
+            std::mem::size_of::<FILE_REMOTE_PROTOCOL_INFO>() as u32,
+        )
+    };
+    const LANMAN: u32 = 0x0002_0000;
+    const OFFLINE: u32 = 0x0000_0002;
+    ok != 0
+        && info.Protocol == LANMAN
+        && matches!(info.ProtocolMajorVersion, 2 | 3)
+        && info.Flags & OFFLINE == 0
+}
+
+pub(super) fn same_move_volume(dirs: [&Dir; 4], source: &File) -> io::Result<bool> {
+    let [from, to, _, _] = dirs;
+    let file = file_info(source)?;
+    if file.nNumberOfLinks != 1
+        || (file.nFileIndexHigh == 0 && file.nFileIndexLow == 0)
+        || file.dwVolumeSerialNumber == 0
+    {
+        return Ok(false);
+    }
+    for dir in dirs {
+        if file_info(&dir.0)?.dwVolumeSerialNumber != file.dwVolumeSerialNumber {
+            return Ok(false);
+        }
+    }
+    match (&from.3, &to.3) {
+        (None, None) => Ok(local_move_volume(from).is_some_and(|volume| {
+            dirs.iter()
+                .all(|dir| local_move_volume(dir) == Some(volume))
+        })),
+        (Some(a), Some(b)) if authority(a).eq_ignore_ascii_case(authority(b)) => {
+            // A matching serial alone does not identify a share or its connection.
+            let share_root = |dir: &Dir| id(dir.2.first().map_or(&dir.0, Arc::as_ref));
+            Ok(share_root(from)? == share_root(to)?
+                && dirs.iter().all(|dir| smb_move_handle(&dir.0))
+                && smb_move_handle(source))
+        }
+        _ => Ok(false),
+    }
+}
+
 pub(super) fn link_count(f: &File) -> io::Result<u32> {
     Ok(file_info(f)?.nNumberOfLinks)
 }
@@ -333,6 +396,28 @@ impl Dir {
         Ok(())
     }
 
+    pub(super) fn move_to(
+        &self,
+        destination: &Self,
+        name: &str,
+        new_name: &str,
+        expected: &str,
+    ) -> io::Result<Option<File>> {
+        let file = if self.3.is_some() {
+            self.relative(name, false, Access::Rename)?
+        } else {
+            self.remove_handle(name, false)?
+        };
+        Self::check_rename_handle(&file, name, false, expected)?;
+        // No drive letter, replace flag, or copy-on-cross-volume behavior.
+        // Both the verified source handle and the destination parent stay open.
+        match rename_relative(&file, Some(&destination.0), new_name, false) {
+            Ok(true) => Ok(Some(file)),
+            Ok(false) => Ok(None),
+            Err(error) => Err(super::direct::uncertain(error)),
+        }
+    }
+
     pub fn remove_file(&self, name: &str, expected: &str) -> io::Result<()> {
         self.remove(name, expected, false)
     }
@@ -608,6 +693,15 @@ fn directory_snapshot_uses_current_handle_even_with_old_listing_metadata() {
 // A single component with a null root means rename in the same directory.
 // The server receives one rename, never a remove followed by a copy.
 fn rename_sibling(file: &File, name: &str, replace: bool) -> io::Result<()> {
+    rename_relative(file, None, name, replace).map(drop)
+}
+
+fn rename_relative(
+    file: &File,
+    parent: Option<&File>,
+    name: &str,
+    replace: bool,
+) -> io::Result<bool> {
     use std::{
         mem::{offset_of, size_of},
         os::windows::io::RawHandle,
@@ -632,9 +726,10 @@ fn rename_sibling(file: &File, name: &str, replace: bool) -> io::Result<()> {
     let mut storage = vec![0usize; bytes.div_ceil(size_of::<usize>())];
     let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
     let mut status = [0usize; 2];
-    // SAFETY: aligned zeroed header (including the root handle) and counted
-    // UTF-16 name fit storage. The synchronous status block has two pointer slots.
+    // SAFETY: the aligned header and counted UTF-16 name fit storage, both
+    // handles are live, and the synchronous status block has two pointer slots.
     let result = unsafe {
+        (*info).RootDirectory = parent.map_or(ptr::null_mut(), File::as_raw_handle);
         (*info).Anonymous.ReplaceIfExists = replace as _;
         (*info).FileNameLength = (wide.len() * 2) as u32;
         ptr::copy_nonoverlapping(
@@ -650,10 +745,16 @@ fn rename_sibling(file: &File, name: &str, replace: bool) -> io::Result<()> {
             10,
         )
     };
-    if result < 0 {
-        return Err(crate::image::platform::nt_error(result));
+    match result as u32 {
+        0 => Ok(true),
+        // INVALID_DEVICE_REQUEST, INVALID_PARAMETER, NOT_SUPPORTED, NOT_SAME_DEVICE.
+        // These are definitive rejections, not timeouts or transport failures.
+        0xc000_0010 | 0xc000_000d | 0xc000_00bb | 0xc000_00d4 if parent.is_some() => Ok(false),
+        _ if result < 0 => Err(crate::image::platform::nt_error(result)),
+        _ => Err(io::Error::other(
+            "이름 변경의 동기 완료를 확인할 수 없습니다.",
+        )),
     }
-    Ok(())
 }
 
 #[cfg(test)]

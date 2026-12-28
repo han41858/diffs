@@ -1,8 +1,9 @@
-//! A preview describes one filesystem snapshot. No file is opened for writing until
-//! execution; only a completed sibling temporary file can replace the destination.
+//! A preview describes one filesystem snapshot. Execution can rename to a vacant
+//! destination; only a completed sibling temporary file can replace an existing one.
 use crate::scan::ReadRoot;
 use crate::transfer::{Progress, Transfer};
 use serde::Serialize;
+mod direct;
 mod folders;
 mod metadata;
 #[cfg(any(feature = "native-trash", test))]
@@ -452,10 +453,21 @@ fn execute(
                 transfer.begin(&preview.path);
                 transfer.checkpoint()?;
                 blocked(&preview.path, &failed_folders)?;
-                copy_one(from, to, &preview, &mut created, &mut item, transfer)
+                if moving
+                    && !created.contains_parent(&preview.target)
+                    && direct::run([from, to], &preview, || transfer.checkpoint())?
+                {
+                    return Ok(None);
+                }
+                copy_one(from, to, &preview, &mut created, &mut item, transfer).map(Some)
             });
             match result {
-                Ok(file) => {
+                Ok(None) => {
+                    item.published = true;
+                    item.status = "moved";
+                    transfer.commit_rename(&preview.path, preview.size);
+                }
+                Ok(Some(file)) => {
                     item.published = true;
                     item.status = "copied";
                     item.revisions = revision(&file)
@@ -477,7 +489,10 @@ fn execute(
         results.push(item);
     }
     // The command returns a list. Attach the platform-wide notice only once.
-    if let Some(item) = results.iter_mut().find(|r| r.published || r.creating) {
+    if let Some(item) = results
+        .iter_mut()
+        .find(|r| (r.published || r.creating) && (r.status != "moved" || r.revisions.is_some()))
+    {
         item.policy = Some(metadata::POLICY);
     }
     created.finish(to, &mut results);
