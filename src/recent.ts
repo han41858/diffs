@@ -8,11 +8,18 @@ export const statusModes = [
   'left',
   'right',
   'same',
+  'metadata-same',
+  'metadata-different',
+  'pending',
   'error',
 ] as const;
 
+export const comparisonModes = ['quick', 'automatic', 'manual'] as const;
+export type ComparisonMode = (typeof comparisonModes)[number];
+
 export type FolderSettings = {
   mode: (typeof statusModes)[number];
+  comparison: ComparisonMode;
   include: string[];
   exclude: string[];
   lastFile: string;
@@ -25,6 +32,7 @@ export type RecentComparison = {
 
 export const defaultSettings: FolderSettings = {
   mode: 'all',
+  comparison: 'automatic',
   include: [],
   exclude: [],
   lastFile: '',
@@ -77,6 +85,9 @@ export function loadRecent(): { items: RecentComparison[]; warning: string } {
           mode:
             statusModes.find((mode) => mode === settings.mode) ??
             defaultSettings.mode,
+          comparison:
+            comparisonModes.find((mode) => mode === settings.comparison) ??
+            defaultSettings.comparison,
           include: restorePatterns(settings.include),
           exclude: restorePatterns(settings.exclude),
         },

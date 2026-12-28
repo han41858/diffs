@@ -82,6 +82,9 @@ export async function testRecentStorage(browser) {
         await comparison.click();
         await assertGlob(page, 'Include', '**/*.ts');
         await assertGlob(page, 'Exclude', '**/dist/**');
+        const mode = page.getByRole('combobox', { name: '폴더 비교 방식' });
+        assert.equal(await mode.inputValue(), 'automatic');
+        await mode.selectOption('manual');
         const include = '**/*.ts\n**/*.md';
         const exclude = '**/dist/**\n**/tmp/**';
         await setGlob(page, 'Include', include);
@@ -90,6 +93,7 @@ export async function testRecentStorage(browser) {
           ({ key, include, exclude }) => {
             const [{ settings }] = JSON.parse(localStorage.getItem(key));
             return (
+              settings.comparison === 'manual' &&
               JSON.stringify(settings.include) === JSON.stringify(include) &&
               JSON.stringify(settings.exclude) === JSON.stringify(exclude)
             );
@@ -101,6 +105,7 @@ export async function testRecentStorage(browser) {
         await comparison.click();
         await assertGlob(page, 'Include', include);
         await assertGlob(page, 'Exclude', exclude);
+        assert.equal(await mode.inputValue(), 'manual');
         continue;
       }
       await warning.filter({ hasText: '이번 실행에서만' }).waitFor();

@@ -191,7 +191,21 @@ export async function testFolder(browser, dir) {
   assert.equal(secondZone.x - firstZone.x - firstZone.width, 1);
 
   const header = page.locator('header');
-  assert.equal(await header.innerText(), 'Diffs');
+  const modeSelector = header.getByRole('combobox', { name: '폴더 비교 방식' });
+  assert.equal(await modeSelector.inputValue(), 'automatic');
+  assert.deepEqual(await modeSelector.getByRole('option').allTextContents(), [
+    '빠른 비교',
+    '자동 정밀 비교',
+    '수동 정밀 비교',
+  ]);
+  assert.equal(
+    await header.evaluate((el) => {
+      const copy = el.cloneNode(true);
+      copy.querySelector('select').remove();
+      return copy.textContent.trim();
+    }),
+    'Diffs',
+  );
   assert.equal(await header.locator('img, svg').count(), 0);
   assert.equal(await back.count(), 0);
   await trigger(0).click();
