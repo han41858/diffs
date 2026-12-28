@@ -66,8 +66,7 @@ export function createTransferEstimate(
     }
     if (!Number.isFinite(rate) || rate <= 0) return;
 
-    const speed =
-      rate < 1 ? '<1 B/s' : `${capacity(Number(rate.toPrecision(3)))}/s`;
+    const speed = rate < 1 ? '<1 B/s' : `${capacity(rate)}/s`;
     // A move can still rename later items. Only in the last item's write
     // phase are all the remaining logical bytes known to require copying.
     if (
