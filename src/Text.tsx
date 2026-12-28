@@ -288,7 +288,7 @@ export default function Text({
     focused.current = null;
     setActiveSide(null);
     setSearching(false);
-    setStructure(null);
+    setDetail(null);
     setError('');
     setMessage('');
     updateDirty(pair);
