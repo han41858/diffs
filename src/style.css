@@ -481,6 +481,8 @@ button.row:hover {
   font-variant-numeric: tabular-nums;
 }
 .folder-count {
+  flex: 0 0 auto;
+  max-inline-size: 30%;
   min-inline-size: 0;
   overflow-wrap: anywhere;
 }

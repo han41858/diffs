@@ -59,6 +59,7 @@ import RenameTools, {
 } from './RenameTools';
 import FolderPath from './FolderPath';
 import ComparisonRow from './ComparisonRow';
+import SyncPreview from './SyncPreview';
 import StatusIcon, { comparisonStatus, statusLabels } from './StatusIcon';
 import { PrecisionQueue, viewportRows, type PrecisionView } from './precision';
 import { capacity, spaceLabel } from './TransferProgress';
@@ -397,6 +398,7 @@ function Listing({
   roots,
   comparisonBaseline,
   scanLimited,
+  omittedPaths,
   rows,
   partial,
   failedPaths,
@@ -427,6 +429,7 @@ function Listing({
   roots: [string, string];
   comparisonBaseline: string | null;
   scanLimited: boolean;
+  omittedPaths: readonly string[];
   rows: Row[];
   sharedFolder: boolean;
   partial: boolean;
@@ -1360,6 +1363,24 @@ function Listing({
           />
         )}
         <div className="folder-summary">
+          <SyncPreview
+            disabled={commandsBlocked || transferring}
+            roots={swapped ? [rightRoot, leftRoot] : roots}
+            shared={sharedFolder}
+            snapshot={{
+              rows,
+              swapped,
+              matchesPath:
+                search && matchesPath
+                  ? (path) =>
+                      matchesPath(path) && searchKey(path).includes(search)
+                  : matchesPath,
+              partial,
+              scanLimited,
+              omitted: omittedPaths,
+              failedPaths,
+            }}
+          />
           <input
             type="search"
             className="folder-search"
@@ -2052,7 +2073,7 @@ function App() {
 
   const scopeDialog = useRef<HTMLDialogElement>(null);
   const [scanScope, setScanScope] = useState<string[]>([]);
-  const [omittedCount, setOmittedCount] = useState(0);
+  const [omittedPaths, setOmittedPaths] = useState<readonly string[]>([]);
 
   async function run(
     a: Source,
@@ -2268,7 +2289,7 @@ function App() {
         }
         baseline.current = result.id;
         const omitted = result.omitted ?? [];
-        setOmittedCount(omitted.length);
+        setOmittedPaths(omitted);
         if (scopeChange !== undefined) setScanScope(scopeChange);
         const incomplete = new Set<string>();
         for (const key of omitted) {
@@ -2916,7 +2937,7 @@ function App() {
               <span role="status">
                 탐색 범위 제한 · 읽기 전용
                 {rows &&
-                  ` · 생략 경로 ${omittedCount}개 · 집계는 탐색한 범위 기준`}
+                  ` · 생략 경로 ${omittedPaths.length}개 · 집계는 탐색한 범위 기준`}
               </span>
             ) : null}
           </>
@@ -3180,6 +3201,7 @@ function App() {
             roots={[pair[0]!.path, pair[1]!.path]}
             comparisonBaseline={scanScope.length ? null : baseline.current}
             scanLimited={scanScope.length > 0}
+            omittedPaths={omittedPaths}
             sharedFolder={Boolean(pair[0]?.share || pair[1]?.share)}
             rows={listingRows}
             partial={!rows}
