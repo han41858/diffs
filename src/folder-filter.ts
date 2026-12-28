@@ -46,6 +46,21 @@ export function hasFilter({ mode, include, exclude }: FolderFilter) {
   return mode !== 'all' || include.some(nonBlank) || exclude.some(nonBlank);
 }
 
+export function reverseFilterMode(mode: FolderFilter['mode']) {
+  switch (mode) {
+    case 'left':
+      return 'right';
+    case 'right':
+      return 'left';
+    case 'left-newer':
+      return 'right-newer';
+    case 'right-newer':
+      return 'left-newer';
+    default:
+      return mode;
+  }
+}
+
 function matchesStatus(
   row: Entry,
   mode: FolderFilter['mode'],
@@ -53,6 +68,32 @@ function matchesStatus(
 ) {
   if (mode === 'all') return true;
   if (partial && row.folder && !row.scan) return false;
+  if (
+    mode === 'left-newer' ||
+    mode === 'right-newer' ||
+    mode === 'modified-different'
+  ) {
+    if (
+      row.folder ||
+      row.scan ||
+      row.status === 'error' ||
+      row.error ||
+      row.metadata_incomplete?.some(Boolean)
+    )
+      return false;
+    const left = row.left?.modified;
+    const right = row.right?.modified;
+    if (
+      left === undefined ||
+      right === undefined ||
+      !Number.isFinite(left) ||
+      !Number.isFinite(right)
+    )
+      return false;
+    if (mode === 'left-newer') return left > right;
+    if (mode === 'right-newer') return right > left;
+    return left !== right;
+  }
   if (mode === 'diff')
     return ['left', 'right', 'changed', 'pending'].includes(row.status);
   if (mode === 'changed') return !row.folder && row.contentChanged;
