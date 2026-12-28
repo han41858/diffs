@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { url } from './browser-helpers.mjs';
 import { nativeFolderPaths } from './folder-path.mjs';
-import { testSelectedLines } from './text.mjs';
+import { testSelectedLines, testTextNormalization } from './text.mjs';
 
 async function testShareFolders(browser, images) {
   const page = await browser.newPage();
@@ -366,7 +366,11 @@ export async function testNativeDropPairs(browser, images) {
               };
             case 'save_text':
               if (window.rejectTextSave) throw Error('외부 변경 감지');
-              await window.writeSelectedLineFixture?.(args);
+              if (args.root.startsWith('/sample/normalized-')) {
+                await window.writeNormalizedFixture(args);
+              } else {
+                await window.writeSelectedLineFixture?.(args);
+              }
               window.savedText = args;
               return {
                 value: args.value,
@@ -630,6 +634,7 @@ export async function testNativeDropPairs(browser, images) {
     await leave.getByRole('button', { name: '변경 폐기' }).click();
 
     await testSelectedLines(page, drop);
+    await testTextNormalization(page, drop);
 
     const trigger = zones.nth(0).locator('.zone-trigger');
     const choose = async (path, key) => {
