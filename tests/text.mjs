@@ -951,6 +951,146 @@ export async function testTextStructure(page, drop) {
   }
 }
 
+export async function testTextTable(page, drop) {
+  const region = page.getByRole('region', { name: '테이블 비교', exact: true });
+  const table = region.getByRole('table', { name: '셀 비교' });
+  const view = page.getByRole('button', { name: '테이블 보기', exact: true });
+  const original = page.getByRole('button', { name: '원문 보기', exact: true });
+  const back = page.getByRole('button', { name: '뒤로 가기', exact: true });
+  const header = region.getByRole('checkbox', { name: '첫 행을 헤더로 사용' });
+  const status = region.getByRole('status', { name: '테이블 비교 결과' });
+  const row = (name) =>
+    table.getByRole('row').filter({
+      has: page.getByRole('rowheader', { name, exact: true }),
+    });
+
+  async function open(left, right, rightExtension = 'csv') {
+    const roots = [
+      '/sample/table-left.CSV',
+      `/sample/table-right.${rightExtension}`,
+    ];
+    await page.evaluate(
+      ([roots, values]) => {
+        window.blockText = Object.fromEntries(
+          roots.map((root, i) => [root, values[i]]),
+        );
+        window.savedText = undefined;
+      },
+      [roots, [left, right]],
+    );
+    await drop(0, roots);
+    await view.click();
+  }
+
+  const quoted = '쉼표, "인용"\r\n다음 줄';
+  const tabbed = '탭\t값\n다음 줄';
+  await open(
+    '\uFEFF이름,내용,기존,꼬리\r\n한글,"쉼표, ""인용""\r\n다음 줄",왼쪽,\r\n\r\n수식,"=SUM(1,2)",,',
+    '이름\t내용\t새 열\t꼬리\n한글\t"탭\t값\n다음 줄"\t오른쪽\n\n수식\t=SUM(1,2)\t<b>그대로</b>\t\n마지막',
+    'tsv',
+  );
+  assert.equal(await header.isChecked(), false);
+  await region.getByText('왼쪽: CSV (쉼표) · 오른쪽: TSV (탭)').waitFor();
+  await region.getByText('행: 데이터 순번 · 열: 열 번호').waitFor();
+  await header.check();
+  await region.getByText('열 추가 1개 · 삭제 1개').waitFor();
+  await region.getByText('행 추가 1개 · 삭제 0개').waitFor();
+  for (const [name, action] of [
+    ['기존', '삭제'],
+    ['새 열', '추가'],
+  ]) {
+    await table
+      .getByRole('columnheader')
+      .filter({ has: page.getByText(name, { exact: true }) })
+      .getByText(action, { exact: true })
+      .waitFor();
+  }
+  const first = row('행 1').getByRole('cell');
+  await first.nth(0).getByText('한글', { exact: true }).waitFor();
+  await first.nth(1).getByText('변경', { exact: true }).waitFor();
+  assert.deepEqual(await first.nth(1).locator('code').allTextContents(), [
+    quoted,
+    tabbed,
+  ]);
+  await first.nth(3).getByText('삭제', { exact: true }).waitFor();
+  await first.nth(3).getByText('(빈 값)', { exact: true }).waitFor();
+  await first.nth(3).getByText('(셀 없음)', { exact: true }).waitFor();
+  const blank = row('행 2').getByRole('cell');
+  assert.equal(await blank.first().textContent(), '(빈 값)');
+  assert.equal(await blank.nth(1).textContent(), '(셀 없음)');
+  await row('행 3').getByText('=SUM(1,2)', { exact: true }).waitFor();
+  await row('행 3').getByText('<b>그대로</b>', { exact: true }).waitFor();
+  assert.equal(await table.locator('b').count(), 0);
+  await row('행 4 · 추가').getByText('마지막').waitFor();
+  await page.getByRole('button', { name: '좌우 바꾸기' }).click();
+  assert.equal(await header.isChecked(), true);
+  await row('행 4 · 삭제').getByText('마지막').waitFor();
+  await back.click();
+
+  await open('이름,값,값\n한,1,2\n', '값,값,이름\n1,2,한\n');
+  await header.check();
+  await status.getByText('셀 차이 0개').waitFor();
+  await region.getByText('공통 열 순서 변경').waitFor();
+  await back.click();
+
+  await open('왼쪽', '오른쪽');
+  await original.click();
+  const line = textPanes(page).nth(1).locator('.view-line');
+  await line.filter({ hasText: '오른쪽' }).click();
+  await page.keyboard.press('End');
+  await page.keyboard.insertText('!');
+  const saveState = page.getByRole('status', { name: '오른쪽 저장 상태' });
+  await saveState.getByText('미저장').waitFor();
+  await view.click();
+  await table.getByText('오른쪽!', { exact: true }).waitFor();
+  await region
+    .getByText('테이블은 미저장 초안 포함 · 바이트는 저장본 기준')
+    .waitFor();
+  assert.equal(
+    await page.getByRole('button', { name: '오른쪽 저장' }).isVisible(),
+    false,
+  );
+  await page.keyboard.press('ControlOrMeta+s');
+  assert.equal(await page.evaluate(() => window.savedText), undefined);
+  await original.click();
+  await line.filter({ hasText: '오른쪽!' }).click();
+  await page.keyboard.press('ControlOrMeta+z');
+  await saveState.getByText('저장됨').waitFor();
+  await back.click();
+
+  for (const [invalid, message] of [
+    ['한글,"닫히지 않음', '1행 2열의 따옴표'],
+    ['"닫힘"뒤에 글자', '1행 1열의 따옴표'],
+    ['따"옴표', '1행 1열의 따옴표'],
+    ['한'.repeat(90 * 1024), '256 KiB'],
+    [','.repeat(100), '열은 100개'],
+    ['\n'.repeat(1001), '행은 1000개'],
+    [(','.repeat(99) + '\n').repeat(164), '셀은 16384개'],
+  ]) {
+    await open(invalid, '정상');
+    await region
+      .getByRole('alert')
+      .filter({ hasText: `왼쪽: ` })
+      .filter({ hasText: message })
+      .waitFor();
+    await status.getByText('테이블 비교 불가').waitFor();
+    assert.equal(await table.count(), 0);
+    await original.click();
+    await textPanes(page).first().waitFor();
+    await back.click();
+  }
+
+  const wide = Array(13).fill('값').join(',');
+  await open(
+    `${`${wide}\n`.repeat(25)}${wide}`,
+    `${`${wide}\n`.repeat(25)}${wide}끝`,
+  );
+  await region.getByRole('button', { name: '다음 행' }).click();
+  await region.getByRole('button', { name: '다음 열' }).click();
+  await row('행 26').getByText('값끝', { exact: true }).waitFor();
+  await back.click();
+}
+
 async function testFolderTextRules(page, dir, choose, returnHome) {
   const folders = ['rules-left', 'rules-right'];
   const paths = ['style.jsonc', 'code.jsonc'];
@@ -970,6 +1110,7 @@ async function testFolderTextRules(page, dir, choose, returnHome) {
       await writeFile(join(dir, folder, path), value);
     }
   }
+  await writeFile(join(dir, folders[1], 'table.csv'), '한글,\n');
   await page.getByLabel('폴더 비교 방식').selectOption('automatic');
   await choose(0, folders[0]);
   await choose(1, folders[1]);
@@ -1003,6 +1144,18 @@ async function testFolderTextRules(page, dir, choose, returnHome) {
     await back.click();
     for (const key of paths) await changed(key).waitFor();
   }
+  await row('table.csv').press('Enter');
+  await page.getByRole('button', { name: '테이블 보기', exact: true }).click();
+  const table = page.getByRole('region', { name: '테이블 비교', exact: true });
+  await table.getByText('한쪽 파일만 있음', { exact: true }).waitFor();
+  await table.getByText('행 추가 1개 · 삭제 0개').waitFor();
+  await table.getByText('열 추가 2개 · 삭제 0개').waitFor();
+  await table.getByText('한글', { exact: true }).waitFor();
+  await table.getByText('(빈 값)', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '원문 보기', exact: true }).click();
+  await textPanes(page).nth(1).waitFor();
+  await back.click();
+  await row('table.csv').waitFor();
   await returnHome();
 }
 

@@ -10,6 +10,7 @@ import {
   testTextFind,
   testTextInline,
   testTextStructure,
+  testTextTable,
 } from './text.mjs';
 
 async function testShareFolders(browser, images) {
@@ -887,6 +888,7 @@ export async function testNativeDropPairs(browser, images) {
     await testTextInline(page, drop);
     await testTextCommentRule(page, drop);
     await testTextStructure(page, drop);
+    await testTextTable(page, drop);
 
     const trigger = zones.nth(0).locator('.zone-trigger');
     const choose = async (path, key) => {
