@@ -89,7 +89,10 @@ async fn save_text(
     expected: Snapshot,
     value: String,
 ) -> Result<Snapshot, String> {
-    with_copies(state, move |_| {
+    with_copies(state, move |copies| {
+        if key.is_some() {
+            copies.require_folder_write(&root)?;
+        }
         text::save(&root, key.as_deref(), &expected, &value).map_err(|e| e.to_string())
     })
     .await
@@ -168,12 +171,20 @@ async fn run_comparison(
     metadata_only: bool,
     refresh: bool,
     progress: Option<tauri::ipc::Channel<ComparisonProgress>>,
+    scan_exclusions: Option<Vec<String>>,
 ) -> Result<ComparisonResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let request = copies
             .lock()
             .map_err(|_| "복사 상태를 읽을 수 없습니다.")?
             .begin_comparison()?;
+        if let Some(exclusions) = scan_exclusions {
+            return request.run_scoped(&copies, [&left, &right], refresh, exclusions, |event| {
+                if let Some(channel) = &progress {
+                    let _ = channel.send(event);
+                }
+            });
+        }
         if refresh {
             return request.run_refresh(&copies, &left, &right, |event| {
                 if let Some(channel) = &progress {
@@ -200,7 +211,7 @@ async fn compare(
     left: PathBuf,
     right: PathBuf,
 ) -> Result<Vec<diffs::Row>, String> {
-    run_comparison(state.inner().clone(), left, right, false, false, None)
+    run_comparison(state.inner().clone(), left, right, false, false, None, None)
         .await
         .map(|result| result.rows)
 }
@@ -213,6 +224,7 @@ async fn start_comparison(
     right: PathBuf,
     progress: Option<String>,
     refresh: Option<bool>,
+    scan_exclusions: Option<Vec<String>>,
 ) -> Result<ComparisonResult, String> {
     // Tauri's Channel argument is required; decode its wire ID only when supplied.
     let progress = match progress {
@@ -231,6 +243,7 @@ async fn start_comparison(
         true,
         refresh.unwrap_or(false),
         progress,
+        scan_exclusions,
     )
     .await
 }

@@ -194,7 +194,11 @@ impl Copies {
             *active = Some(Arc::new(comparison));
             Ok::<(), String>(())
         })??;
-        Ok(ComparisonResult { id, rows })
+        Ok(ComparisonResult {
+            id,
+            rows,
+            omitted: Vec::new(),
+        })
     }
 
     pub fn refresh_transfer(

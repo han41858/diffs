@@ -27,6 +27,7 @@ export function comparisonStatusLabel(
   status: Exclude<ComparisonStatus, 'pending'>,
 ) {
   if (status === 'structure-and-content') return '구성 및 내용 다름';
+  if (status === 'limited') return '하위 탐색 일부 생략';
   if (status === 'metadata-same' || status === 'metadata-different')
     return `${statusLabels[status]} · 내용 미판정`;
   return statusLabels[status];
@@ -68,6 +69,7 @@ const icons: Record<Exclude<Status, 'structure-and-content'>, ReactNode> = {
   'metadata-different': <path d="M3 2h10v12H3zM6 7h4M6 10h4M10 5l-4 7" />,
   error: <path d="M8 3v6M8 13h.01" />,
   pending: <path d="M3 8h.01M8 8h.01M13 8h.01" />,
+  limited: <path d="M2 3h12v10H2zM5 11l6-6" />,
 };
 
 export default function StatusIcon({ status }: { status: Status }) {

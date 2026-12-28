@@ -7,17 +7,54 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
     path::Path,
-    sync::{mpsc, OnceLock},
+    sync::{mpsc, Arc, OnceLock},
     thread,
 };
 
 const INTERRUPTED: &str = "폴더 탐색 작업이 중단되었습니다.";
+
+/// Explicit root-relative subtree roots, not display globs. Match the spelling
+/// from enumeration; never resolve a user-supplied path through the filesystem.
+#[derive(Clone, Default)]
+pub(crate) struct ScanScope(Arc<BTreeSet<String>>);
+
+impl ScanScope {
+    pub(crate) fn new(paths: Vec<String>) -> Result<Self, String> {
+        if paths.len() > 128
+            || paths.iter().any(|path| {
+                path.len() > 1024
+                    || !path.split('/').all(|part| {
+                        !part.is_empty()
+                            && !part.ends_with('.')
+                            && part.bytes().all(|byte| {
+                                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+                            })
+                    })
+            })
+        {
+            return Err("탐색 제외에는 /로 구분한 정확한 상대 경로를 입력하세요.".into());
+        }
+        Ok(Self(Arc::new(paths.into_iter().collect())))
+    }
+
+    pub(crate) fn is_limited(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    pub(crate) fn excludes(&self, key: &str) -> bool {
+        self.0.contains(key)
+            || key
+                .match_indices('/')
+                .any(|(end, _)| self.0.contains(&key[..end]))
+    }
+}
 
 #[derive(Default)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(super) struct Inventory {
     pub(super) files: BTreeSet<String>,
     pub(super) dirs: BTreeMap<String, DirectoryInfo>,
+    pub(super) omitted: BTreeSet<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -53,6 +90,7 @@ impl Drop for StopOnUnwind<'_> {
 #[derive(Clone)]
 pub(crate) struct ReadRoot {
     pub(crate) path: std::path::PathBuf,
+    pub(crate) scope: ScanScope,
     #[cfg(test)]
     pub(crate) simulated_share: Option<std::sync::Arc<std::sync::Mutex<Option<io::ErrorKind>>>>,
     #[cfg(windows)]
@@ -63,6 +101,7 @@ impl ReadRoot {
     pub(crate) fn discover(path: &Path) -> Result<Self, String> {
         Ok(Self {
             path: path.into(),
+            scope: ScanScope::default(),
             #[cfg(test)]
             simulated_share: None,
             #[cfg(windows)]
@@ -86,10 +125,11 @@ impl ReadRoot {
             self.verify()?;
             return Ok(self);
         }
-        let current = Self::discover(&self.path)?;
+        let mut current = Self::discover(&self.path)?;
         if current.is_share() {
             return Err("비교 폴더가 공유 드라이브로 변경되었습니다. 다시 선택하세요.".into());
         }
+        current.scope = self.scope;
         Ok(current)
     }
 
@@ -134,16 +174,18 @@ pub(super) fn scan_prepared(
         let checkpoint = || control.checkpoint();
         #[cfg(windows)]
         if let Some(share) = &root.share {
-            let inventory = share.scan(&checkpoint, report)?;
+            let inventory = share.scan(&checkpoint, report, &root.scope)?;
             return Ok((
                 Inventory {
                     files: inventory.files.keys().cloned().collect(),
                     dirs: inventory.dirs,
+                    omitted: inventory.omitted,
                 },
                 Some(inventory.files),
             ));
         }
-        scan_root(&root.path, &checkpoint, report).map(|listing| (listing, None))
+        scan_root_scoped(&root.path, &checkpoint, report, &root.scope)
+            .map(|listing| (listing, None))
     })
 }
 
@@ -255,17 +297,27 @@ fn scan_pair<T: Send, C: Fn() -> io::Result<()> + Sync>(
     })
 }
 
+#[cfg(test)]
 fn scan_root(
     root: &Path,
     checkpoint: &impl Fn() -> io::Result<()>,
+    report: Option<&mut Discovery<'_>>,
+) -> Result<Inventory, String> {
+    scan_root_scoped(root, checkpoint, report, &ScanScope::default())
+}
+
+fn scan_root_scoped(
+    root: &Path,
+    checkpoint: &impl Fn() -> io::Result<()>,
     mut report: Option<&mut Discovery<'_>>,
+    scope: &ScanScope,
 ) -> Result<Inventory, String> {
     checkpoint().map_err(|e| e.to_string())?;
     if !directory(root)? {
         return Err("폴더를 선택하세요.".into());
     }
     let mut inventory = Inventory::default();
-    scan(root, root, &mut inventory, checkpoint, &mut report)?;
+    scan(root, root, &mut inventory, checkpoint, &mut report, scope)?;
     Ok(inventory)
 }
 
@@ -275,6 +327,7 @@ fn scan(
     inventory: &mut Inventory,
     checkpoint: &impl Fn() -> io::Result<()>,
     report: &mut Option<&mut Discovery<'_>>,
+    scope: &ScanScope,
 ) -> Result<(), String> {
     // Fail the scan as a whole if directory membership is unknown.
     let fail = |e: io::Error| format!("{}: {e}", dir.display());
@@ -293,6 +346,10 @@ fn scan(
             .to_str()
             .ok_or("UTF-8 경로가 아닙니다.")?;
         let key = relative.replace(std::path::MAIN_SEPARATOR, "/");
+        if scope.excludes(&key) {
+            inventory.omitted.insert(key);
+            continue;
+        }
         let file_type = entry.file_type().map_err(fail)?;
         if file_type.is_dir() {
             let metadata = entry.metadata().map_err(fail)?;
@@ -304,7 +361,7 @@ fn scan(
                     }
                 }
                 inventory.dirs.insert(key, info);
-                scan(root, &path, inventory, checkpoint, report)?;
+                scan(root, &path, inventory, checkpoint, report, scope)?;
                 continue;
             }
         }
@@ -403,6 +460,50 @@ mod tests {
 
     fn serial(roots: [&Path; 2]) -> [Inventory; 2] {
         roots.map(|root| scan_root(root, &|| Ok(()), None).unwrap())
+    }
+
+    #[test]
+    fn explicit_scope_is_literal_and_symmetric() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = fixture(temp.path(), 1, 1);
+        fs::create_dir(paths[0].join("excluded-only-left")).unwrap();
+        fs::write(paths[1].join("excluded-only-left"), b"also outside scope").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let invalid = std::ffi::OsStr::from_bytes(b"invalid-\xff");
+            fs::write(paths[0].join("group-0/nested").join(invalid), b"unvisited").unwrap();
+            assert!(scan_root(&paths[0], &|| Ok(()), None).is_err());
+        }
+        for invalid in ["./nested", "../nested", "**/nested", "a\\b", "a//b"] {
+            assert!(ScanScope::new(vec![invalid.into()]).is_err());
+        }
+        let scope = ScanScope::new(vec![
+            "group-0/nested".into(),
+            "excluded-only-left".into(),
+            "missing".into(),
+            "EMPTY".into(),
+        ])
+        .unwrap();
+        assert!(scope.is_limited());
+        assert!(scope.excludes("group-0/nested/file"));
+        assert!(!scope.excludes("group-0/nested-other"));
+        let roots = paths.map(|path| {
+            let mut root = ReadRoot::discover(&path).unwrap();
+            root.scope = scope.clone();
+            root
+        });
+        let comparison =
+            crate::comparison::Comparison::scan_prepared(roots, &|| Ok(()), None).unwrap();
+        assert_eq!(comparison.omitted, ["excluded-only-left", "group-0/nested"]);
+        let rows = comparison.complete(&|| Ok(())).unwrap();
+        assert!(rows
+            .iter()
+            .any(|row| row.path == "empty" && row.left_dir && row.right_dir));
+        assert!(rows
+            .iter()
+            .any(|row| row.path == "left-only" && row.status == "left"));
+        assert!(rows.iter().all(|row| !scope.excludes(&row.path)));
     }
 
     #[test]

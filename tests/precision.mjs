@@ -700,6 +700,18 @@ export async function testVerdictWork() {
     );
     assert.deepEqual(snapshot(rows).counts, snapshot(rows.slice()).counts);
     const expected = buildTree(rows, order);
+    const limited = buildTree([
+      {
+        path: 'omitted-parent',
+        left_dir: true,
+        right_dir: true,
+        scopeIncomplete: true,
+        status: 'limited',
+      },
+    ])[0];
+    assert.equal(limited.status, 'limited');
+    assert.deepEqual(limited.folderBytes, { left: null, right: null });
+    assert.equal(limited.structureChanged, false);
     assert.deepEqual(tree, expected);
     for (const check of modes) check(expected);
   }

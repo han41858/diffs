@@ -133,10 +133,14 @@ export async function testFolderRefresh(browser) {
                 }
                 case 'start_comparison': {
                   mock.calls.push([args.left, args.right]);
+                  if (args.scanExclusions !== undefined) {
+                    (mock.scopeChanges ??= []).push(args.scanExclusions);
+                  }
                   const id = String(mock.calls.length);
                   return new Promise((resolve, reject) => {
                     mock.pending = {
-                      resolve: (rows) => resolve({ id, rows }),
+                      resolve: (rows, omitted) =>
+                        resolve({ id, rows, omitted }),
                       reject,
                       report: (phase) =>
                         args.progress?.onmessage({ id, ...phase }),

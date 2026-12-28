@@ -129,6 +129,12 @@ Windows에서는 창을 최소화하거나 다른 앱을 사용 중에도 작업
 - `npm test`로 Rust 비교·전송 엔진을 검증합니다. 데스크톱 라이브러리는 필요하지 않습니다. 브라우저 검사는 합성 파일과 순서를 제어한 모의 응답을 사용하며, 대규모 목록 성능이나 Finder·WKWebView 실환경 검사를 대신하지 않습니다. 비교 세션 계약은 [개발 명세](docs/development-spec.md#판정과-표시)를 참고하세요.
 - `npm run build`로 TypeScript를 검사하고 웹 자산을 빌드합니다.
 - `npm run dev -- --strictPort`로 5173 포트에 서버를 띄운 뒤 별도 터미널에서 `npm run test:browser`를 실행합니다. Chromium 경로가 `/usr/bin/chromium`과 다르면 `CHROMIUM`에 실행 파일 경로를 지정합니다.
+
+### 데스크톱 폴더 탐색 범위
+
+기본값은 전체 탐색입니다. **폴더 탐색 범위**에 `.git`, `node_modules`, `app/dist`처럼 양쪽 비교 루트 기준의 경로를 한 줄에 하나씩 넣으면 그 경로와 하위 항목을 열지 않습니다. 대소문자를 구분하며, 같은 위치의 파일도 범위에서 제외합니다. 와일드카드는 여기에 입력하지 않고 기존 Include/Exclude에 사용하세요. 범위를 비운 뒤 적용하면 전체를 다시 탐색합니다.
+
+제한 비교의 건수와 진행률은 확인한 범위만 나타냅니다. 하위 탐색을 생략한 폴더의 전체 크기는 표시하지 않으며, 파일 작업이 필요하면 전체 탐색으로 돌아가세요. 설정은 앱을 다시 실행하면 초기화됩니다. 브라우저에서는 운영체제의 열거 범위를 제한할 수 없습니다. 합성 공유 트리 시험은 실제 Windows SMB 접속·권한·연결 시험을 대체하지 않습니다.
 - `node --test tests/*.test.mjs`로 폴더 트리와 후보 포맷 회귀 검사를 실행합니다. Rust 포맷 테스트에는 `rustfmt`가 필요합니다(`rustup component add rustfmt`). `node --test .github/scripts/preview.test.mjs`로 프리뷰 대상과 리뷰 대기 동작을 검증합니다. `node tests/ci.mjs`로 워크플로, 룰셋, 문서의 일치를 확인합니다.
 - `npm run format`과 `cargo fmt --manifest-path src-tauri/Cargo.toml`로 코드를 정리합니다. `npm run format:check`로 Prettier 위반을 확인합니다.
 

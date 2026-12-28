@@ -50,6 +50,8 @@ pub struct CompareRequest {
 pub struct ComparisonResult {
     pub id: String,
     pub rows: Vec<Row>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub omitted: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -230,6 +232,9 @@ impl CompareSessions {
                 snapshot.rows[index].clone()
             }
         };
+        if snapshot.roots.iter().any(|root| root.scope.excludes(path)) {
+            return Err("탐색 범위 밖의 경로입니다.".into());
+        }
         if row.status != "pending" {
             return Err("정밀 비교 대기 파일이 아닙니다.".into());
         }
@@ -281,6 +286,7 @@ fn checkpoint(cancelled: &AtomicBool) -> io::Result<()> {
 pub(crate) struct Comparison {
     roots: [ReadRoot; 2],
     pub(crate) rows: Vec<Row>,
+    pub(crate) omitted: Vec<String>,
 }
 
 impl Comparison {
@@ -298,8 +304,12 @@ impl Comparison {
         checkpoint: &(impl Fn() -> io::Result<()> + Sync),
         progress: Option<&mut ProgressReport<'_>>,
     ) -> Result<Self, String> {
-        let rows = metadata_rows(&roots, checkpoint, progress)?;
-        Ok(Self { roots, rows })
+        let (rows, omitted) = metadata_rows(&roots, checkpoint, progress)?;
+        Ok(Self {
+            roots,
+            rows,
+            omitted,
+        })
     }
 
     pub(crate) fn complete(
