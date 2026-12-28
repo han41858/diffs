@@ -87,7 +87,7 @@ export function textTarget(source: Source, key: string) {
   return { root: source.path, key: key || null };
 }
 
-export async function read(
+export async function readText(
   source: Source,
   key: string,
   requestId: string,
@@ -98,6 +98,7 @@ export async function read(
   readOnly?: boolean;
   large?: boolean;
 }> {
+  signal.throwIfAborted();
   if (!source.files) {
     const snapshot = await invoke<TextSnapshot>('read_text', {
       requestId,
@@ -112,7 +113,7 @@ export async function read(
       : { value: snapshot.value, snapshot };
   }
   const file = source.files.get(key);
-  if (!file) throw Error('양쪽 파일이 필요합니다.');
+  if (!file) throw Error('선택한 텍스트 파일을 찾을 수 없습니다.');
   if (file.size > 8 * 1024 * 1024)
     throw Error('텍스트는 파일당 8 MiB까지 비교할 수 있습니다.');
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -131,24 +132,32 @@ export async function read(
       throw Error('UTF-8로 읽을 수 없습니다.');
     }
   }
-  return { value: parts.join(''), large };
+  return { value: parts.join(''), large, readOnly: true };
 }
 
 export async function readImage(
   source: Source,
   key: string,
+  signal: AbortSignal,
 ): Promise<ArrayBuffer> {
+  signal.throwIfAborted();
   const limit = 16 * 1024 * 1024;
   const tooLarge = '이미지는 파일당 16 MiB까지 열 수 있습니다.';
+  let bytes: ArrayBuffer;
   if (!source.files) {
-    return source.folder
-      ? invoke('read_image', { root: source.path, key })
-      : invoke('read_image_file', { path: source.path, pin: source.pin });
+    bytes = source.folder
+      ? await invoke<ArrayBuffer>('read_image', { root: source.path, key })
+      : await invoke<ArrayBuffer>('read_image_file', {
+          path: source.path,
+          pin: source.pin,
+        });
+  } else {
+    const file = source.files.get(key);
+    if (!file) throw Error('선택한 이미지 파일을 찾을 수 없습니다.');
+    if (file.size > limit) throw Error(tooLarge);
+    bytes = await file.arrayBuffer();
   }
-  const file = source.files.get(key);
-  if (!file) throw Error('선택한 이미지 파일을 찾을 수 없습니다.');
-  if (file.size > limit) throw Error(tooLarge);
-  const bytes = await file.arrayBuffer();
+  signal.throwIfAborted();
   if (bytes.byteLength > limit) throw Error(tooLarge);
   return bytes;
 }

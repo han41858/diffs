@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import type { FileSides, FileViewer } from './file-viewer';
 import { readImage, type Source } from './files';
 import { inspectImage } from './image-format';
 import {
@@ -9,53 +10,68 @@ import {
   type Size,
 } from './image-diff';
 
-function useImage(source: Source | null, path: string) {
-  const [result, setResult] = useState<{
-    image?: HTMLImageElement;
-    error?: string;
-  }>({});
-  useEffect(() => {
-    setResult({});
-    if (!source) return;
-    const input = source;
-    let active = true;
-    let url: string | undefined;
-    async function load() {
-      try {
-        const bytes = await readImage(input, path);
-        if (!active) return;
-        const { type, width, height } = inspectImage(bytes, path || input.path);
-        url = URL.createObjectURL(new Blob([bytes], { type }));
-        const image = new Image();
-        image.src = url;
-        try {
-          await image.decode();
-        } catch {
-          throw Error('이미지를 디코딩할 수 없습니다. 손상 여부를 확인하세요.');
-        }
-        if (!active) return;
-        const w = image.naturalWidth;
-        const h = image.naturalHeight;
-        const rotated = type === 'image/jpeg' && w === height && h === width;
-        if (!rotated && (w !== width || h !== height)) {
-          throw Error('원본 해상도로 이미지를 디코딩할 수 없습니다.');
-        }
-        setResult({ image });
-      } catch (e) {
-        if (url) URL.revokeObjectURL(url);
-        if (active) {
-          setResult({ error: e instanceof Error ? e.message : String(e) });
-        }
-      }
+type ImagePane = { image?: HTMLImageElement; error?: string };
+
+async function openImage(
+  source: Source | null,
+  path: string,
+  signal: AbortSignal,
+): Promise<ImagePane> {
+  if (!source) return {};
+  let url: string | undefined;
+  const release = () => {
+    if (url !== undefined) URL.revokeObjectURL(url);
+    url = undefined;
+  };
+  try {
+    const bytes = await readImage(source, path, signal);
+    signal.throwIfAborted();
+    const { type, width, height } = inspectImage(bytes, path || source.path);
+    url = URL.createObjectURL(new Blob([bytes], { type }));
+    signal.addEventListener('abort', release, { once: true });
+    const image = new Image();
+    image.src = url;
+    try {
+      await image.decode();
+    } catch {
+      throw Error('이미지를 디코딩할 수 없습니다. 손상 여부를 확인하세요.');
     }
-    void load();
-    return () => {
-      active = false;
-      if (url) URL.revokeObjectURL(url);
-    };
-  }, [source, path]);
-  return result;
+    signal.throwIfAborted();
+    const w = image.naturalWidth;
+    const h = image.naturalHeight;
+    const rotated = type === 'image/jpeg' && w === height && h === width;
+    if (!rotated && (w !== width || h !== height)) {
+      throw Error('원본 해상도로 이미지를 디코딩할 수 없습니다.');
+    }
+    return { image };
+  } catch (error) {
+    signal.removeEventListener('abort', release);
+    release();
+    signal.throwIfAborted();
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
 }
+
+export const imageViewer: FileViewer = {
+  label: '이미지',
+  async open({ sources, path, signal }) {
+    const images = await Promise.all([
+      openImage(sources[0], path, signal),
+      openImage(sources[1], path, signal),
+    ]);
+    signal.throwIfAborted();
+    return function OpenImages({ swapped }) {
+      return (
+        <ImageView
+          path={path}
+          sources={sources}
+          images={images}
+          swapped={swapped}
+        />
+      );
+    };
+  },
+};
 
 function useDiff(left?: HTMLImageElement, right?: HTMLImageElement) {
   const [result, setResult] = useState<{ diff?: ImageDiff; error?: string }>(
@@ -185,17 +201,18 @@ function Preview({
   );
 }
 
-export default function ImageView({
+function ImageView({
   path,
   sources,
+  images,
   swapped,
 }: {
   path: string;
-  sources: [Source | null, Source | null];
+  sources: FileSides;
+  images: [ImagePane, ImagePane];
   swapped: boolean;
 }) {
-  const left = useImage(sources[0], path);
-  const right = useImage(sources[1], path);
+  const [left, right] = images;
   // The overlap mask is symmetric; only the pane order needs to change.
   const { diff, error } = useDiff(left.image, right.image);
   const panes = [
@@ -251,9 +268,7 @@ export default function ImageView({
                   frame={frame}
                   diff={highlight ? diff : undefined}
                 />
-              ) : (
-                <p role="status">이미지 읽는 중…</p>
-              )}
+              ) : null}
             </section>
           );
         })}
