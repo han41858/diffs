@@ -130,6 +130,7 @@ async function testSyncPreview(browser) {
           switch (command) {
             case 'plugin:event|listen':
               return args.handler;
+            case 'show_transfer_taskbar':
             case 'plugin:event|unlisten':
               return;
             case 'choose_source':
@@ -173,7 +174,7 @@ async function testSyncPreview(browser) {
     });
     const row = (path) =>
       dialog.getByRole('row').filter({
-        has: dialog.getByText(path, { exact: true }),
+        has: page.getByText(path, { exact: true }),
       });
     const contents = (path) => row(path).textContent();
     await preview.click();
@@ -217,9 +218,10 @@ async function testSyncPreview(browser) {
     });
     await mode.selectOption('mirror-left');
     assert.equal(await deletion.isChecked(), false);
-    await deletion.check();
+    await deletion.click();
     await dialog.getByText(/로컬 휴지통 지원을 확인할 수 없습니다/).waitFor();
     assert.equal(await deletion.isDisabled(), true);
+    assert.equal(await deletion.isChecked(), false);
     assert.match(await contents('left-only'), /건너뜀/);
     await dialog.getByRole('button', { name: '닫기', exact: true }).click();
     assert.deepEqual(await page.evaluate(() => window.syncMock.unexpected), []);
