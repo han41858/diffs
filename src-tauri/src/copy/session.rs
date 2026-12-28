@@ -409,6 +409,10 @@ impl Copies {
             return Err("비교 세션에는 로컬 폴더만 사용할 수 있습니다.".into());
         }
         crate::validate_folder_path(path)?;
+        #[cfg(unix)]
+        if !super::platform::local_session_folder(path).map_err(super::describe_error)? {
+            return Err("비교 세션에는 로컬 폴더만 사용할 수 있습니다.".into());
+        }
         Ok(root)
     }
 
