@@ -337,7 +337,8 @@ export async function testStructureFilter(page, respond, file, dir, roots) {
     .filter({ hasText: '잘못된 glob 패턴' })
     .waitFor();
   assert.deepEqual(await paths(), []);
-  await setGlob(page, 'Include', 'both/**\n \n');
+  const withBlankLines = 'both/**\n \n';
+  await setGlob(page, 'Include', withBlankLines);
   assert.deepEqual(await paths(), ['both', 'both/only.ts']);
   await setGlob(page, 'Exclude', '**/only.ts');
   assert.deepEqual(await paths(), []);
@@ -368,7 +369,7 @@ export async function testStructureFilter(page, respond, file, dir, roots) {
   await assertStatusIcon(status);
   assert.deepEqual(await paths(), ['both']);
   assert.equal(await row('both').getAttribute('aria-expanded'), 'false');
-  await assertGlob(page, 'Include', 'both/**');
+  await assertGlob(page, 'Include', withBlankLines);
   await status.click();
   const item = page.getByRole('menuitemradio', { name: structure });
   assert.equal(await item.getAttribute('aria-checked'), 'true');
