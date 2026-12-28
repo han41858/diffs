@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { native, type TextSnapshot } from './files';
 import { editor } from 'monaco-editor/esm/vs/editor/editor.api.js';
+import { CommonFindController } from 'monaco-editor/esm/vs/editor/contrib/find/browser/findController.js';
 import 'monaco-editor/esm/vs/base/browser/ui/codicons/codicon/codicon.css';
 import Worker from 'monaco-editor/esm/vs/editor/editor.worker.js?worker';
 import {
@@ -64,15 +65,20 @@ const ignoreOptions = [
   ['blankLines', '빈 줄 무시'],
   ['letterCase', '대소문자 무시'],
 ] as const;
+function findState(pane: editor.IStandaloneCodeEditor) {
+  return CommonFindController.get(pane)?.getState();
+}
 
 export default function Text({
   files,
   swapped,
   reportDirty,
+  back,
   saveFile,
 }: {
   files: [TextFile, TextFile];
   swapped: boolean;
+  back: () => void;
   reportDirty: (dirty: boolean) => void;
   saveFile: (
     side: TextSide,
@@ -84,6 +90,8 @@ export default function Text({
   const diff = useRef<editor.IStandaloneDiffEditor | null>(null);
   const drafts = useRef<[Draft, Draft] | null>(null);
   const focused = useRef<TextSide | null>(null);
+  const [activeSide, setActiveSide] = useState<TextSide | null>(null);
+  const [searching, setSearching] = useState(false);
   const writing = useRef(false);
   const [saving, setSaving] = useState<TextSide | null>(null);
   const [dirty, setDirty] = useState<[boolean, boolean]>([false, false]);
@@ -128,6 +136,27 @@ export default function Text({
         : projected
           ? '옵션 적용 후 동일'
           : '텍스트 동일';
+  const searchSide = activeSide ?? rightSide;
+
+  function activePane() {
+    const view = diff.current;
+    if (!view) return;
+    const original = view.getOriginalEditor();
+    const side = focused.current;
+    return side === leftSide ? original : view.getModifiedEditor();
+  }
+
+  function openFind(replace: boolean) {
+    const pane = activePane();
+    if (!pane) return;
+    const side = focused.current ?? rightSide;
+    if (replace && (projected || !native || files[side].readOnly)) return;
+    if (!pane.hasWidgetFocus()) pane.focus();
+    const action = replace
+      ? 'editor.action.startFindReplaceAction'
+      : 'actions.find';
+    void pane.getAction(action)?.run();
+  }
 
   function updateDirty(pair: [Draft, Draft]) {
     const next: [boolean, boolean] = [
@@ -161,13 +190,14 @@ export default function Text({
     const pair: [Draft, Draft] = [createDraft(files[0]), createDraft(files[1])];
     drafts.current = pair;
     focused.current = null;
+    setActiveSide(null);
+    setSearching(false);
     setError('');
     setMessage('');
     updateDirty(pair);
     for (const draft of pair) {
       draft.model.onDidChangeContent(() => updateDirty(pair));
     }
-
     return () => {
       diff.current = null;
       drafts.current = null;
@@ -207,6 +237,20 @@ export default function Text({
           model.dispose();
         },
       };
+    }
+    setSearching(false);
+    // Find controllers belong to the panes, not to the drafts being swapped.
+    for (const pane of [view.getOriginalEditor(), view.getModifiedEditor()]) {
+      findState(pane)?.change(
+        {
+          isRevealed: false,
+          isReplaceRevealed: false,
+          searchString: '',
+          replaceString: '',
+          searchScope: null,
+        },
+        false,
+      );
     }
     const previews = projected
       ? {
@@ -249,11 +293,43 @@ export default function Text({
       ).length;
       setBlockIndex(Math.max(0, index - 1));
     };
-    const subscriptions = [
-      modifiedPane.onDidChangeCursorPosition(update),
-      originalPane.onDidFocusEditorText(() => (focused.current = leftSide)),
-      modifiedPane.onDidFocusEditorText(() => (focused.current = rightSide)),
-    ];
+    const panes = [view.getOriginalEditor(), view.getModifiedEditor()];
+    function activate(pane: editor.IStandaloneCodeEditor) {
+      const model = pane.getModel();
+      if (!model) return;
+      const side = pane === originalPane ? leftSide : rightSide;
+      focused.current = side;
+      setActiveSide(side);
+      for (const other of panes) {
+        if (other === pane) continue;
+        const state = findState(other);
+        if (!state?.isRevealed) continue;
+        // Monaco can restore focus to the old pane when hiding a focused find input.
+        state.change({ isRevealed: false }, false);
+        if (other.hasWidgetFocus()) pane.focus();
+      }
+    }
+    const searchListeners = panes.flatMap((pane) => {
+      const state = findState(pane);
+      return [
+        pane.onDidFocusEditorText(() => activate(pane)),
+        pane.onMouseDown(({ event, target }) => {
+          if (
+            event.leftButton &&
+            (target.type === editor.MouseTargetType.CONTENT_TEXT ||
+              target.type === editor.MouseTargetType.CONTENT_EMPTY)
+          ) {
+            activate(pane);
+          }
+        }),
+        state?.onFindReplaceStateChange(({ isRevealed }) => {
+          if (!isRevealed) return;
+          if (state.isRevealed) activate(pane);
+          setSearching(panes.some((item) => findState(item)?.isRevealed));
+        }),
+      ];
+    });
+    const subscriptions = [modifiedPane.onDidChangeCursorPosition(update)];
     const stop = observeDiffBlocks(
       view,
       viewModel,
@@ -276,6 +352,7 @@ export default function Text({
     );
     return () => {
       stop();
+      for (const listener of searchListeners) listener?.dispose();
       for (const subscription of subscriptions) subscription.dispose();
       if (diff.current === view) {
         if (!projected)
@@ -322,6 +399,51 @@ export default function Text({
   }
 
   useEffect(() => {
+    const mac = navigator.platform.startsWith('Mac');
+    function onSearchKey(event: KeyboardEvent) {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        document.querySelector('dialog[open]')
+      )
+        return;
+      if (event.key === 'Escape') {
+        const pane = activePane();
+        if (!pane || event.repeat) return;
+        const state = findState(pane);
+        if (!state?.isRevealed) {
+          // Monaco otherwise consumes Escape to collapse the last search match.
+          if (pane.hasTextFocus()) {
+            event.preventDefault();
+            event.stopPropagation();
+            back();
+          }
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        state.change({ isRevealed: false }, false);
+        pane.focus();
+        return;
+      }
+
+      const primary = mac
+        ? event.metaKey && !event.ctrlKey
+        : event.ctrlKey && !event.metaKey;
+      const find = event.code === 'KeyF' && !event.altKey;
+      const replace = mac
+        ? event.code === 'KeyF' && event.altKey
+        : event.code === 'KeyH' && !event.altKey;
+      if (!primary || event.shiftKey || (!find && !replace)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) openFind(replace);
+    }
+    window.addEventListener('keydown', onSearchKey, true);
+    return () => window.removeEventListener('keydown', onSearchKey, true);
+  });
+
+  useEffect(() => {
     if (!native) return;
     const mac = navigator.platform.startsWith('Mac');
     function onSave(event: KeyboardEvent) {
@@ -355,6 +477,23 @@ export default function Text({
     <>
       <div className="tools">
         <strong>Text Compare</strong>
+        <span role="status" aria-label="검색 대상">
+          검색 대상: {searchSide === leftSide ? '왼쪽' : '오른쪽'}
+        </span>
+        <button
+          type="button"
+          aria-expanded={searching}
+          onClick={() => openFind(false)}
+        >
+          찾기
+        </button>
+        <button
+          type="button"
+          disabled={projected || !native || files[searchSide].readOnly}
+          onClick={() => openFind(true)}
+        >
+          바꾸기
+        </button>
         <span className="spacer" />
         <span>{position}</span>
         <button onClick={() => diff.current?.goToDiff('previous')}>
