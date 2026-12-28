@@ -60,12 +60,18 @@ async fn available_space(path: PathBuf) -> Result<u64, String> {
     .map_err(|e| e.to_string())?
 }
 
-// Both sides share a request ID. A delayed cancel cannot affect a newer pair.
-static CANCELLED_TEXT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+// Each text or Hex request has its own ID, including a fallback for the same pair.
+static CANCELLED_READS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn read_cancelled(request_id: &str) -> bool {
+    CANCELLED_READS
+        .lock()
+        .map_or(true, |ids| ids.iter().any(|id| id == request_id))
+}
 
 #[tauri::command]
 fn cancel_text_read(request_id: String) {
-    if let Ok(mut ids) = CANCELLED_TEXT.lock() {
+    if let Ok(mut ids) = CANCELLED_READS.lock() {
         if ids.len() >= 32 {
             ids.remove(0);
         }
@@ -101,11 +107,7 @@ async fn read_text(
     selections: tauri::State<'_, SelectedFiles>,
     _state: tauri::State<'_, Copies>,
 ) -> Result<Snapshot, String> {
-    let cancelled = move || {
-        CANCELLED_TEXT
-            .lock()
-            .map_or(true, |ids| ids.contains(&request_id))
-    };
+    let cancelled = move || read_cancelled(&request_id);
     let selections = selections.inner().clone();
     #[cfg(windows)]
     let copies = _state.inner().clone();
@@ -124,6 +126,40 @@ async fn read_text(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn read_binary(
+    request_id: String,
+    root: PathBuf,
+    key: Option<String>,
+    pin: Option<String>,
+    selections: tauri::State<'_, SelectedFiles>,
+    _state: tauri::State<'_, Copies>,
+) -> Result<tauri::ipc::Response, String> {
+    let selections = selections.inner().clone();
+    #[cfg(windows)]
+    let copies = _state.inner().clone();
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        let cancelled = || read_cancelled(&request_id);
+        if cancelled() {
+            return Err("Hex 읽기를 취소했습니다.".into());
+        }
+        #[cfg(windows)]
+        if let (Some(key), None) = (key.as_deref(), pin.as_ref()) {
+            let detail = copies
+                .lock()
+                .map_err(|_| "폴더 비교 상태를 읽을 수 없습니다.")?
+                .share_detail(&root, key)?;
+            if let Some(detail) = detail {
+                return detail.binary(&cancelled);
+            }
+        }
+        selections.read_binary(&root, key.as_deref(), pin.as_deref(), &cancelled)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]
@@ -623,6 +659,7 @@ fn main() {
             available_space,
             sync_trash_available,
             read_text,
+            read_binary,
             cancel_text_read,
             save_text,
             approve_exit,

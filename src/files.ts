@@ -87,6 +87,33 @@ export function textTarget(source: Source, key: string) {
   return { root: source.path, key: key || null };
 }
 
+export class BinaryTextError extends Error {}
+const nulText = '바이너리 파일은 열 수 없습니다.';
+const invalidUtf8 = 'UTF-8로 읽을 수 없습니다.';
+
+export async function withReadRequest<T>(
+  signal: AbortSignal,
+  read: (requestId: string) => Promise<T>,
+): Promise<T> {
+  signal.throwIfAborted();
+  const requestId = native ? crypto.randomUUID() : '';
+  const cancel = () => {
+    if (native) void invoke('cancel_text_read', { requestId }).catch(() => {});
+  };
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    const result = await read(requestId);
+    signal.throwIfAborted();
+    return result;
+  } catch (error) {
+    // On failure the other side may still be reading with the same ID.
+    if (!signal.aborted) cancel();
+    throw error;
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
 export async function readText(
   source: Source,
   key: string,
@@ -100,11 +127,20 @@ export async function readText(
 }> {
   signal.throwIfAborted();
   if (!source.files) {
-    const snapshot = await invoke<TextSnapshot>('read_text', {
-      requestId,
-      ...textTarget(source, key),
-      pin: source.pin,
-    });
+    let snapshot: TextSnapshot;
+    try {
+      snapshot = await invoke<TextSnapshot>('read_text', {
+        requestId,
+        ...textTarget(source, key),
+        pin: source.pin,
+      });
+    } catch (error) {
+      // Only the native text-format rejections allow reopening as bytes.
+      const message = error instanceof Error ? error.message : error;
+      if (message === nulText || message === invalidUtf8)
+        throw new BinaryTextError(message);
+      throw error;
+    }
     signal.throwIfAborted();
     if (snapshot.large)
       return { value: snapshot.value, large: true, readOnly: true };
@@ -125,14 +161,45 @@ export async function readText(
     const part = large ? file.slice(i, i + chunk) : file;
     const bytes = new Uint8Array(await part.arrayBuffer());
     signal.throwIfAborted();
-    if (bytes.includes(0)) throw Error('바이너리 파일은 열 수 없습니다.');
+    if (bytes.includes(0)) throw new BinaryTextError(nulText);
     try {
       parts.push(decoder.decode(bytes, { stream: i + chunk < file.size }));
     } catch {
-      throw Error('UTF-8로 읽을 수 없습니다.');
+      throw new BinaryTextError(invalidUtf8);
     }
   }
   return { value: parts.join(''), large, readOnly: true };
+}
+
+export async function readBinary(
+  source: Source,
+  key: string,
+  requestId: string,
+  signal: AbortSignal,
+): Promise<Uint8Array> {
+  signal.throwIfAborted();
+  const limit = 1024 * 1024;
+  const tooLarge =
+    'Hex 비교는 파일당 1 MiB까지 읽을 수 있습니다. 비교하지 않았습니다.';
+  const incomplete = 'Hex 파일을 끝까지 읽지 못했습니다.';
+  let buffer: ArrayBuffer;
+  if (source.files) {
+    const file = source.files.get(key);
+    if (!file) throw Error('선택한 Hex 파일을 찾을 수 없습니다.');
+    if (file.size > limit) throw Error(tooLarge);
+    buffer = await file.arrayBuffer();
+    if (buffer.byteLength !== file.size) throw Error(incomplete);
+  } else {
+    buffer = await invoke<ArrayBuffer>('read_binary', {
+      requestId,
+      ...textTarget(source, key),
+      pin: source.pin,
+    });
+  }
+  signal.throwIfAborted();
+  if (!(buffer instanceof ArrayBuffer)) throw Error(incomplete);
+  if (buffer.byteLength > limit) throw Error(tooLarge);
+  return new Uint8Array(buffer);
 }
 
 export async function readImage(

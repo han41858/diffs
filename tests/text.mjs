@@ -1346,13 +1346,17 @@ export async function testFileDrops({
     await returnHome();
   }
 
-  await writeFile(join(dir, 'unsupported.GIF'), 'GIF89a');
-  await choose(0, 'unsupported.GIF', false);
-  await page
-    .getByRole('alert')
-    .filter({ hasText: '지원하지 않는 파일 형식' })
+  await writeFile(join(dir, 'bytes.GIF'), 'GIF89a');
+  await choose(0, 'bytes.GIF', false);
+  await page.getByRole('button', { name: '단독 열기', exact: true }).click();
+  const hex = page.getByRole('region', { name: '바이너리 Hex 비교' });
+  await hex.getByText(/한쪽 파일만 있음/).waitFor();
+  await hex
+    .locator('.hex-chars')
+    .filter({ hasText: /^GIF89a\s*$/ })
     .waitFor();
   assert.equal(await page.locator('.monaco-editor').count(), 0);
+  await returnHome();
   await writeFile(join(dir, 'empty.txt'), '');
   await choose(0, 'empty.txt', false);
   await page.getByRole('button', { name: '단독 열기', exact: true }).click();
