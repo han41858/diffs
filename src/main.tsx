@@ -86,7 +86,19 @@ import {
 } from './tree';
 import { FolderProjection } from './visible-folder-rows';
 import {
+  addSession,
+  loadSessions,
+  removeSession,
+  renameSession,
+  sessionNameLimit,
+  sessionSnapshot,
+  validateSessionPaths,
+  validScanScope,
+  type ComparisonSession,
+} from './comparison-sessions';
+import {
   defaultSettings,
+  isShareSource,
   loadRecent,
   recentKey,
   remember,
@@ -1674,6 +1686,14 @@ function App() {
   const [initialRecent] = useState(loadRecent);
   const [recent, setRecent] = useState(initialRecent.items);
   const [recentWarning, setRecentWarning] = useState(initialRecent.warning);
+  const sessionDialog = useRef<HTMLDialogElement>(null);
+  const sessionLock = useRef(false);
+  const [sessionBusy, setSessionBusy] = useState(false);
+  const [sessions, setSessions] = useState<ComparisonSession[] | null>(null);
+  const [sessionName, setSessionName] = useState('');
+  const [sessionSelection, selectSession] = useState('');
+  const [sessionError, setSessionError] = useState('');
+  const [deletingSession, setDeletingSession] = useState(false);
   const [rows, setRows] = useState<Row[] | null>(null);
   const [failedPaths, setFailedPaths] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -1774,6 +1794,7 @@ function App() {
       pathLock.current ||
       patchLock.current !== null ||
       prepareLock.current ||
+      sessionLock.current ||
       leaveDialog.current?.open
     )
       return;
@@ -1812,6 +1833,7 @@ function App() {
   }, [requestLeave]);
   const setSide = useCallback(
     (i: number, s: Source | null) => {
+      if (sessionDialog.current?.open) return;
       requestLeave(() => {
         setPicker(-1);
         fail('');
@@ -1843,7 +1865,7 @@ function App() {
 
   const applyDrop = useCallback(
     (i: number, [first, second]: Source[]) => {
-      if (transferLock.current) return;
+      if (transferLock.current || sessionDialog.current?.open) return;
       if (!first) throw Error('놓은 항목을 확인할 수 없습니다.');
       if (!second) return setSide(i, first);
       const error = pairError(first, second);
@@ -2039,6 +2061,7 @@ function App() {
     refresh?: FolderRefresh & { swapped: boolean },
     replacementSide?: 0 | 1,
     scopeChange?: string[],
+    session?: ComparisonSession,
   ) {
     const isPatch = refresh?.transferId !== undefined;
     const recoveryBaseline = refresh?.recoveryBaseline;
@@ -2068,7 +2091,7 @@ function App() {
       (a.share || b.share || scanScope.length || scopeChange !== undefined),
     );
     const initial =
-      a.folder && !path && !replacing && (!refresh || pinnedRefresh)
+      a.folder && !path && !replacing && !session && (!refresh || pinnedRefresh)
         ? new AbortController()
         : null;
     if (initial) {
@@ -2081,12 +2104,12 @@ function App() {
       patchLock.current = id;
       updatePrecisionGate();
       if (recoveryBaseline || refresh?.uncertain) stopPrecision();
-    } else if (a.folder && !path && !replacing) {
+    } else if (a.folder && !path && !replacing && !session) {
       stopPrecision();
     }
     setPending(refresh ? 'refresh' : 'compare');
-    // Keep an existing alert in place while refreshing the list.
-    if (!refresh) fail('');
+    // Keep existing feedback until a staged comparison is installed.
+    if (!refresh && !session) fail('');
     try {
       if (a.folder && !path) {
         if (refresh?.transferId !== undefined) {
@@ -2110,6 +2133,16 @@ function App() {
         const reverse = !!refresh?.swapped;
         const [left, right] = reverse ? [b, a] : [a, b];
         const result = await (async () => {
+          if (session)
+            return invoke<Awaited<ReturnType<typeof startComparison>>>(
+              'start_comparison',
+              {
+                left: left.path,
+                right: right.path,
+                scanExclusions: session.scope,
+                session: true,
+              },
+            );
           if (recoveryBaseline)
             return invoke<Awaited<ReturnType<typeof startComparison>>>(
               'recover_transfer_comparison',
@@ -2206,7 +2239,25 @@ function App() {
           cancelComparison(result.id);
           return;
         }
-        if (replacing) {
+        if (session) {
+          stopPrecision();
+          setInput({
+            pair: [a, b],
+            initialSettings: session.settings,
+            installed: true,
+          });
+          configure(session.settings);
+          setSort(session.sort ?? undefined);
+          setSwapped(session.swapped);
+          setScanScope(session.scope);
+          setAutomaticPaused(false);
+          setText(null);
+          setImage(null);
+          setKey('');
+          setInitialProgress(null);
+          setListingRevision((value) => value + 1);
+          fail('');
+        } else if (replacing) {
           stopPrecision();
           setInput((old) => ({ ...old, pair: [a, b], installed: true }));
           configure((old) => ({ ...old, lastFile: '' }));
@@ -2304,7 +2355,7 @@ function App() {
       }
     } catch (e) {
       if (id === generation.current) {
-        if (recoveryBaseline) throw e;
+        if (recoveryBaseline || session) throw e;
         if (isPatch) stopPrecision();
         fail(String(e));
       }
@@ -2323,6 +2374,87 @@ function App() {
       }
     }
   }
+  const selectedSession = sessions?.find(
+    ({ name }) => name === sessionSelection,
+  );
+  const canSaveSession = Boolean(
+    rows &&
+    !detail &&
+    pair.every((source) => source?.folder && !isShareSource(source)),
+  );
+
+  function openSessionDialog() {
+    if (busy || mutationLocked() || pathLock.current || saveLock.current)
+      return;
+    setSessionError('');
+    selectSession('');
+    setSessionName('');
+    setDeletingSession(false);
+    try {
+      setSessions(loadSessions());
+    } catch (error) {
+      setSessions(null);
+      setSessionError(error instanceof Error ? error.message : String(error));
+    }
+    sessionDialog.current?.showModal();
+  }
+
+  async function sessionOperation(action: () => void | Promise<void>) {
+    if (
+      sessionLock.current ||
+      mutationLocked() ||
+      pathLock.current ||
+      saveLock.current
+    )
+      return;
+    sessionLock.current = true;
+    setSessionBusy(true);
+    setSessionError('');
+    try {
+      await action();
+    } catch (error) {
+      setSessionError(error instanceof Error ? error.message : String(error));
+    } finally {
+      sessionLock.current = false;
+      setSessionBusy(false);
+    }
+  }
+
+  function saveSession() {
+    const [left, right] = pair;
+    if (!sessions || !canSaveSession || !left || !right || busy) return;
+    void sessionOperation(async () => {
+      const entry = sessionSnapshot({
+        name: sessionName,
+        paths: [left.path, right.path],
+        settings,
+        swapped,
+        sort: sort ?? null,
+        scope: scanScope,
+      });
+      await validateSessionPaths(entry.paths);
+      setSessions(addSession(entry));
+      selectSession(entry.name);
+      setSessionName(entry.name);
+    });
+  }
+
+  function resumeSession(entry: ComparisonSession) {
+    if (busy || sessionLock.current) return;
+    requestLeave(() => {
+      void sessionOperation(async () => {
+        const [left, right] = await validateSessionPaths(entry.paths);
+        selectionRevision.current++;
+        if (
+          await run(left, right, '', undefined, undefined, undefined, entry)
+        ) {
+          setPicker(-1);
+          sessionDialog.current?.close();
+        }
+      });
+    });
+  }
+
   async function changeFolder(index: number, path: string) {
     if (
       !native ||
@@ -2539,6 +2671,142 @@ function App() {
         )}
         Diffs
         <span className="spacer" />
+        {native && (
+          <>
+            <button
+              type="button"
+              disabled={
+                busy || preparing || transferring || savingText || pathChanging
+              }
+              onClick={openSessionDialog}
+            >
+              비교 세션
+            </button>
+            <dialog
+              ref={sessionDialog}
+              className="session-dialog"
+              aria-labelledby="comparison-session-title"
+              onCancel={(event) => {
+                if (sessionLock.current) event.preventDefault();
+              }}
+            >
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  saveSession();
+                }}
+              >
+                <h2 id="comparison-session-title">비교 세션</h2>
+                <label>
+                  저장된 세션
+                  <select
+                    value={sessionSelection}
+                    disabled={sessionBusy || !sessions?.length}
+                    onChange={(event) => {
+                      const name = event.target.value;
+                      selectSession(name);
+                      setSessionName(name);
+                      setSessionError('');
+                      setDeletingSession(false);
+                    }}
+                  >
+                    <option value="">
+                      {sessions?.length ? '세션 선택' : '저장된 세션 없음'}
+                    </option>
+                    {sessions?.map(({ name }) => (
+                      <option key={name}>{name}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  세션 이름
+                  <input
+                    value={sessionName}
+                    maxLength={sessionNameLimit}
+                    disabled={
+                      sessionBusy ||
+                      !sessions ||
+                      (!canSaveSession && !selectedSession)
+                    }
+                    onChange={(event) => setSessionName(event.target.value)}
+                  />
+                </label>
+                {!canSaveSession && (
+                  <p>
+                    탐색을 마친 로컬 폴더 비교 목록에서만 새 세션을 저장할 수
+                    있습니다.
+                  </p>
+                )}
+                {sessionError && <p role="alert">{sessionError}</p>}
+                {sessionBusy && <p role="status">비교 세션 처리 중…</p>}
+                {deletingSession && (
+                  <p>선택한 세션만 삭제하며 실제 파일은 변경하지 않습니다.</p>
+                )}
+                <div className="session-actions">
+                  <button
+                    type="submit"
+                    disabled={sessionBusy || !sessions || !canSaveSession}
+                  >
+                    새 세션 저장
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sessionBusy || !selectedSession}
+                    onClick={() => {
+                      if (selectedSession) resumeSession(selectedSession);
+                    }}
+                  >
+                    불러오기
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      sessionBusy || !selectedSession || deletingSession
+                    }
+                    onClick={() => {
+                      if (!selectedSession) return;
+                      void sessionOperation(() => {
+                        setSessions(
+                          renameSession(selectedSession.name, sessionName),
+                        );
+                        selectSession(sessionName.trim());
+                        setSessionName(sessionName.trim());
+                      });
+                    }}
+                  >
+                    이름 변경
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sessionBusy || !selectedSession}
+                    onClick={() => {
+                      if (!selectedSession) return;
+                      if (!deletingSession) {
+                        setDeletingSession(true);
+                        return;
+                      }
+                      void sessionOperation(() => {
+                        setSessions(removeSession(selectedSession.name));
+                        selectSession('');
+                        setSessionName('');
+                        setDeletingSession(false);
+                      });
+                    }}
+                  >
+                    {deletingSession ? '삭제 확인' : '삭제'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sessionBusy}
+                    onClick={() => sessionDialog.current?.close()}
+                  >
+                    닫기
+                  </button>
+                </div>
+              </form>
+            </dialog>
+          </>
+        )}
         {native && !detail && (
           <>
             <button
@@ -2582,20 +2850,7 @@ function App() {
                         .filter(Boolean),
                     ),
                   ].sort();
-                  if (
-                    paths.length > 128 ||
-                    paths.some(
-                      (path) =>
-                        path.length > 1024 ||
-                        !path
-                          .split('/')
-                          .every(
-                            (part) =>
-                              /^[A-Za-z0-9._-]+$/.test(part) &&
-                              !part.endsWith('.'),
-                          ),
-                    )
-                  ) {
+                  if (!validScanScope(paths)) {
                     field.setCustomValidity(
                       '탐색 제외에는 /로 구분한 정확한 상대 경로를 입력하세요.',
                     );
@@ -2628,7 +2883,8 @@ function App() {
                   파일과 하위 항목도 제외합니다. 비우면 전체를 탐색합니다.
                 </p>
                 <p>
-                  이 설정은 이번 실행에만 적용되며, 제한 비교는 읽기 전용입니다.
+                  비교 세션에 저장하지 않은 범위는 이번 실행에만 적용됩니다.
+                  제한 비교는 읽기 전용입니다.
                 </p>
                 <label>
                   탐색 제외 경로

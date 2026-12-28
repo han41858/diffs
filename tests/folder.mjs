@@ -13,6 +13,7 @@ import {
   assertRowStatus,
 } from './browser-helpers.mjs';
 import { testNativeDropPairs } from './drop-pairs.mjs';
+import { testComparisonSessions } from './folder-path.mjs';
 import { testFileDrops } from './text.mjs';
 import { dispatchFolderKey } from './shortcuts.mjs';
 import { testImages } from './image.mjs';
@@ -681,6 +682,7 @@ export async function testFolder(browser, dir) {
   });
   assert.deepEqual(errors, []);
   console.log('Folder, text, and image comparison smoke test passed');
+  await testComparisonSessions(browser);
   await testNativeDropPairs(browser, {
     '/sample/z.png': [...png],
     '/sample/a.png': [

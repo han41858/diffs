@@ -28,11 +28,18 @@ type SelectedFiles = std::sync::Arc<Selections>;
 async fn directory(
     path: PathBuf,
     selections: tauri::State<'_, SelectedFiles>,
+    session: Option<bool>,
 ) -> Result<Selection, String> {
     let selections = selections.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || selections.select(&path))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        if session == Some(true) {
+            diffs::copy::Copies::validate_session_folder(&path)?;
+            return Ok(Selection::Local(true));
+        }
+        selections.select(&path)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -225,7 +232,21 @@ async fn start_comparison(
     progress: Option<String>,
     refresh: Option<bool>,
     scan_exclusions: Option<Vec<String>>,
+    session: Option<bool>,
 ) -> Result<ComparisonResult, String> {
+    if session == Some(true) {
+        let copies = state.inner().clone();
+        return tauri::async_runtime::spawn_blocking(move || {
+            diffs::copy::Copies::resume_comparison(
+                &copies,
+                &left,
+                &right,
+                scan_exclusions.unwrap_or_default(),
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
     // Tauri's Channel argument is required; decode its wire ID only when supplied.
     let progress = match progress {
         Some(progress) => Some(
