@@ -1192,6 +1192,10 @@ export async function testCopy(browser, url) {
       window.copyMock.rejectQueuePatch(Error('패치 연결 끊김')),
     );
     await recover.waitFor();
+    const comparisonMode = page.getByRole('combobox', {
+      name: '폴더 비교 방식',
+    });
+    assert.equal(await comparisonMode.isDisabled(), true);
     const stopped = await queueCalls();
     const oldTickets = stopped
       .filter(([op]) => op === 'approve')
@@ -1274,6 +1278,7 @@ export async function testCopy(browser, url) {
       mock.oldQueueProgress(1024);
     });
     await recover.waitFor({ state: 'detached' });
+    assert.equal(await comparisonMode.isDisabled(), true);
     await button('3. 오른쪽으로 복사 재확인').click();
     await dialog
       .getByRole('alert')
@@ -1326,6 +1331,8 @@ export async function testCopy(browser, url) {
     await page.waitForFunction(
       () => !document.querySelector('button[aria-label="뒤로 가기"]').disabled,
     );
+    assert.equal(await comparisonMode.isEnabled(), true);
+    assert.equal(await comparisonMode.inputValue(), 'automatic');
     const callsAfterRecovery = await queueCalls();
     assert.deepEqual(
       callsAfterRecovery
