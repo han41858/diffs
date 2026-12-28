@@ -43,6 +43,10 @@ export const defaultSettings: FolderSettings = {
 
 export const recentKey = 'diffs.recent-comparisons';
 
+export function isShareSource(source: Source) {
+  return Boolean(source.pin || source.share);
+}
+
 function isStoredPatterns(value: unknown): value is string | string[] {
   return (
     typeof value === 'string' ||
@@ -111,7 +115,7 @@ export function remember(
   entry: RecentComparison,
 ): RecentComparison[] {
   // Do not persist the address of a network share in the recent list.
-  if (entry.pair.some((source) => source.pin || source.share)) return items;
+  if (entry.pair.some(isShareSource)) return items;
   const remaining = items.filter(
     ({ pair }) =>
       !pair.every((source, i) => {

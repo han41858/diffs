@@ -173,6 +173,19 @@ async function testShareFolders(browser, images) {
     }
     await row('empty').waitFor();
     assert.deepEqual(await nativeFolderPaths(page), [local, mapped]);
+    await button('비교 세션').click();
+    const sessions = page.getByRole('dialog', { name: '비교 세션' });
+    assert.equal(
+      await sessions.getByRole('button', { name: '새 세션 저장' }).isDisabled(),
+      true,
+    );
+    assert.equal(
+      await page.evaluate(() =>
+        localStorage.getItem('diffs.comparison-sessions'),
+      ),
+      null,
+    );
+    await sessions.getByRole('button', { name: '닫기' }).click();
     await side('note.txt').press('Enter');
     await page.getByText('공유 파일 · 읽기 전용').waitFor();
     assert.equal(await button('오른쪽 저장').isDisabled(), true);
