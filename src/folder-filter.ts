@@ -8,7 +8,10 @@ import {
 } from './tree';
 import type { FolderSettings } from './recent';
 
-export type FolderFilter = Pick<FolderSettings, 'mode' | 'include' | 'exclude'>;
+export type FolderFilter = Pick<
+  FolderSettings,
+  'mode' | 'include' | 'exclude'
+> & { search?: string };
 export type PathScope = ((path: string) => boolean) | null;
 export type FilterInput = {
   criteria: FolderFilter;
@@ -42,8 +45,17 @@ export function compilePathScope(
   }
 }
 
-export function hasFilter({ mode, include, exclude }: FolderFilter) {
-  return mode !== 'all' || include.some(nonBlank) || exclude.some(nonBlank);
+export function searchKey(path: string) {
+  return path.replaceAll('\\', '/').normalize('NFC').toLowerCase();
+}
+
+export function hasFilter({ mode, include, exclude, search }: FolderFilter) {
+  return (
+    !!search ||
+    mode !== 'all' ||
+    include.some(nonBlank) ||
+    exclude.some(nonBlank)
+  );
 }
 
 export function reverseFilterMode(mode: FolderFilter['mode']) {
@@ -114,6 +126,10 @@ function filterArguments({
   empty,
 }: FilterInput): Parameters<typeof filterTree> {
   if (!matchesPath) throw Error('잘못된 glob 패턴입니다.');
+  // Keep precision and scan scopes independent of the temporary search.
+  const inResults = (path: string) =>
+    matchesPath(path) &&
+    (!criteria.search || searchKey(path).includes(criteria.search));
   let cache = projections.get(criteria);
   if (!cache) projections.set(criteria, (cache = new WeakMap()));
   if (criteria.mode === 'structure') {
@@ -121,7 +137,7 @@ function filterArguments({
     // unfiltered summary. Outside that scope, evidence cannot match on its own.
     return [
       tree,
-      (row: Entry) => row.structureChanged && matchesPath(row.path),
+      (row: Entry) => row.structureChanged && inResults(row.path),
       () => true,
       cache,
       isCommonFolder,
@@ -130,7 +146,7 @@ function filterArguments({
   return [
     tree,
     (row: Entry) =>
-      matchesStatus(row, criteria.mode, partial) && matchesPath(row.path),
+      matchesStatus(row, criteria.mode, partial) && inResults(row.path),
     (row: Entry) => empty.left.has(row.path) || empty.right.has(row.path),
     cache,
     undefined,

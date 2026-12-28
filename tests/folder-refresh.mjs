@@ -1201,6 +1201,9 @@ export async function testFolderRefresh(browser) {
         const narrowBounds = await narrowLayout();
         const excludeButton = globButton(page, 'Exclude');
         await excludeButton.press('Tab');
+        const pathSearch = toolbar.getByRole('searchbox');
+        assert.equal(await isFocused(pathSearch), true);
+        await pathSearch.press('Tab');
         assert.equal(await isFocused(refresh), true);
         const hitTest = (locator) =>
           locator.evaluate((element) => {
@@ -1253,6 +1256,7 @@ export async function testFolderRefresh(browser) {
           clearSelection,
           toolbar.getByRole('button', { name: '이름 변경', exact: true }),
           toolbar.getByRole('button', { name: '휴지통으로 이동', exact: true }),
+          pathSearch,
           refresh,
         ]) {
           await page.keyboard.press('Tab');

@@ -32,6 +32,64 @@ export async function testFilterPublication(
   await setGlob(page, 'Include', '');
   await setGlob(page, 'Exclude', '');
   const refresh = page.getByRole('button', { name: '새로 고침' });
+  const search = page.getByRole('searchbox', { name: /상대 경로 검색/ });
+  const find = async (value) => {
+    await search.fill(value);
+    await waitForFilter(page);
+  };
+  const searchRows = [
+    dir('한글'),
+    file('한글/Name.ts'),
+    file('한글/other.md'),
+    dir('other'),
+    file('other/Name.ts', 'same'),
+    file('other/excluded.ts'),
+  ];
+  await refresh.click();
+  await respond(searchRows);
+  await row('other').locator('[data-folder-toggle]').first().click();
+  await row('other/Name.ts').locator('button.left').click();
+  const reads = () =>
+    page.evaluate(() =>
+      window.folderRefreshMock.commands.filter((cmd) =>
+        /compar|scan|read|precision/.test(cmd),
+      ),
+    );
+  const beforeSearch = await reads();
+  await find('NAME');
+  assert.equal(await row('한글/Name.ts').count(), 1);
+  assert.equal(await row('other/Name.ts').count(), 1);
+  assert.equal(await row('한글/other.md').count(), 0);
+  await find('한글\\name.TS'.normalize('NFD'));
+  assert.equal(await row('한글/Name.ts').count(), 1);
+  assert.equal(await row('other').count(), 0);
+  assert.equal(
+    await page.getByRole('button', { name: '오른쪽으로 복사' }).isEnabled(),
+    false,
+  );
+  await find('missing');
+  await list.getByText('표시할 파일이 없습니다.').waitFor();
+  await search.press('Escape');
+  await waitForFilter(page);
+  assert.equal(await row('한글/Name.ts').count(), 0);
+  assert.equal(await row('other/Name.ts').locator('[data-picked]').count(), 1);
+  assert.deepEqual(await reads(), beforeSearch);
+  await setGlob(page, 'Include', '**/*.ts\n**/*.md');
+  await setGlob(page, 'Exclude', 'other/excluded.ts\n**/*.md');
+  await selectStatus(/동일/);
+  await waitForFilter(page);
+  await find('other');
+  assert.equal(await row('other/Name.ts').count(), 1);
+  await selectStatus(/전체/);
+  await waitForFilter(page);
+  assert.equal(await row('other/excluded.ts').count(), 0);
+  assert.equal(await row('한글/other.md').count(), 0);
+  await refresh.click();
+  await respond([...searchRows, file('other/new.ts')]);
+  await row('other/new.ts').waitFor();
+  await find('');
+  await setGlob(page, 'Include', '');
+  await setGlob(page, 'Exclude', '');
   const rows = [
     dir('gallery'),
     dir('opened'),
@@ -87,6 +145,10 @@ export async function testFilterPublication(
   const expandedPaths = closedPaths.flatMap((path) =>
     path === 'gallery' ? [path, ...galleryChildren] : [path],
   );
+  await find('GALLERY\\item-2399.ts');
+  await row('gallery/item-2399.ts').waitFor();
+  await find('');
+  assert.deepEqual(await paths(), closedPaths);
   const gallery = row('gallery');
   for (const keyboard of [false, true]) {
     const toggle = gallery.locator('[data-folder-toggle]').first();
