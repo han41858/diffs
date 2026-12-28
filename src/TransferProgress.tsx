@@ -8,6 +8,8 @@ export type Progress = {
   committed: number;
   copied: number;
   renamed: number;
+  write_sample?: { elapsed_ms: number; epoch: number };
+  failed: boolean;
 };
 export function capacityParts(bytes: number): [string, string] {
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
@@ -45,6 +47,8 @@ export function transferPercent(
 }
 
 type Action = 'resume' | 'pause' | 'cancel';
+export type TransferControlChange =
+  { pending: true } | { pending: false; action: Action; epoch?: number };
 
 export default function TransferProgress({
   id,
@@ -54,8 +58,9 @@ export default function TransferProgress({
   moving,
   includesFolders,
   percent,
+  estimate,
   paused,
-  onPausedChange,
+  onControl,
 }: {
   id: number;
   progress?: Progress;
@@ -64,8 +69,9 @@ export default function TransferProgress({
   moving: boolean;
   includesFolders: boolean;
   percent?: number;
+  estimate?: string;
   paused: boolean;
-  onPausedChange: (paused: boolean) => void;
+  onControl: (change: TransferControlChange) => void;
 }) {
   const [cancelAccepted, setCancelAccepted] = useState(false);
   const [pending, setPending] = useState<Action>();
@@ -78,15 +84,17 @@ export default function TransferProgress({
     changing.current = true;
     setPending(action);
     setError('');
+    onControl({ pending: true });
+    let epoch: number | undefined;
     try {
-      await invoke('transfer_control', { id, action });
+      epoch = await invoke<number>('transfer_control', { id, action });
       if (action === 'cancel') setCancelAccepted(true);
-      else onPausedChange(action === 'pause');
     } catch (e) {
       setError(String(e));
     } finally {
       changing.current = false;
       setPending(undefined);
+      onControl({ pending: false, action, epoch });
     }
   }
   const disabled = !progress || !!pending || cancelled;
@@ -107,6 +115,11 @@ export default function TransferProgress({
                   ? `${item} 확인 중…`
                   : '전송 중…'}
         </strong>
+        {estimate && !paused && !pending && !cancelled && (
+          <div className="transfer-estimate" title={estimate}>
+            {estimate}
+          </div>
+        )}
         {progress && (
           <div className="transfer-file" title={progress.path} tabIndex={0}>
             {progress.index} / {count}번째 {item} · <bdi>{progress.path}</bdi>

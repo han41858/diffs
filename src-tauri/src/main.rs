@@ -489,8 +489,8 @@ fn transfer_control(
     control: tauri::State<'_, std::sync::Arc<diffs::transfer::Control>>,
     id: u32,
     action: diffs::transfer::Action,
-) -> Result<(), String> {
-    control.change(id, action)
+) -> Result<u32, String> {
+    control.change_with_epoch(id, action)
 }
 
 #[tauri::command]

@@ -303,7 +303,10 @@ fn copy_one(
         name,
         preview.target_revision.is_some(),
         |temp| {
-            transfer.write(key, &source, &mut *temp, size)?;
+            if let Err(error) = transfer.write(key, &source, &mut *temp, size) {
+                transfer.fail(key);
+                return Err(error);
+            }
             metadata::apply(&snapshot, temp, &mut outcome.notes)?;
             temp.sync_all()?;
             transfer.checkpoint()?;
@@ -440,6 +443,7 @@ fn execute(
                 transfer.commit(&folder.path, 0);
             }
             Err(error) => {
+                transfer.fail(&folder.path);
                 item.fail(error);
                 failed_folders.insert(folder.path.clone());
             }
@@ -483,7 +487,10 @@ fn execute(
                         }
                     }
                 }
-                Err(error) => item.fail(error),
+                Err(error) => {
+                    transfer.fail(&item.path);
+                    item.fail(error);
+                }
             }
         }
         results.push(item);

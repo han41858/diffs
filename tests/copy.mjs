@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { setGlob } from './browser-helpers.mjs';
 import { dispatchFolderKey } from './shortcuts.mjs';
 
 export async function testCopy(browser, url) {
@@ -166,6 +167,7 @@ export async function testCopy(browser, url) {
             case 'execute_copy':
               mock.executions = (mock.executions ?? 0) + 1;
               mock.overwrite = args.overwrite;
+              mock.controlEpoch = 0;
               mock.sendProgress = (event) => args.progress.onmessage(event);
               mock.startProgress = () =>
                 mock.sendProgress({
@@ -187,13 +189,15 @@ export async function testCopy(browser, url) {
                 throw Error('작업표시줄 표시 실패');
               }
               return;
-            case 'transfer_control':
+            case 'transfer_control': {
               mock.actions.push(args.action);
+              const epoch = ++mock.controlEpoch;
               if (args.action === 'cancel')
                 return new Promise((resolve) => {
-                  mock.ackCancel = resolve;
+                  mock.ackCancel = () => resolve(epoch);
                 });
-              return;
+              return epoch;
+            }
             default:
               throw Error(command);
           }
@@ -497,6 +501,10 @@ export async function testCopy(browser, url) {
     const toggle = progress.getByRole('button', { name: /^(일시중지|계속)$/ });
     const cancel = progress.getByRole('button', { name: '취소', exact: true });
     const amount = progress.locator('.transfer-amount');
+    const estimate = progress.locator('.transfer-estimate');
+    const waitEstimate = (label) =>
+      estimate.getByText(label, { exact: true }).waitFor();
+    const noEstimate = () => estimate.waitFor({ state: 'hidden' });
     const taskbarCount = () =>
       page.evaluate(() => window.copyMock.taskbar.length);
     const waitTaskbar = (status, percent) =>
@@ -796,12 +804,20 @@ export async function testCopy(browser, url) {
       [total, '10 GiB', 99],
       [total, '10 GiB', 100, total],
     ];
-    async function reportProgress([bytes, amount, percent, committed = 0]) {
+    async function reportProgress(
+      [bytes, amount, percent, committed = 0],
+      writeSample,
+      failed = false,
+    ) {
       await page.evaluate((event) => window.copyMock.sendProgress(event), {
         index: 1,
         path: 'src/a',
         bytes,
         committed,
+        copied: bytes,
+        renamed: 0,
+        failed,
+        write_sample: writeSample,
       });
       await progress
         .getByText(`${amount} / 10 GiB · ${percent}%`, { exact: true })
@@ -812,29 +828,68 @@ export async function testCopy(browser, url) {
         .filter({ hasText: bytes === total ? '확인 중…' : '전송 중…' })
         .waitFor();
     }
-    for (const [size, layout] of [
-      [wideEdge, wideEdgeLayout],
-      [viewport, wideLayout],
-      [narrow, narrowLayout],
+    const mib = 1024 ** 2;
+    for (const [size, layout, epoch] of [
+      [wideEdge, wideEdgeLayout, 0],
+      [viewport, wideLayout, 0],
+      [narrow, narrowLayout, 2],
     ]) {
       await page.setViewportSize(size);
+      const height = await listHeight();
+      const focus = await focusPath();
+      const position = await scroll();
+      const timed = (sample, ms, generation = epoch, failed = false) =>
+        reportProgress(sample, { elapsed_ms: ms, epoch: generation }, failed);
+      await timed([mib, '1 MiB', 0], 1000);
+      await noEstimate();
+      await timed([2 * mib, '2 MiB', 0], 2000);
+      await waitEstimate('1 MiB/s · 약 3시간');
+      await assertTransferLayout(layout);
+      await timed([4 * gib + 2 * mib, '4 GiB', 40], 3000);
+      await waitEstimate('1.4 GiB/s · 약 5초');
+      await assertTransferLayout(layout);
+      assert.equal(await listHeight(), height);
+      assert.equal(await focusPath(), focus);
+      assert.deepEqual(await scroll(), position);
+      // A rollback starts the sampler over, even when timed events continue.
+      await timed([3 * mib, '3 MiB', 0], 4000);
+      await noEstimate();
+      if (size === wideEdge) {
+        await timed([4 * mib, '4 MiB', 0], 5000);
+        await waitEstimate('1 MiB/s · 약 3시간');
+        await reportProgress([4 * mib, '4 MiB', 0], undefined, true);
+        await noEstimate();
+        await timed([5 * mib, '5 MiB', 0], 6000, epoch, true);
+        await timed([6 * mib, '6 MiB', 0], 7000, epoch, true);
+        await waitEstimate('1 MiB/s');
+      }
       for (const sample of samples) {
         await reportProgress(sample);
+        await noEstimate();
         await assertTransferLayout(layout);
       }
       if (size === wideEdge) continue;
-      await reportProgress(samples[4]);
+      await timed(samples[4], 8000);
+      await timed([gib + 16 * mib, '1.02 GiB', 10], 9000);
+      await waitEstimate('16 MiB/s · 약 10분');
       await toggle.click();
       await transferStatus.filter({ hasText: '일시중지됨' }).waitFor();
+      await noEstimate();
       await assertTransferLayout(layout);
-      if (size === viewport) {
-        await toggle.click();
-        await transferStatus.filter({ hasText: '전송 중…' }).waitFor();
-        await assertTransferLayout(layout);
-      }
+      await toggle.click();
+      await transferStatus.filter({ hasText: '전송 중…' }).waitFor();
+      await timed([gib + 32 * mib, '1.03 GiB', 10], 10000);
+      await timed([gib + 48 * mib, '1.05 GiB', 10], 11000);
+      await noEstimate();
+      await timed([gib + 64 * mib, '1.06 GiB', 10], 100000, epoch + 2);
+      await noEstimate();
+      await timed([gib + 80 * mib, '1.08 GiB', 10], 101000, epoch + 2);
+      await waitEstimate('16 MiB/s · 약 10분');
+      await assertTransferLayout(layout);
     }
     await cancel.click();
     await transferStatus.filter({ hasText: '취소 중…' }).waitFor();
+    await noEstimate();
     await assertTransferLayout(narrowLayout);
     assert.equal(await cancel.isDisabled(), true);
     await cancel.dispatchEvent('click');
@@ -850,6 +905,7 @@ export async function testCopy(browser, url) {
       'pause',
       'resume',
       'pause',
+      'resume',
       'cancel',
     ]);
     await page.evaluate(() =>
@@ -981,7 +1037,7 @@ export async function testCopy(browser, url) {
             };
           case 'execute_copy':
             mock.queueCalls.push(['execute', args.id, args.overwrite]);
-            mock.sendQueueProgress = (bytes, committed = 0) =>
+            mock.sendQueueProgress = (bytes, committed = 0, elapsed_ms) =>
               args.progress.onmessage({
                 index: 1,
                 path: args.id === 7 ? 'src/a' : 'src/b',
@@ -989,6 +1045,11 @@ export async function testCopy(browser, url) {
                 committed,
                 copied: bytes,
                 renamed: 0,
+                failed: false,
+                write_sample:
+                  elapsed_ms === undefined
+                    ? undefined
+                    : { elapsed_ms, epoch: 0 },
               });
             if (args.id === 7) mock.oldQueueProgress = mock.sendQueueProgress;
             return new Promise((resolve) => {
@@ -1013,8 +1074,12 @@ export async function testCopy(browser, url) {
     await button('오른쪽으로 복사').click();
     await dialog.getByRole('button', { name: '복사', exact: true }).click();
     await page.waitForFunction(() => window.copyMock.finishQueue);
-    await page.evaluate(() => window.copyMock.sendQueueProgress(256));
+    await page.evaluate(() => {
+      window.copyMock.sendQueueProgress(128, 0, 1000);
+      window.copyMock.sendQueueProgress(256, 0, 2000);
+    });
     await waitTaskbar('normal', 25);
+    await waitEstimate('128 B/s · 약 6초');
     const queueProgressCalls = await taskbarCount();
     await cell('오른쪽', 'src/b').press('Shift+F10');
     for (const name of [
@@ -1080,6 +1145,7 @@ export async function testCopy(browser, url) {
     );
     await page.waitForFunction(() => window.copyMock.finishQueuePatch);
     await waitTaskbar('error', 25);
+    await noEstimate();
     assert.deepEqual(await page.evaluate(() => window.copyMock.queueCalls), [
       ['execute', 7, []],
       ['approve', 'ticket-1', ['src/b']],
@@ -1111,16 +1177,21 @@ export async function testCopy(browser, url) {
       ],
     );
     await waitTaskbar('indeterminate');
-    await page.evaluate(() => window.copyMock.sendQueueProgress(512));
+    await page.evaluate(() => window.copyMock.sendQueueProgress(512, 0, 1000));
     await waitTaskbar('normal', 50);
+    await noEstimate();
+    await page.evaluate(() => window.copyMock.sendQueueProgress(768, 0, 2000));
+    await waitEstimate('256 B/s · 약 1초');
     const nextJobCalls = await taskbarCount();
-    await page.evaluate(() => window.copyMock.oldQueueProgress(1024));
+    await page.evaluate(() => window.copyMock.oldQueueProgress(1024, 0, 3000));
     await progress.getByText(/src\/b/).waitFor();
+    await waitEstimate('256 B/s · 약 1초');
     assert.equal(await taskbarCount(), nextJobCalls);
     // An approved overwrite can publish all bytes before removing its source.
     await page.evaluate(() => window.copyMock.sendQueueProgress(1024, 1024));
     await progress.getByText('1 KiB / 1 KiB · 99%', { exact: true }).waitFor();
     await waitTaskbar('normal', 99);
+    await noEstimate();
     await page.evaluate(() =>
       window.copyMock.finishQueue([{ path: 'src/b', status: 'cancelled' }]),
     );
@@ -1513,6 +1584,7 @@ export async function testCopy(browser, url) {
       }),
     );
     await progress.getByText(/번째 항목 · other/).waitFor();
+    await noEstimate();
     assert.equal(await track.getAttribute('value'), null);
     await waitTaskbar('indeterminate');
     assert.equal(await rename.isDisabled(), true);
@@ -1693,25 +1765,66 @@ export async function testCopy(browser, url) {
       .waitFor();
     assert.equal((await list.boundingBox()).y, listTop);
     assert.equal(await focusPath(), 'renamed');
+    // Include the third file again after the filtered trash scenario.
+    await setGlob(page, 'Exclude', 'src/hidden\nsrc/0-*');
     await cell('왼쪽', 'src/a').click();
+    for (const path of ['src/b', 'src/c']) {
+      await cell('왼쪽', path).click({ modifiers: ['Control'] });
+    }
     await button('오른쪽으로 이동').click();
+    await bulk('모두 덮어쓰기').click();
     await dialog.getByRole('button', { name: '이동', exact: true }).click();
     await progress.waitFor();
-    await page.evaluate(() =>
-      window.copyMock.sendProgress({
-        index: 1,
-        path: 'src/a',
-        bytes: 1024,
-        committed: 1024,
-        copied: 0,
+    const mixedProgress = (event) =>
+      page.evaluate((event) => window.copyMock.sendProgress(event), {
         renamed: 1024,
-      }),
-    );
-    await progress.getByText(/1 \/ 1번째 파일 · src\/a/).waitFor();
-    await progress.getByText('1 KiB / 1 KiB · 99%', { exact: true }).waitFor();
+        failed: false,
+        ...event,
+      });
+    await mixedProgress({
+      index: 1,
+      path: 'src/a',
+      bytes: 1024,
+      committed: 1024,
+      copied: 0,
+    });
+    await progress.getByText(/1 \/ 3번째 파일 · src\/a/).waitFor();
+    await waitTaskbar('normal', 33);
+    await noEstimate();
+    for (const copied of [256, 512]) {
+      await mixedProgress({
+        index: 2,
+        path: 'src/b',
+        bytes: 1024 + copied,
+        committed: 1024,
+        copied,
+        write_sample: { elapsed_ms: copied === 256 ? 1000 : 2000, epoch: 0 },
+      });
+    }
+    await waitEstimate('256 B/s');
+    await mixedProgress({
+      index: 2,
+      path: 'src/b',
+      bytes: 2048,
+      committed: 1024,
+      copied: 1024,
+    });
+    await waitTaskbar('normal', 66);
+    await noEstimate();
+    await mixedProgress({
+      index: 3,
+      path: 'src/c',
+      bytes: 3072,
+      committed: 3072,
+      copied: 2048,
+    });
+    await progress.getByText('3 KiB / 3 KiB · 99%', { exact: true }).waitFor();
     await waitTaskbar('normal', 99);
+    await noEstimate();
     await page.evaluate(() =>
-      window.copyMock.finish([{ path: 'src/a', status: 'moved' }]),
+      window.copyMock.finish(
+        ['src/a', 'src/b', 'src/c'].map((path) => ({ path, status: 'moved' })),
+      ),
     );
     await progress.waitFor({ state: 'hidden' });
     await waitTaskbar('none');

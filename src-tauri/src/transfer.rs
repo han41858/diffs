@@ -16,18 +16,23 @@ pub enum Action {
 
 #[derive(Default)]
 pub struct Control {
-    state: Mutex<Option<(u32, Action)>>,
+    state: Mutex<Option<(u32, Action, u32)>>,
     wake: Condvar,
 }
 
 impl Control {
     pub fn change(&self, id: u32, action: Action) -> Result<(), String> {
+        self.change_with_epoch(id, action).map(|_| ())
+    }
+
+    pub fn change_with_epoch(&self, id: u32, action: Action) -> Result<u32, String> {
         let mut state = self.state.lock().unwrap();
         match state.as_mut() {
-            Some((current, mode)) if *current == id && *mode != Action::Cancel => {
+            Some((current, mode, epoch)) if *current == id && *mode != Action::Cancel => {
                 *mode = action;
+                *epoch = epoch.wrapping_add(1);
                 self.wake.notify_all();
-                Ok(())
+                Ok(*epoch)
             }
             _ => Err("진행 중인 전송이 없습니다.".into()),
         }
@@ -42,13 +47,16 @@ impl Control {
         if state.is_some() {
             return Err("전송이 이미 진행 중입니다.".into());
         }
-        *state = Some((id, Action::Resume));
+        *state = Some((id, Action::Resume, 0));
         Ok(Transfer {
             control: self,
             committed: 0,
             copied: 0,
             renamed: 0,
             index: 0,
+            started: Instant::now(),
+            last_partial: None,
+            failed: false,
             send,
         })
     }
@@ -64,6 +72,17 @@ pub struct Progress {
     pub copied: u64,
     /// Logical bytes moved by a verified native rename, without staging I/O.
     pub renamed: u64,
+    /// Present only while a file still has data to write.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub write_sample: Option<WriteSample>,
+    /// A visited item failed or was interrupted; the plan is no longer an ETA baseline.
+    pub failed: bool,
+}
+
+#[derive(Serialize)]
+pub struct WriteSample {
+    pub elapsed_ms: u64,
+    pub epoch: u32,
 }
 
 pub struct Transfer<'a, F> {
@@ -72,6 +91,9 @@ pub struct Transfer<'a, F> {
     copied: u64,
     renamed: u64,
     index: usize,
+    started: Instant,
+    last_partial: Option<u64>,
+    failed: bool,
     send: F,
 }
 impl<F> Drop for Transfer<'_, F> {
@@ -82,22 +104,29 @@ impl<F> Drop for Transfer<'_, F> {
 
 impl<F: FnMut(Progress)> Transfer<'_, F> {
     pub(crate) fn checkpoint(&self) -> io::Result<()> {
+        self.checkpoint_epoch().map(|_| ())
+    }
+    fn checkpoint_epoch(&self) -> io::Result<u32> {
         let state = self.control.state.lock().unwrap();
         let state = self
             .control
             .wake
-            .wait_while(state, |s| matches!(s, Some((_, Action::Pause))))
+            .wait_while(state, |s| matches!(s, Some((_, Action::Pause, _))))
             .unwrap();
-        if matches!(*state, Some((_, Action::Cancel))) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "전송 취소"));
+        match *state {
+            Some((_, Action::Cancel, _)) => {
+                Err(io::Error::new(io::ErrorKind::Interrupted, "전송 취소"))
+            }
+            Some((_, _, epoch)) => Ok(epoch),
+            None => unreachable!("transfer owns the control state"),
         }
-        Ok(())
     }
     pub(crate) fn begin(&mut self, path: &str) {
         self.index += 1;
-        self.report(path, 0);
+        self.report(path, 0, None);
     }
-    fn report(&mut self, path: &str, bytes: u64) {
+    fn report(&mut self, path: &str, bytes: u64, write_sample: Option<WriteSample>) {
+        self.last_partial = write_sample.as_ref().map(|_| bytes);
         (self.send)(Progress {
             index: self.index,
             path: path.into(),
@@ -105,7 +134,16 @@ impl<F: FnMut(Progress)> Transfer<'_, F> {
             committed: self.committed,
             copied: self.copied,
             renamed: self.renamed,
+            write_sample,
+            failed: self.failed,
         })
+    }
+    pub(crate) fn fail(&mut self, path: &str) {
+        self.failed = true;
+        if let Some(bytes) = self.last_partial.take() {
+            // Stop sampling without advancing the last reported logical position.
+            self.report(path, bytes, None);
+        }
     }
     pub(crate) fn commit_rename(&mut self, path: &str, bytes: u64) {
         self.renamed += bytes;
@@ -113,7 +151,7 @@ impl<F: FnMut(Progress)> Transfer<'_, F> {
     }
     pub(crate) fn commit(&mut self, path: &str, bytes: u64) {
         self.committed += bytes;
-        self.report(path, 0)
+        self.report(path, 0, None)
     }
     pub(crate) fn write(
         &mut self,
@@ -126,7 +164,7 @@ impl<F: FnMut(Progress)> Transfer<'_, F> {
         let mut written = 0;
         let mut last = Instant::now();
         while written < size {
-            self.checkpoint()?;
+            let epoch = self.checkpoint_epoch()?;
             let n = (size - written).min(buf.len() as u64) as usize;
             source.read_exact(&mut buf[..n])?;
             let mut pending = &buf[..n];
@@ -143,7 +181,11 @@ impl<F: FnMut(Progress)> Transfer<'_, F> {
             }
             written += n as u64;
             if last.elapsed() >= Duration::from_millis(80) || written == size {
-                self.report(path, written);
+                let sample = (written < size).then(|| WriteSample {
+                    elapsed_ms: self.started.elapsed().as_millis() as u64,
+                    epoch,
+                });
+                self.report(path, written, sample);
                 last = Instant::now();
             }
         }

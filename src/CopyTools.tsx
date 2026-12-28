@@ -10,7 +10,9 @@ import TransferProgress, {
   spaceLabel,
   transferPercent,
   type Progress,
+  type TransferControlChange,
 } from './TransferProgress';
+import { createTransferEstimate } from './transferEstimate';
 import { useTransferTaskbar } from './transferTaskbar';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import {
@@ -67,7 +69,8 @@ type Execution =
       moving: boolean;
       includesFolders: boolean;
       paused: boolean;
-      onPausedChange: (paused: boolean) => void;
+      estimate?: string;
+      onControl: (change: TransferControlChange) => void;
     })
   | (TransferMeasurement & {
       phase: 'settled';
@@ -402,32 +405,60 @@ export default function CopyTools({
     }
 
     const run = Symbol();
+    const moving = job.action === '이동';
+    const meter = createTransferEstimate(job.total, moving, job.count);
     let receiving = true;
+    let controlPending = false;
+    let epoch = 0;
+    let paused = false;
+    let cancelled = false;
     setExecution({
       phase: 'active',
       run,
       id,
       total: job.total,
       count: job.count,
-      moving: job.action === '이동',
+      moving,
       includesFolders: job.includesFolders,
       paused: false,
-      onPausedChange(paused) {
+      onControl(change) {
         if (!receiving) return;
+        controlPending = change.pending;
+        if (!change.pending && change.epoch !== undefined) {
+          epoch = change.epoch;
+          if (change.action === 'cancel') cancelled = true;
+          else paused = change.action === 'pause';
+        }
+        meter.reset();
+        const isPaused = paused;
         setExecution((current) =>
-          current?.phase === 'active' && current.run === run
-            ? { ...current, paused }
+          current?.phase === 'active' &&
+          current.run === run &&
+          (current.paused !== isPaused || current.estimate !== undefined)
+            ? { ...current, paused: isPaused, estimate: undefined }
             : current,
         );
       },
     });
     const progress = new Channel<Progress>((update) => {
       if (!receiving) return;
-      setExecution((current) =>
-        current?.phase === 'active' && current.run === run
-          ? { ...current, progress: update }
-          : current,
-      );
+      const estimate =
+        controlPending || paused || cancelled
+          ? undefined
+          : meter.observe(update, epoch);
+      setExecution((current) => {
+        if (current?.phase !== 'active' || current.run !== run) return current;
+        const last = current.progress;
+        if (
+          last?.index === update.index &&
+          last.path === update.path &&
+          last.bytes === update.bytes &&
+          last.committed === update.committed &&
+          current.estimate === estimate
+        )
+          return current;
+        return { ...current, progress: update, estimate };
+      });
     });
     let results: TransferResult[];
     let uncertain = false;
