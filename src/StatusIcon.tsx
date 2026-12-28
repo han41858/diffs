@@ -41,6 +41,9 @@ export const statusLabels: Record<Mode, string> = {
   changed: '내용 다름',
   left: '왼쪽에만',
   right: '오른쪽에만',
+  'left-newer': '왼쪽이 최신',
+  'right-newer': '오른쪽이 최신',
+  'modified-different': '수정 일시 다름',
   same: '동일',
   'metadata-same': '메타데이터 일치',
   'metadata-different': '메타데이터 차이',
@@ -64,6 +67,11 @@ const icons: Record<Exclude<Status, 'structure-and-content'>, ReactNode> = {
       <path d="M2 5h4v6H2z" />
       <path d="M10 5h4v6h-4z" fill="currentColor" />
     </>
+  ),
+  'left-newer': <path d="M2 8a6 6 0 1 0 12 0A6 6 0 0 0 2 8zM8 4v4H5" />,
+  'right-newer': <path d="M2 8a6 6 0 1 0 12 0A6 6 0 0 0 2 8zM8 4v4h3" />,
+  'modified-different': (
+    <path d="M2 8a6 6 0 1 0 12 0A6 6 0 0 0 2 8zM8 4v4l2 2" />
   ),
   same: <path d="M3 6h10M3 10h10" />,
   'metadata-same': <path d="M3 2h10v12H3zM6 7h4M6 10h4" />,

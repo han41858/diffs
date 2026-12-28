@@ -68,6 +68,7 @@ import {
   compilePathScope,
   filterFolder,
   hasFilter,
+  reverseFilterMode,
   scheduleFolderFilter,
   type FilterInput,
   type PathScope,
@@ -750,11 +751,14 @@ function Listing({
     }
     show(row);
   }
-  // Store the filter in input order so a swap does not reset the tree.
+  // The tree and recent settings use input order; the menu uses display order.
   const { mode: filterMode, include, exclude, lastFile } = settings;
-  const mode = swapped ? opposite(filterMode) : filterMode;
+  const mode = swapped ? reverseFilterMode(filterMode) : filterMode;
   function configureMode(next: FolderSettings['mode']) {
-    saveSettings({ ...settings, mode: swapped ? opposite(next) : next });
+    saveSettings({
+      ...settings,
+      mode: swapped ? reverseFilterMode(next) : next,
+    });
   }
   const sortDirection = sort?.descending ? '내림차순' : '오름차순';
   const build = useMemo(() => {

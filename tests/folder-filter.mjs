@@ -399,6 +399,132 @@ export async function testStructureFilter(page, respond, file, dir, roots) {
   await page.keyboard.press('Escape');
 }
 
+export async function testModifiedFilters(page, respond, dir, roots) {
+  const list = page.locator('.folder .list');
+  const row = (path) => list.locator(`[data-row-path="${path}"]`);
+  const paths = async () =>
+    (
+      await list
+        .locator('[data-row-path]')
+        .evaluateAll((rows) => rows.map((row) => row.dataset.rowPath))
+    ).sort();
+  const status = page.getByRole('button', { name: /^상태:/ });
+  const comparison = page.getByLabel('폴더 비교 방식');
+  const refresh = page.getByRole('button', { name: '새로 고침', exact: true });
+  const swap = page.getByRole('button', { name: '좌우 바꾸기' });
+  const choose = async (name) => {
+    await status.click();
+    await page.getByRole('menuitemradio', { name, exact: true }).click();
+    await waitForFilter(page);
+  };
+  const stamp = 1_700_000_000_000;
+  const pair = (path, left, right, status = 'same') => ({
+    path,
+    status,
+    left: { size: 3, modified: left },
+    right: { size: 3, modified: right },
+  });
+  const sameLeft = 'same-left.ts';
+  const pendingRight = 'pending-right.ts';
+  const changedEqual = 'changed-equal.ts';
+  const leftNewer = '왼쪽이 최신';
+  const rightNewer = '오른쪽이 최신';
+  const different = '수정 일시 다름';
+  const assertDifferences = () =>
+    page
+      .locator('.folder-status')
+      .getByRole('status')
+      .filter({ hasText: /비교 완료 · 차이 2개/ })
+      .waitFor();
+
+  await setGlob(page, 'Include', '');
+  await setGlob(page, 'Exclude', '');
+  await comparison.selectOption('quick');
+  await refresh.click();
+  // One millisecond suffices even when the displayed times look identical.
+  await respond([
+    pair(sameLeft, stamp + 1, stamp),
+    pair(pendingRight, stamp, stamp + 1, 'pending'),
+    pair(changedEqual, stamp, stamp, 'changed'),
+    pair('missing.ts', undefined, stamp),
+    {
+      ...pair('incomplete.ts', stamp + 1, stamp),
+      metadata_incomplete: [true, false],
+    },
+    { ...pair('only-left.ts', stamp, stamp, 'left'), right: undefined },
+    pair('ignored.md', stamp + 1, stamp),
+    {
+      ...dir('folder'),
+      left_dir_modified: stamp + 1,
+      right_dir_modified: stamp,
+    },
+  ]);
+  await choose(different);
+  const timeMatches = ['ignored.md', pendingRight, sameLeft];
+  assert.deepEqual(await paths(), timeMatches);
+  await assertRowStatus(row(sameLeft), '동일');
+  await comparison.selectOption('manual');
+  assert.deepEqual(await paths(), timeMatches);
+  await comparison.selectOption('automatic');
+  await assertDifferences();
+  assert.deepEqual(await paths(), timeMatches);
+  await assertRowStatus(row(pendingRight), '동일');
+  await choose('내용 다름');
+  assert.deepEqual(await paths(), [changedEqual]);
+  await assertDifferences();
+
+  await choose(leftNewer);
+  assert.deepEqual(await paths(), ['ignored.md', sameLeft]);
+  await setGlob(page, 'Include', '*.ts');
+  await swap.click();
+  assert.equal(await status.innerText(), rightNewer);
+  assert.deepEqual(await paths(), [sameLeft]);
+  // Choosing display-left while swapped must match input-right.
+  await choose(leftNewer);
+  assert.deepEqual(await paths(), [pendingRight]);
+  await setGlob(page, 'Exclude', pendingRight);
+  assert.deepEqual(await paths(), []);
+  await setGlob(page, 'Exclude', '');
+  assert.deepEqual(await paths(), [pendingRight]);
+
+  await refresh.click();
+  // Refresh responses are in the requested (swapped) order.
+  const refreshed = [
+    pair(sameLeft, stamp + 1, stamp),
+    pair(pendingRight, stamp, stamp),
+    {
+      ...pair('error.ts', stamp + 1, stamp, 'error'),
+      error: '읽을 수 없습니다.',
+    },
+  ];
+  await respond(refreshed);
+  assert.deepEqual(await paths(), [sameLeft]);
+  await assertRowStatus(row(sameLeft), '동일');
+  await choose(different);
+  await swap.click();
+  assert.equal(await status.innerText(), different);
+  assert.deepEqual(await paths(), [sameLeft]);
+  await swap.click();
+  await choose(leftNewer);
+  assert.deepEqual(await paths(), [sameLeft]);
+
+  await page.reload();
+  await page.getByText('최근 비교', { exact: true }).click();
+  await page
+    .getByRole('button', { name: `폴더: ${roots[0]} ↔ ${roots[1]}` })
+    .click();
+  await respond(
+    refreshed.map(({ left, right, ...entry }) => ({
+      ...entry,
+      left: right,
+      right: left,
+    })),
+  );
+  assert.equal(await status.innerText(), rightNewer);
+  assert.deepEqual(await paths(), [sameLeft]);
+  await assertGlob(page, 'Include', '*.ts');
+}
+
 export async function testFolderSorting(
   page,
   respond,
