@@ -846,10 +846,15 @@ export async function testTextStructure(page, drop) {
   await structureStatus.getByText('구조 동일', { exact: true }).waitFor();
   await byteStatus.getByText('원본 바이트 다름', { exact: true }).waitFor();
   await original.click();
-  await textPanes(page).nth(1).locator('.view-lines').click();
+  const draftLine = textPanes(page)
+    .nth(1)
+    .locator('.view-line')
+    .filter({ hasText: '1.0' });
+  await draftLine.click();
   await page.keyboard.press('Home');
-  await page.keyboard.press('Shift+End');
-  await page.keyboard.insertText('{"b":2,"a":3}');
+  for (let i = 0; i < 11; i++) await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.insertText('3');
   const saveState = page.getByRole('status', { name: '오른쪽 저장 상태' });
   await saveState.getByText('미저장').waitFor();
   await structure.click();
@@ -926,7 +931,12 @@ export async function testTextStructure(page, drop) {
     ['xml', '<!DOCTYPE r><r/>', '<r/>', 'XML DTD는 지원하지 않습니다'],
     ['json', '['.repeat(65) + '0' + ']'.repeat(65), '[]', '중첩 깊이'],
     ['xml', '<r>'.repeat(65) + '</r>'.repeat(65), '<r/>', '중첩 깊이'],
-    ['json', ' '.repeat(256 * 1024) + 'null', 'null', '256 KiB'],
+    [
+      'json',
+      ' '.repeat(256 * 1024) + 'null',
+      'null',
+      '구조 비교는 파일당 256 KiB까지 지원합니다.',
+    ],
   ]) {
     await open(ext, invalid, valid);
     await region
