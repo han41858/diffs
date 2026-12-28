@@ -170,20 +170,33 @@ export default function Text({
       focused.current = side;
       setActiveSide(side);
       for (const other of panes) {
-        if (other !== pane) {
-          const state = findState(other);
-          if (state?.isRevealed) state.change({ isRevealed: false }, false);
-        }
+        if (other === pane) continue;
+        const state = findState(other);
+        if (!state?.isRevealed) continue;
+        // Monaco can restore focus to the old pane when hiding a focused find input.
+        if (other.getDomNode()?.contains(document.activeElement)) pane.focus();
+        state.change({ isRevealed: false }, false);
       }
     }
-    const searchListeners = panes.map((pane) => {
-      pane.onDidFocusEditorText(() => activate(pane));
+    const searchListeners = panes.flatMap((pane) => {
       const state = findState(pane);
-      return state?.onFindReplaceStateChange(({ isRevealed }) => {
-        if (!isRevealed) return;
-        if (state.isRevealed) activate(pane);
-        setSearching(panes.some((item) => findState(item)?.isRevealed));
-      });
+      return [
+        pane.onDidFocusEditorText(() => activate(pane)),
+        pane.onMouseDown(({ event, target }) => {
+          if (
+            event.leftButton &&
+            (target.type === editor.MouseTargetType.CONTENT_TEXT ||
+              target.type === editor.MouseTargetType.CONTENT_EMPTY)
+          ) {
+            activate(pane);
+          }
+        }),
+        state?.onFindReplaceStateChange(({ isRevealed }) => {
+          if (!isRevealed) return;
+          if (state.isRevealed) activate(pane);
+          setSearching(panes.some((item) => findState(item)?.isRevealed));
+        }),
+      ];
     });
     function update() {
       const changes = view.getLineChanges();

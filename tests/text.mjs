@@ -59,10 +59,19 @@ export async function testTextFind(page, drop) {
   async function focusStart(side, text) {
     await panes
       .nth(side)
-      .locator('.view-line')
-      .filter({ hasText: text })
+      .locator('.view-lines')
+      .getByText(text, { exact: true })
       .click();
     await page.keyboard.press('Home');
+  }
+  async function assertEditorFocus(side) {
+    assert.equal(
+      await panes.nth(side).evaluate((pane) => {
+        const active = document.activeElement;
+        return pane.contains(active) && !active?.closest('.find-widget');
+      }),
+      true,
+    );
   }
   async function startReplace() {
     await page.keyboard.press('Meta+Alt+f');
@@ -73,13 +82,7 @@ export async function testTextFind(page, drop) {
   async function closeRightAndUndo() {
     await page.keyboard.press('Escape');
     await findButton(page, false).waitFor();
-    assert.equal(
-      await panes.nth(1).evaluate((pane) => {
-        const active = document.activeElement;
-        return pane.contains(active) && !active?.closest('.find-widget');
-      }),
-      true,
-    );
+    await assertEditorFocus(1);
     assert.equal(await leave.isVisible(), false);
     await page.keyboard.press('ControlOrMeta+z');
     await state('오른쪽').getByText('저장됨').waitFor();
@@ -93,6 +96,8 @@ export async function testTextFind(page, drop) {
 
   await focusStart(1, 'right start');
   await target.getByText('검색 대상: 오른쪽').waitFor();
+  await findButton(page, false).waitFor();
+  await assertEditorFocus(1);
   await findButton(page, false).click();
   const search = findInput(right);
   await search.fill('not present');
