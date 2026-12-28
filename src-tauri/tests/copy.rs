@@ -338,6 +338,7 @@ fn native_move_keeps_identity_and_reports_logical_bytes_without_copying() {
             assert_eq!(p.path, key);
             assert_eq!(p.index, 1);
             assert_eq!(p.copied, 0);
+            assert!(p.write_sample.is_none());
             assert_eq!(p.committed, p.renamed);
             logical = p.renamed;
         })
