@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { deflateRawSync } from 'node:zlib';
 import { url } from './browser-helpers.mjs';
 import { nativeFolderPaths } from './folder-path.mjs';
 import {
@@ -487,148 +488,327 @@ async function testBrowserHexDrops(browser) {
   }
 }
 
+function zipFixture(entries) {
+  const locals = [];
+  const index = [];
+  let offset = 0;
+  for (const {
+    name,
+    value = 'A',
+    method = 0,
+    flags = 0,
+    attrs = 0,
+    size = value.length,
+  } of entries) {
+    const key = Buffer.from(name);
+    const plain = Buffer.from(value);
+    const data = method === 8 ? deflateRawSync(plain) : plain;
+    const crc = value === '' ? 0 : value === 'B' ? 0x4ad0cf31 : 0xd3d99e8b;
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(flags, 6);
+    local.writeUInt16LE(method, 8);
+    local.writeUInt16LE(key.length, 26);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50);
+    central.writeUInt16LE(0x0314, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(flags, 8);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(size, 24);
+    central.writeUInt16LE(key.length, 28);
+    central.writeUInt32LE(attrs, 38);
+    central.writeUInt32LE(offset, 42);
+    const trailer = Buffer.alloc(flags & 8 ? 16 : 0);
+    if (trailer.length) {
+      trailer.writeUInt32LE(0x08074b50);
+      central.copy(trailer, 4, 16, 28);
+    } else {
+      central.copy(local, 14, 16, 28);
+    }
+    locals.push(local, key, data, trailer);
+    index.push(central, key);
+    offset += local.length + key.length + data.length + trailer.length;
+  }
+  const central = Buffer.concat(index);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(central.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, central, end]);
+}
+
+async function testBrowserZipDrops(browser) {
+  const page = await browser.newPage();
+  try {
+    await page.goto(url);
+    const zone = page.locator('.zone').first();
+    const zip = page.getByRole('region', { name: 'ZIP 내부 비교' });
+    const back = page.getByRole('button', { name: '뒤로 가기' });
+    const drop = async (...archives) => {
+      await zone.waitFor();
+      await zone.evaluate(
+        (target, archives) => {
+          const dataTransfer = new DataTransfer();
+          for (const [side, bytes] of archives.entries())
+            dataTransfer.items.add(
+              new File([Uint8Array.from(bytes)], `${side}.ZIP`),
+            );
+          target.dispatchEvent(
+            new DragEvent('drop', { bubbles: true, dataTransfer }),
+          );
+        },
+        archives.map((archive) => [...archive]),
+      );
+    };
+    const verdict = (path, text) =>
+      zip
+        .getByRole('row', { name: new RegExp(`^${path} `) })
+        .getByRole('cell', { name: text })
+        .waitFor();
+    const same = { name: 'same.txt' };
+    const changed = { name: 'dir/body.txt' };
+    await drop(
+      zipFixture([
+        same,
+        { name: 'left.txt' },
+        changed,
+        { name: 'empty/', value: '' },
+      ]),
+      zipFixture([
+        { ...changed, value: 'B' },
+        { ...same, method: 8, flags: 8 },
+        { name: 'nested.zip' },
+      ]),
+    );
+    await verdict('same.txt', '동일');
+    await verdict('dir/body.txt', '차이');
+    await verdict('dir', '차이');
+    await verdict('empty', '왼쪽 전용');
+    await verdict('nested.zip', '오른쪽 전용');
+    assert.deepEqual(await zip.getByRole('rowheader').allTextContents(), [
+      'dir',
+      'dir/body.txt',
+      'empty',
+      'left.txt',
+      'nested.zip',
+      'same.txt',
+    ]);
+    assert.equal(await zip.getByRole('button').count(), 0);
+    await page.getByRole('button', { name: '좌우 바꾸기' }).click();
+    await verdict('left.txt', '오른쪽 전용');
+    await back.click();
+
+    const badCrc = zipFixture([{ name: 'broken' }]);
+    badCrc[30 + 'broken'.length] = 66;
+    await drop(
+      badCrc,
+      zipFixture([
+        { name: 'encrypted', flags: 1 },
+        { name: 'unsupported', method: 99 },
+        { name: 'overflow', method: 8, size: 1, value: 'A'.repeat(65536) },
+      ]),
+    );
+    await verdict('broken', /미확정.*손상/);
+    await verdict('encrypted', /미확정.*암호화/);
+    await verdict('unsupported', /미확정.*지원하지 않는/);
+    await verdict('overflow', /미확정.*크기 한도/);
+    await back.click();
+
+    await page.evaluate(() => {
+      window.DecompressionStream = undefined;
+    });
+    await drop(zipFixture([same]), zipFixture([{ ...same, method: 8 }]));
+    await verdict('same.txt', /미확정.*이 환경/);
+    await back.click();
+
+    const empty = zipFixture([]);
+    for (const [bad, message] of [
+      [empty.subarray(0, 21), '손상'],
+      [zipFixture([same, same]), '중복'],
+      [zipFixture([{ name: '../outside' }]), '안전하지'],
+      [zipFixture([{ name: '/absolute' }]), '안전하지'],
+      [zipFixture([{ name: 'C:/drive' }]), '안전하지'],
+      [zipFixture([{ name: 'link', attrs: 0xa0000000 }]), '링크'],
+      [zipFixture([{ ...same, size: 2 * 1024 ** 2 + 1 }]), '한도'],
+      [
+        zipFixture(Array.from({ length: 1025 }, (_, i) => ({ name: `${i}` }))),
+        '한도',
+      ],
+    ]) {
+      await drop(bad, empty);
+      await page.getByRole('alert').filter({ hasText: message }).waitFor();
+      assert.equal(await zip.count(), 0);
+    }
+  } finally {
+    await page.close();
+  }
+}
+
 export async function testNativeDropPairs(browser, images) {
   await testBrowserHexDrops(browser);
+  await testBrowserZipDrops(browser);
   await testShareFolders(browser, images);
   const page = await browser.newPage({ deviceScaleFactor: 2 });
   try {
     page.setDefaultTimeout(12000);
-    await page.addInitScript((images) => {
-      const callbacks = new Map();
-      const listeners = new Map();
-      let nextId = 0;
+    const archive = [...zipFixture([{ name: 'native.txt' }])];
+    await page.addInitScript(
+      ({ images, archive }) => {
+        const callbacks = new Map();
+        const listeners = new Map();
+        let nextId = 0;
 
-      Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
-      window.isTauri = true;
-      window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
-      window.__TAURI_INTERNALS__ = {
-        metadata: {
-          currentWindow: { label: 'main' },
-          currentWebview: { label: 'main' },
-        },
-        transformCallback(callback) {
-          const id = ++nextId;
-          callbacks.set(id, callback);
-          return id;
-        },
-        unregisterCallback(id) {
-          callbacks.delete(id);
-        },
-        async invoke(command, args) {
-          switch (command) {
-            case 'plugin:event|listen':
-              listeners.set(args.event, args.handler);
-              return args.handler;
-            case 'plugin:event|unlisten':
-              if (listeners.get(args.event) === args.eventId) {
-                listeners.delete(args.event);
-              }
-              return;
-            case 'choose_source':
-              window.choices = (window.choices || 0) + 1;
-              return new Promise((resolve) => {
-                window.finishChoice = resolve;
-              });
-            case 'directory':
-              if (args.path === '/sample/missing.txt') {
-                throw Error('경로를 확인할 수 없습니다.');
-              }
-              if (/^(Z:|\\\\)/.test(args.path)) {
-                if (args.path.endsWith('slow.txt')) {
-                  await new Promise(
-                    (resolve) => (window.finishShare = resolve),
-                  );
-                }
-                return { pin: `share:${args.path}` };
-              }
-              return args.path.endsWith('-folder');
-            case 'start_comparison':
-              return { id: 'empty', rows: [] };
-            case 'cancel_comparison':
-              return;
-            case 'read_binary': {
-              const { root, key, pin, requestId } = args;
-              if (key !== null || !requestId)
-                throw Error('직접 비교 경로 오류');
-              if (root === 'Z:\\raw.bin' && pin !== `share:${root}`)
-                throw Error('공유 선택 누락');
-              if (root.endsWith('/slow.bin')) {
-                window.runningHex = requestId;
-                await new Promise((resolve) => (window.finishHex = resolve));
-                throw Error('취소 후 도착한 Hex 오류');
-              }
-              if (root.endsWith('/denied.bin'))
-                throw Error('Hex 읽기 권한 거부');
-              return Uint8Array.of(0, root === 'Z:\\raw.bin' ? 65 : 66).buffer;
-            }
-            case 'cancel_text_read':
-              window.cancelledHex = args.requestId;
-              return;
-            case 'read_text':
-              if (args.root === '/sample/raw.dat')
-                throw '바이너리 파일은 열 수 없습니다.';
-              if (/^(Z:|\\\\)/.test(args.root)) {
-                if (args.pin !== `share:${args.root}`)
-                  throw Error('공유 선택 누락');
-                return { value: args.root, parent: '', revision: null };
-              }
-              return {
-                value: window.blockText?.[args.root] ?? args.root,
-                parent: '/sample',
-                revision: args.root,
-              };
-            case 'save_text':
-              if (window.rejectTextSave) throw Error('외부 변경 감지');
-              if (args.root.startsWith('/sample/normalized-')) {
-                await window.writeNormalizedFixture(args);
-              } else {
-                await window.writeSelectedLineFixture?.(args);
-              }
-              window.savedText = args;
-              return {
-                value: args.value,
-                parent: '/sample',
-                revision: 'saved',
-              };
-            case 'approve_exit':
-              window.approvedExit = true;
-              return;
-            case 'read_image_file': {
-              const remote = /^(Z:|\\\\)/.test(args.path);
-              if (remote && args.pin !== `share:${args.path}`)
-                throw Error('공유 선택 누락');
-              const path = remote
-                ? '/sample/' + args.path.split('\\').at(-1)
-                : args.path;
-              return Uint8Array.from(images[path]).buffer;
-            }
-            default:
-              throw Error(`예상하지 않은 Tauri 명령: ${command}`);
-          }
-        },
-      };
-      window.hasNativeDropListener = () => listeners.has('tauri://drag-leave');
-      window.requestNativeExit = () => {
-        const event = 'diffs-exit-requested';
-        const id = listeners.get(event);
-        callbacks.get(id)({ event, id, payload: null });
-      };
-      window.emitNativeDrop = (index, paths) => {
-        const event = 'tauri://drag-drop';
-        const id = listeners.get(event);
-        const rect = document
-          .querySelectorAll('.zone')
-          [index].getBoundingClientRect();
-        callbacks.get(id)({
-          event,
-          id,
-          payload: {
-            paths,
-            position: { x: rect.right - 8, y: rect.top + 8 },
+        Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
+        window.isTauri = true;
+        window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+        window.__TAURI_INTERNALS__ = {
+          metadata: {
+            currentWindow: { label: 'main' },
+            currentWebview: { label: 'main' },
           },
-        });
-      };
-    }, images);
+          transformCallback(callback) {
+            const id = ++nextId;
+            callbacks.set(id, callback);
+            return id;
+          },
+          unregisterCallback(id) {
+            callbacks.delete(id);
+          },
+          async invoke(command, args) {
+            switch (command) {
+              case 'plugin:event|listen':
+                listeners.set(args.event, args.handler);
+                return args.handler;
+              case 'plugin:event|unlisten':
+                if (listeners.get(args.event) === args.eventId) {
+                  listeners.delete(args.event);
+                }
+                return;
+              case 'choose_source':
+                window.choices = (window.choices || 0) + 1;
+                return new Promise((resolve) => {
+                  window.finishChoice = resolve;
+                });
+              case 'directory':
+                if (args.path === '/sample/missing.txt') {
+                  throw Error('경로를 확인할 수 없습니다.');
+                }
+                if (/^(Z:|\\\\)/.test(args.path)) {
+                  if (args.path.endsWith('slow.txt')) {
+                    await new Promise(
+                      (resolve) => (window.finishShare = resolve),
+                    );
+                  }
+                  return { pin: `share:${args.path}` };
+                }
+                return args.path.endsWith('-folder');
+              case 'start_comparison':
+                return { id: 'empty', rows: [] };
+              case 'cancel_comparison':
+                return;
+              case 'read_binary': {
+                const { root, key, pin, requestId } = args;
+                if (key !== null || !requestId)
+                  throw Error('직접 비교 경로 오류');
+                if (root === 'Z:\\raw.bin' && pin !== `share:${root}`)
+                  throw Error('공유 선택 누락');
+                if (root === 'Z:\\sample.ZIP') {
+                  if (pin !== `share:${root}`)
+                    throw Error('ZIP 공유 선택 누락');
+                  return Uint8Array.from(archive).buffer;
+                }
+                if (root.endsWith('/slow.zip')) {
+                  window.runningZip = requestId;
+                  await new Promise((resolve) => (window.finishZip = resolve));
+                  return Uint8Array.from(archive).buffer;
+                }
+                if (root.endsWith('/slow.bin')) {
+                  window.runningHex = requestId;
+                  await new Promise((resolve) => (window.finishHex = resolve));
+                  throw Error('취소 후 도착한 Hex 오류');
+                }
+                if (root.endsWith('/denied.bin'))
+                  throw Error('Hex 읽기 권한 거부');
+                return Uint8Array.of(0, root === 'Z:\\raw.bin' ? 65 : 66)
+                  .buffer;
+              }
+              case 'cancel_text_read':
+                window.cancelledHex = args.requestId;
+                return;
+              case 'read_text':
+                if (args.root === '/sample/raw.dat')
+                  throw '바이너리 파일은 열 수 없습니다.';
+                if (/^(Z:|\\\\)/.test(args.root)) {
+                  if (args.pin !== `share:${args.root}`)
+                    throw Error('공유 선택 누락');
+                  return { value: args.root, parent: '', revision: null };
+                }
+                return {
+                  value: window.blockText?.[args.root] ?? args.root,
+                  parent: '/sample',
+                  revision: args.root,
+                };
+              case 'save_text':
+                if (window.rejectTextSave) throw Error('외부 변경 감지');
+                if (args.root.startsWith('/sample/normalized-')) {
+                  await window.writeNormalizedFixture(args);
+                } else {
+                  await window.writeSelectedLineFixture?.(args);
+                }
+                window.savedText = args;
+                return {
+                  value: args.value,
+                  parent: '/sample',
+                  revision: 'saved',
+                };
+              case 'approve_exit':
+                window.approvedExit = true;
+                return;
+              case 'read_image_file': {
+                const remote = /^(Z:|\\\\)/.test(args.path);
+                if (remote && args.pin !== `share:${args.path}`)
+                  throw Error('공유 선택 누락');
+                const path = remote
+                  ? '/sample/' + args.path.split('\\').at(-1)
+                  : args.path;
+                return Uint8Array.from(images[path]).buffer;
+              }
+              default:
+                throw Error(`예상하지 않은 Tauri 명령: ${command}`);
+            }
+          },
+        };
+        window.hasNativeDropListener = () =>
+          listeners.has('tauri://drag-leave');
+        window.requestNativeExit = () => {
+          const event = 'diffs-exit-requested';
+          const id = listeners.get(event);
+          callbacks.get(id)({ event, id, payload: null });
+        };
+        window.emitNativeDrop = (index, paths) => {
+          const event = 'tauri://drag-drop';
+          const id = listeners.get(event);
+          const rect = document
+            .querySelectorAll('.zone')
+            [index].getBoundingClientRect();
+          callbacks.get(id)({
+            event,
+            id,
+            payload: {
+              paths,
+              position: { x: rect.right - 8, y: rect.top + 8 },
+            },
+          });
+        };
+      },
+      { images, archive },
+    );
     await page.goto(url);
     const zones = page.locator('.zone');
     const back = page.getByRole('button', { name: '뒤로 가기', exact: true });
@@ -672,6 +852,25 @@ export async function testNativeDropPairs(browser, images) {
     }
 
     const hex = page.getByRole('region', { name: '바이너리 Hex 비교' });
+    const zip = page.getByRole('region', { name: 'ZIP 내부 비교' });
+    const remoteZip = 'Z:\\sample.ZIP';
+    await drop(0, [remoteZip, texts[0]]);
+    await page
+      .getByRole('alert')
+      .filter({ hasText: 'ZIP과 다른 형식' })
+      .waitFor();
+    await drop(0, [remoteZip, remoteZip]);
+    await zip.getByRole('rowheader', { name: 'native.txt' }).waitFor();
+    await zip.getByRole('cell', { name: '동일', exact: true }).waitFor();
+    await back.click();
+    await drop(0, ['/sample/slow.zip', remoteZip]);
+    await page.waitForFunction(() => Boolean(window.runningZip));
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => window.cancelledHex === window.runningZip);
+    await page.evaluate(() => window.finishZip());
+    await zones.first().waitFor();
+    assert.equal(await zip.count(), 0);
+
     const raw = '/sample/raw.dat';
     await drop(0, [raw, texts[1]]);
     await hex.getByText('전체 바이트 동일').waitFor();

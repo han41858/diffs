@@ -180,12 +180,12 @@ export async function readBinary(
   signal.throwIfAborted();
   const limit = 1024 * 1024;
   const tooLarge =
-    'Hex 비교는 파일당 1 MiB까지 읽을 수 있습니다. 비교하지 않았습니다.';
-  const incomplete = 'Hex 파일을 끝까지 읽지 못했습니다.';
+    '바이트 읽기는 파일당 1 MiB까지 가능합니다. 비교하지 않았습니다.';
+  const incomplete = '파일을 끝까지 읽지 못했습니다.';
   let buffer: ArrayBuffer;
   if (source.files) {
     const file = source.files.get(key);
-    if (!file) throw Error('선택한 Hex 파일을 찾을 수 없습니다.');
+    if (!file) throw Error('선택한 파일을 찾을 수 없습니다.');
     if (file.size > limit) throw Error(tooLarge);
     buffer = await file.arrayBuffer();
     if (buffer.byteLength !== file.size) throw Error(incomplete);

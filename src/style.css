@@ -62,6 +62,7 @@ header {
   flex: 1;
 }
 
+.zip-view,
 .hex-view {
   display: flex;
   flex: 1;
@@ -70,6 +71,29 @@ header {
 }
 .hex-view .tools {
   flex-wrap: wrap;
+}
+.zip-scroll {
+  flex: 1;
+  overflow: auto;
+  background: white;
+}
+.zip-scroll table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.zip-scroll thead {
+  position: sticky;
+  top: 0;
+  background: #edf2fa;
+}
+.zip-scroll :is(th, td) {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.zip-view > p {
+  margin: 12px 22px;
 }
 .hex-scroll {
   flex: 1;

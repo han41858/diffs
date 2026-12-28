@@ -10,6 +10,7 @@ import { imageType } from './image-format';
 import { imageViewer } from './ImageView';
 import type { TextSide } from './Text';
 import { textViewer } from './text-viewer';
+import { zipViewer } from './ZipView';
 
 export type FileSides = [Source | null, Source | null];
 
@@ -50,19 +51,23 @@ const byteExtensions = new Set([
   'svg',
   'tif',
   'tiff',
-  'zip',
 ]);
 
 export function resolveFileViewer(
   sources: FileSides,
   path = '',
 ): { format: FileViewer } | { error: string } {
+  let zip = false;
   let image = false;
   let other = false;
   let binary = false;
   for (const source of sources) {
     if (!source) continue;
     const name = fileName(source, path);
+    if (name.toLowerCase().endsWith('.zip')) {
+      zip = true;
+      continue;
+    }
     if (imageType(name)) {
       image = true;
       continue;
@@ -71,6 +76,11 @@ export function resolveFileViewer(
     const dot = name.lastIndexOf('.');
     if (dot >= 0 && byteExtensions.has(name.slice(dot + 1).toLowerCase()))
       binary = true;
+  }
+  if (zip) {
+    return image || other
+      ? { error: 'ZIP과 다른 형식은 함께 비교할 수 없습니다.' }
+      : { format: zipViewer };
   }
   if (image && other) {
     return {

@@ -6,7 +6,7 @@ use std::{
 
 const LIMIT: usize = 1024 * 1024;
 const CHUNK: usize = 64 * 1024;
-const SIZE_ERROR: &str = "Hex 비교는 파일당 1 MiB까지 읽을 수 있습니다. 비교하지 않았습니다.";
+const SIZE_ERROR: &str = "바이트 읽기는 파일당 1 MiB까지 가능합니다. 비교하지 않았습니다.";
 const CHANGED: &str = "읽는 중 파일이 변경되었습니다. 다시 비교하세요.";
 
 pub(crate) fn read(file: &File, cancelled: &dyn Fn() -> bool) -> io::Result<Vec<u8>> {
@@ -83,6 +83,87 @@ mod tests {
         assert!(files
             .read_binary(&path, None, Some("invalid"), &|| false)
             .is_err());
+    }
+
+    fn stored_zip(entries: &[(&str, u8)]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut central = Vec::new();
+        for (name, value) in entries {
+            let crc: u32 = if *value == b'A' {
+                0xd3d99e8b
+            } else {
+                0x4ad0cf31
+            };
+            let mut local = [0; 30];
+            local[..4].copy_from_slice(b"PK\x03\x04");
+            local[4] = 20;
+            local[14..18].copy_from_slice(&crc.to_le_bytes());
+            local[18] = 1;
+            local[22] = 1;
+            local[26..28].copy_from_slice(&(name.len() as u16).to_le_bytes());
+            let mut entry = [0; 46];
+            entry[..4].copy_from_slice(b"PK\x01\x02");
+            entry[4] = 20;
+            entry[6] = 20;
+            entry[16..28].copy_from_slice(&local[14..26]);
+            entry[28..30].copy_from_slice(&local[26..28]);
+            entry[42..46].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+            central.extend_from_slice(&entry);
+            central.extend_from_slice(name.as_bytes());
+            bytes.extend_from_slice(&local);
+            bytes.extend_from_slice(name.as_bytes());
+            bytes.push(*value);
+        }
+        let mut end = [0; 22];
+        end[..4].copy_from_slice(b"PK\x05\x06");
+        end[8..10].copy_from_slice(&(entries.len() as u16).to_le_bytes());
+        end[10..12].copy_from_slice(&(entries.len() as u16).to_le_bytes());
+        end[12..16].copy_from_slice(&(central.len() as u32).to_le_bytes());
+        end[16..20].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+        bytes.extend(central);
+        bytes.extend(end);
+        bytes
+    }
+
+    #[test]
+    fn zip_inputs_pass_the_read_only_native_boundary_without_extraction() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let left = stored_zip(&[("body.txt", b'A'), ("left.txt", b'A')]);
+        let right = stored_zip(&[("body.txt", b'B')]);
+        let duplicate = stored_zip(&[("body.txt", b'A'), ("body.txt", b'B')]);
+        let mut corrupt = right.clone();
+        corrupt.pop();
+        let mut oversized = left.clone();
+        oversized.resize(LIMIT + 1, 0);
+        let samples = [
+            ("left.zip", left),
+            ("right.zip", right),
+            ("duplicate.zip", duplicate),
+            ("corrupt.zip", corrupt),
+            ("oversized.zip", oversized),
+        ];
+        for (name, bytes) in &samples {
+            fs::write(root.join(name), bytes).unwrap();
+        }
+        let files = Selections::default();
+        // The WebView validates and compares ZIP records; the native reader
+        // must deliver the original bytes, without touching archive paths.
+        for (name, bytes) in &samples {
+            let read = files.read_binary(&root, Some(name), None, &|| false);
+            if bytes.len() > LIMIT {
+                assert_eq!(read.unwrap_err(), SIZE_ERROR);
+            } else {
+                assert_eq!(read.unwrap().as_slice(), bytes.as_slice());
+            }
+        }
+        assert!(files
+            .read_binary(&root.join("left.zip"), None, None, &|| true)
+            .is_err());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), samples.len());
+        for (name, bytes) in &samples {
+            assert_eq!(&fs::read(root.join(name)).unwrap(), bytes);
+        }
     }
 
     #[test]
