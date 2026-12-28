@@ -198,6 +198,16 @@ async function testSyncPreview(browser) {
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
     assert.ok(await preview.evaluate((el) => el === document.activeElement));
+    const search = page.getByRole('searchbox', { name: /상대 경로 검색/ });
+    await search.fill('EMPTY');
+    await waitForFilter(page);
+    await preview.click();
+    assert.match(await contents('empty'), /생성/);
+    assert.match(await contents('right-only'), /건너뜀.*경로 범위 밖/);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    await search.fill('');
+    await waitForFilter(page);
     await button('좌우 바꾸기').click();
     await preview.click();
     assert.match(await contents('right-newer'), /덮어쓰기.*왼쪽 → 오른쪽/);

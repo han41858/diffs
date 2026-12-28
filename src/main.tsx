@@ -1358,7 +1358,11 @@ function Listing({
             snapshot={{
               rows,
               swapped,
-              matchesPath,
+              matchesPath:
+                search && matchesPath
+                  ? (path) =>
+                      matchesPath(path) && searchKey(path).includes(search)
+                  : matchesPath,
               partial,
               scanLimited,
               omitted: omittedPaths,
