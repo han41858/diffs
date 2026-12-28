@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { dispatchFolderKey } from './shortcuts.mjs';
 
 export async function testCopy(browser, url) {
   const page = await browser.newPage();
@@ -904,12 +905,13 @@ export async function testCopy(browser, url) {
       mock.defer = false;
       mock.deleted = false;
       mock.queueCalls = [];
+      let ticket = 0;
       ipc.invoke = async function (command, args) {
         switch (command) {
           case 'prepare_transfer_review':
             mock.queueReview = args;
             return {
-              id: 'queued-move',
+              id: 'ticket-' + ++ticket,
               status: 'ready',
               available: 8192,
               files: args.paths.map((path) => ({
@@ -922,8 +924,12 @@ export async function testCopy(browser, url) {
           case 'approve_transfer_review':
             mock.queueCalls.push(['approve', args.id, args.overwrite]);
             return;
+          case 'cancel_transfer_review':
+            mock.queueCalls.push(['remove', args.id]);
+            return;
           case 'activate_transfer_review':
             mock.queueCalls.push(['activate', args.id]);
+            if (args.id === 'ticket-2') throw Error('대상 변경 감지');
             return { id: 90, required: 1024, available: 8192 };
           case 'execute_copy':
             mock.queueCalls.push(['execute', args.id, args.overwrite]);
@@ -956,7 +962,17 @@ export async function testCopy(browser, url) {
     ]) {
       assert.equal(await item(name).isDisabled(), true);
     }
-    assert.equal(await item('경로 복사').isDisabled(), false);
+    await item('탐색기에서 보기').click();
+    await page
+      .getByRole('status')
+      .filter({ hasText: '요청을 운영체제에 전달' })
+      .waitFor();
+    await cell('오른쪽', 'src/b').press('Shift+F10');
+    await item('경로 복사').click();
+    await page.waitForFunction(
+      () => window.copyMock.clipboard === '/other-right/src/b',
+    );
+    await cell('오른쪽', 'src/b').press('Shift+F10');
     await item('왼쪽으로 이동').click();
     await dialog.getByRole('checkbox', { name: 'src/b 덮어쓰기' }).check();
     await dialog
@@ -975,13 +991,37 @@ export async function testCopy(browser, url) {
       paths: ['src/b'],
       moving: true,
     });
+    // Both toolbar and shortcut feed the same queue. Neither may start
+    // while the first job owns the patch.
+    const confirmWaiting = async () => {
+      await dialog.getByRole('checkbox', { name: 'src/c 덮어쓰기' }).check();
+      await dialog.getByRole('button', { name: '대기 등록' }).click();
+    };
+    await button('오른쪽으로 복사').click();
+    await confirmWaiting();
+    assert.equal(
+      await dispatchFolderKey(page, {
+        ctrlKey: true,
+        shiftKey: true,
+        key: 'R',
+      }),
+      false,
+    );
+    await confirmWaiting();
+    await page.getByText('전송 대기 3건', { exact: true }).click();
+    await button('3. 오른쪽으로 이동 위로').click();
+    await button('2. 오른쪽으로 이동 제거').click();
+    await button('2. 오른쪽으로 복사 제거').waitFor();
     await page.evaluate(() =>
       window.copyMock.finishQueue([{ path: 'src/a', status: 'copied' }]),
     );
     await page.waitForFunction(() => window.copyMock.finishQueuePatch);
     assert.deepEqual(await page.evaluate(() => window.copyMock.queueCalls), [
       ['execute', 7, []],
-      ['approve', 'queued-move', ['src/b']],
+      ['approve', 'ticket-1', ['src/b']],
+      ['approve', 'ticket-2', ['src/c']],
+      ['approve', 'ticket-3', ['src/c']],
+      ['remove', 'ticket-3'],
       ['patch', 7],
     ]);
     await page.evaluate(() =>
@@ -995,20 +1035,51 @@ export async function testCopy(browser, url) {
     assert.deepEqual(
       await page.evaluate(() => window.copyMock.queueCalls.slice(-2)),
       [
-        ['activate', 'queued-move'],
+        ['activate', 'ticket-1'],
         ['execute', 90, ['src/b']],
       ],
     );
     await page.evaluate(() =>
-      window.copyMock.finishQueue([{ path: 'src/b', status: 'moved' }]),
+      window.copyMock.finishQueue([{ path: 'src/b', status: 'cancelled' }]),
     );
     await page.waitForFunction(() =>
       window.copyMock.queueCalls.some(
         ([command, id]) => command === 'patch' && id === 90,
       ),
     );
+    await button('대기열 계속').waitFor();
+    assert.deepEqual(
+      await page.evaluate(() => window.copyMock.queueCalls.at(-1)),
+      ['patch', 90],
+    );
+    assert.equal(await button('뒤로 가기').isDisabled(), true);
+    await button('대기열 계속').click();
+    const stoppedQueue = page.locator('.transfer-queue');
+    await stoppedQueue
+      .getByText('대상 변경 감지')
+      .waitFor({ state: 'attached' });
+    if (!(await stoppedQueue.evaluate((el) => el.open)))
+      await stoppedQueue.locator('summary').click();
+    await button('1. 오른쪽으로 복사 재확인').click();
+    const conflict = dialog.getByRole('checkbox', { name: 'src/c 덮어쓰기' });
+    assert.equal(await conflict.isChecked(), false);
+    assert.equal(
+      await dialog.getByRole('button', { name: '재확인' }).isDisabled(),
+      true,
+    );
+    await button('취소').click();
+    await button('전체 대기 작업 제거').click();
     await page.waitForFunction(
       () => !document.querySelector('button[aria-label="뒤로 가기"]').disabled,
+    );
+    assert.deepEqual(
+      await page.evaluate(() =>
+        window.copyMock.queueCalls.filter(([op]) => op === 'activate'),
+      ),
+      [
+        ['activate', 'ticket-1'],
+        ['activate', 'ticket-2'],
+      ],
     );
     await page.evaluate(() => window.copyMock.restoreQueueInvoke());
     await button('복사 선택 해제').click();
@@ -1160,7 +1231,15 @@ export async function testCopy(browser, url) {
     await progress.waitFor();
     assert.equal(await rename.isDisabled(), true);
     await cell('오른쪽', 'other').press('Shift+F10');
-    assert.equal(await menu.count(), 0);
+    await menu.waitFor();
+    assert.equal(await item('왼쪽으로 복사').isEnabled(), true);
+    assert.equal(await item('왼쪽으로 이동').isEnabled(), true);
+    assert.equal(await item('이름 변경').isDisabled(), true);
+    assert.equal(await item('휴지통으로 이동').isDisabled(), true);
+    await item('이름 변경').press('Enter');
+    assert.equal(await menu.isVisible(), true);
+    assert.equal(await page.getByRole('dialog').count(), 0);
+    await page.keyboard.press('Escape');
     await page.evaluate(() =>
       window.copyMock.finish([{ path: 'other', status: 'copied' }]),
     );
@@ -1258,6 +1337,13 @@ export async function testCopy(browser, url) {
       '/other-right/renamed',
     );
     assert.deepEqual(await page.evaluate(() => window.copyMock.entryActions), [
+      ...['reveal', 'path'].map((action) => ({
+        baseline: '2',
+        roots: ['/other-left', '/other-right'],
+        side: 1,
+        path: 'src/b',
+        action,
+      })),
       {
         baseline: '2',
         roots: ['/other-left', '/other-right'],

@@ -353,6 +353,7 @@ export default function CopyTools({
       );
     });
     let results: TransferResult[];
+    let recheck: string | undefined;
     try {
       const outcomes = await invoke<TransferResult[]>('execute_copy', {
         progress,
@@ -370,6 +371,9 @@ export default function CopyTools({
           },
       );
     } catch (error) {
+      // Native validation runs again inside execute_copy. A rejected ticket
+      // must stay visible for explicit review, never be automatically retried.
+      if (job.reviewed) recheck = String(error) || '전송 결과를 확인하세요.';
       results = job.plan.files.map((file) => ({
         path: file.path,
         changed: file.changed,
@@ -386,6 +390,10 @@ export default function CopyTools({
       restoreFocus();
     setTransfer(undefined);
     const refreshed = await refresh(id);
+    if (recheck) {
+      const reason = recheck;
+      setJobs((items) => [{ ...job, reason }, ...items]);
+    }
     if (!refreshed) {
       setPaused(
         '이전 전송의 목록을 갱신하지 못했습니다. 대기 작업을 비우고 목록을 새로 고침하세요.',
@@ -482,6 +490,7 @@ export default function CopyTools({
       const index = items.findIndex((item) => item.key === key);
       const next = index + offset;
       if (index < 0 || next < 0 || next >= items.length) return items;
+      if (items[index].reason || items[next].reason) return items;
       const reordered = [...items];
       [reordered[index], reordered[next]] = [reordered[next], reordered[index]];
       return reordered;

@@ -696,12 +696,9 @@ function Listing({
     async (transferId?: number) => {
       if (transferId === undefined && (busy || transferring || preparing))
         return false;
-      const refreshed = await refresh(
-        () => capturePosition(false, transferId),
-        transferId,
-      );
+      // Capacity is independent of the potentially slow network patch.
       setSpaceRevision((value) => value + 1);
-      return refreshed;
+      return refresh(() => capturePosition(false, transferId), transferId);
     },
     [busy, capturePosition, preparing, refresh, transferring],
   );

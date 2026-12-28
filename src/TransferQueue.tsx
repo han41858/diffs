@@ -66,16 +66,17 @@ export default function TransferQueue({
                 {reason && <p>{reason}</p>}
                 <div className="transfer-queue-actions">
                   {([-1, 1] as const).map((offset) => {
-                    const outside = i + offset < 0 || i + offset >= jobs.length;
+                    const neighbor = jobs[i + offset];
+                    const disabled = !neighbor || !!reason || !!neighbor.reason;
                     const direction = offset < 0 ? '위로' : '아래로';
                     return (
                       <button
                         key={offset}
                         type="button"
                         aria-label={`${label} ${direction}`}
-                        aria-disabled={outside}
+                        aria-disabled={disabled}
                         onClick={() => {
-                          if (!outside) onReorder(key, offset);
+                          if (!disabled) onReorder(key, offset);
                         }}
                       >
                         {direction}
