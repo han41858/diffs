@@ -20,6 +20,7 @@ export function comparisonStatus(
   if (row.descendantStructureChanged)
     return row.contentChanged ? 'structure-and-content' : 'structure';
   if (row.contentChanged) return 'changed';
+  if (!partial && row.status === 'limited') return 'limited';
   return partial || row.waiting || row.status !== 'same' ? 'pending' : 'same';
 }
 

@@ -22,6 +22,47 @@ fn begin(copies: &Mutex<Copies>) -> CompareRequest {
 }
 
 #[test]
+fn refresh_inherits_committed_exclusions_and_empty_scope_clears_them() {
+    let temp = tempdir().unwrap();
+    let [left, right] = folders(temp.path());
+    fs::create_dir(left.join("cache")).unwrap();
+    fs::write(left.join("cache/original"), b"left only").unwrap();
+    let copies = Mutex::new(Copies::default());
+    let limited = begin(&copies)
+        .run_scoped(
+            &copies,
+            [&left, &right],
+            false,
+            vec!["cache".into()],
+            |_| {},
+        )
+        .unwrap();
+    assert_eq!(limited.omitted, ["cache"]);
+    assert!(limited.rows.is_empty());
+
+    fs::create_dir(right.join("cache")).unwrap();
+    fs::write(right.join("cache/new"), b"right only").unwrap();
+    let refreshed = begin(&copies)
+        .run_refresh(&copies, &left, &right, |_| {})
+        .unwrap();
+    assert_eq!(refreshed.omitted, ["cache"]);
+    assert!(refreshed.rows.is_empty());
+
+    let full = begin(&copies)
+        .run_scoped(&copies, [&left, &right], true, Vec::new(), |_| {})
+        .unwrap();
+    assert!(full.omitted.is_empty());
+    assert!(full
+        .rows
+        .iter()
+        .any(|row| row.path == "cache/original" && row.status == "left"));
+    assert!(full
+        .rows
+        .iter()
+        .any(|row| row.path == "cache/new" && row.status == "right"));
+}
+
+#[test]
 fn reports_batched_discoveries_and_keeps_legacy_rows() {
     let temp = tempdir().unwrap();
     let [left, right] = folders(temp.path());

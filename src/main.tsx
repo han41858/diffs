@@ -382,6 +382,7 @@ const comparisonLabels: Record<FolderSettings['comparison'], string> = {
 function Listing({
   roots,
   comparisonBaseline,
+  scanLimited,
   rows,
   partial,
   failedPaths,
@@ -411,6 +412,7 @@ function Listing({
 }: {
   roots: [string, string];
   comparisonBaseline: string | null;
+  scanLimited: boolean;
   rows: Row[];
   sharedFolder: boolean;
   partial: boolean;
@@ -1193,10 +1195,13 @@ function Listing({
       return;
     setElapsed({ startedAt, seconds: (performance.now() - startedAt) / 1000 });
   }, [startedAt, counts.remaining, elapsed]);
+  const scopePrefix = scanLimited ? '탐색 범위 내 ' : '';
   const outcome = errors
     ? `비교 오류 · ${errors}개 경로`
     : !rows.length
-      ? '두 폴더에 비교할 항목이 없습니다.'
+      ? scanLimited
+        ? '탐색한 범위에 비교할 항목이 없습니다.'
+        : '두 폴더에 비교할 항목이 없습니다.'
       : `차이 ${differences}개 · ${(elapsed?.seconds ?? 0).toFixed(1)}초 소요`;
   const precisionLabel = !matchesPath
     ? '정밀 비교 대기 · glob 패턴 오류'
@@ -1207,7 +1212,7 @@ function Listing({
           : '범위 내 정밀 비교 대상 없음'
         : errors
           ? outcome
-          : `정밀 비교 완료 · ${outcome}`
+          : `${scopePrefix}정밀 비교 완료 · ${outcome}`
       : busy || transferring || preparing
         ? '정밀 비교 대기'
         : precisionProgress.running && !automaticPaused
@@ -1520,6 +1525,7 @@ function Listing({
         {partial ? null : comparison !== 'automatic' ? (
           <div className="precision-progress">
             <span role="status">
+              {scanLimited && '탐색 범위 내 · '}
               {comparisonLabels[comparison]} · 내용 동일 {counts.sameFiles}개 ·
               내용 다름 {counts.changedFiles}개 · 내용 미판정 {counts.remaining}
               개
@@ -1577,7 +1583,9 @@ function Listing({
           </div>
         ) : (
           <p role="status">
-            {!remaining && rows.length && !errors ? '비교 완료 · ' : ''}
+            {!remaining && rows.length && !errors
+              ? `${scopePrefix}비교 완료 · `
+              : ''}
             {outcome}
           </p>
         )}
@@ -2846,6 +2854,7 @@ function App() {
             key={listingRevision}
             roots={[pair[0]!.path, pair[1]!.path]}
             comparisonBaseline={scanScope.length ? null : baseline.current}
+            scanLimited={scanScope.length > 0}
             sharedFolder={Boolean(pair[0]?.share || pair[1]?.share)}
             rows={listingRows}
             partial={!rows}
