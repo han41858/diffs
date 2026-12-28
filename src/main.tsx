@@ -982,7 +982,7 @@ function Listing({
 
   // Walk the sorted, filtered tree rather than the expanded viewport. Rows
   // that are not differences can still anchor a move to the nearest target.
-  const differenceNavigation = useMemo(() => {
+  const differenceIndex = useMemo(() => {
     const orderByPath = new Map<string, number>();
     const items: { order: number; row: Entry }[] = [];
     function visit(nodes: Entry[]) {
@@ -1007,7 +1007,7 @@ function Listing({
     if (!partial && filtered) visit(filtered);
     return { orderByPath, items };
   }, [filtered, partial, failedPaths]);
-  const { orderByPath, items } = differenceNavigation;
+  const { orderByPath, items } = differenceIndex;
   const order = orderByPath.get(detailPath ?? rowWindow.focused ?? selected);
   let index = 0;
   if (order !== undefined) {
