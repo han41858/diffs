@@ -3,6 +3,7 @@ import {
   filterTree,
   filterTreeSteps,
   isCommonFolder,
+  pendingMetadata,
   type Entry,
 } from './tree';
 import type { FolderSettings } from './recent';
@@ -29,6 +30,10 @@ function matchesStatus(
   if (mode === 'diff')
     return ['left', 'right', 'changed', 'pending'].includes(row.status);
   if (mode === 'changed') return !row.folder && row.contentChanged;
+  if (mode === 'metadata-same' || mode === 'metadata-different')
+    return pendingMetadata(row) === mode;
+  if (mode === 'pending')
+    return !row.folder && !row.scan && row.status === mode;
   return row.status === mode;
 }
 
