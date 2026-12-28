@@ -41,6 +41,7 @@ type Request = Omit<WaitingTransfer, 'reason'> & {
   baseline: string;
   reviewed: boolean;
   replacing?: true;
+  expected?: Choice[];
   selected: string[];
   recursive: boolean;
   filtering: boolean;
@@ -92,6 +93,19 @@ export type TransferCommands = {
 };
 
 const conflict = (item: Choice) => item.exists && !item.directory;
+const reviewAfterRecovery = '새 목록 기준으로 전송 범위를 재확인하세요.';
+
+function sameScope(expected: Choice[], files: Choice[]) {
+  const byPath = new Map(files.map((file) => [file.path, file]));
+  return (
+    files.length === expected.length &&
+    byPath.size === files.length &&
+    expected.every(({ path, target, directory }) => {
+      const file = byPath.get(path);
+      return file && file.target === target && !!file.directory === !!directory;
+    })
+  );
+}
 
 export default function CopyTools({
   selection,
@@ -106,6 +120,7 @@ export default function CopyTools({
   comparisonBaseline,
   clear,
   refresh,
+  refreshComparison,
   restoreFocus,
   transferSlot,
   onTransferChange,
@@ -124,7 +139,8 @@ export default function CopyTools({
   busy: boolean;
   comparisonBaseline: string | null;
   clear: () => void;
-  refresh: (id: number) => Promise<boolean>;
+  refresh: (id: number, uncertain?: boolean) => Promise<boolean>;
+  refreshComparison: (baseline: string) => Promise<boolean>;
   restoreFocus: () => void;
   transferSlot: HTMLDivElement | null;
   onTransferChange: (active: boolean) => void;
@@ -140,6 +156,14 @@ export default function CopyTools({
   const nextKey = useRef(0);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [paused, setPaused] = useState<string>();
+  const [recovery, setRecovery] = useState<{
+    baseline: string;
+    error?: string;
+  }>();
+  const recoveryBaseline = useRef<string | undefined>(undefined);
+  const recoveryGate = useRef(false);
+  const [recovering, setRecovering] = useState(false);
+  const needsRecovery = !!recovery && recovery.baseline === comparisonBaseline;
   const runner = useRef(false);
   const [running, setRunning] = useState(false);
   const locked = useRef(false);
@@ -149,7 +173,11 @@ export default function CopyTools({
   const settled = execution?.phase === 'settled' ? execution : undefined;
   const measurement = transfer ?? settled;
   const percent = measurement
-    ? transferPercent(measurement.total, measurement.progress)
+    ? transferPercent(
+        measurement.total,
+        measurement.progress,
+        transfer?.moving ?? settled?.report.operation === '이동',
+      )
     : undefined;
   const [error, setError] = useState('');
   const [plan, setPlan] = useState<Plan>();
@@ -209,6 +237,13 @@ export default function CopyTools({
       (data) => {
         if (!valid) {
           releaseReview(data.id);
+          return;
+        }
+        if (request.expected && !sameScope(request.expected, data.files)) {
+          releaseReview(data.id);
+          setError(
+            '등록한 원본 유형 또는 대상 경로가 달라졌습니다. 이 작업을 제거하세요.',
+          );
           return;
         }
         setPlan(data);
@@ -277,13 +312,18 @@ export default function CopyTools({
     request?.reviewed && !request.replacing && plan?.reason,
   );
   const canConfirm =
-    !busy && !saving && !!plan && (deferred || (plan.id !== null && count > 0));
+    !busy &&
+    !saving &&
+    !needsRecovery &&
+    !!plan &&
+    (deferred || (plan.id !== null && count > 0));
   async function register() {
     if (
       !request ||
       !plan ||
       !canConfirm ||
       confirming.current ||
+      recoveryBaseline.current === request.baseline ||
       !requestGate.current
     )
       return;
@@ -327,7 +367,7 @@ export default function CopyTools({
     setSaving(false);
   }
 
-  async function runJob(job: Job) {
+  async function runJob(job: Job, baseline: string) {
     setExecution({ phase: 'preparing' });
     let id: number;
     try {
@@ -390,7 +430,7 @@ export default function CopyTools({
       );
     });
     let results: TransferResult[];
-    let recheck: string | undefined;
+    let uncertain = false;
     try {
       const outcomes = await invoke<TransferResult[]>('execute_copy', {
         progress,
@@ -398,6 +438,9 @@ export default function CopyTools({
         overwrite: job.approved,
       });
       const byPath = new Map(outcomes.map((item) => [item.path, item]));
+      uncertain = job.plan.files.some(
+        ({ path, error }) => !error && !byPath.has(path),
+      );
       results = job.plan.files.map(
         ({ path, error, changed }) =>
           byPath.get(path) ?? {
@@ -408,14 +451,13 @@ export default function CopyTools({
           },
       );
     } catch (error) {
-      // Native validation runs again inside execute_copy. A rejected ticket
-      // must stay visible for explicit review, never be automatically retried.
-      if (job.reviewed) recheck = String(error) || '전송 결과를 확인하세요.';
+      // A rejected invocation does not prove that native execution never wrote.
+      uncertain = true;
       results = job.plan.files.map((file) => ({
         path: file.path,
         changed: file.changed,
         status: 'failed',
-        error: file.error || String(error),
+        error: file.error || `결과를 확인할 수 없습니다: ${String(error)}`,
       }));
     } finally {
       receiving = false;
@@ -442,21 +484,11 @@ export default function CopyTools({
           }
         : current,
     );
-    const refreshed = await refresh(id);
-    if (recheck) {
-      const reason = recheck;
-      setJobs((items) => [{ ...job, reason }, ...items]);
-    }
-    if (!refreshed) {
-      setPaused(
-        '이전 전송의 목록을 갱신하지 못했습니다. 대기 작업을 비우고 목록을 새로 고침하세요.',
-      );
-      setJobs((items) =>
-        items.map((item) => ({
-          ...item,
-          reason: '비교 기준을 다시 확인해야 합니다.',
-        })),
-      );
+    const refreshed = await refresh(id, uncertain).catch(() => false);
+    if (!refreshed || uncertain) {
+      recoveryBaseline.current = baseline;
+      setRecovery({ baseline });
+      setPaused(undefined);
     } else if (stopped) {
       setPaused(
         '이전 전송이 실패했거나 취소되었습니다. 결과를 확인한 뒤 대기열을 계속하세요.',
@@ -464,11 +496,68 @@ export default function CopyTools({
     }
   }
 
+  useLayoutEffect(() => {
+    if (!needsRecovery) return;
+    releaseReview(plan?.id);
+    const stale = new Set(
+      jobs.filter(
+        (job) => job.plan.id !== null || job.reason !== reviewAfterRecovery,
+      ),
+    );
+    if (!stale.size) return;
+    for (const job of stale) releaseReview(job.plan.id);
+    setJobs((items) =>
+      items.map((job) =>
+        stale.has(job)
+          ? {
+              ...job,
+              expected: job.expected ?? job.plan.files,
+              plan: { files: job.plan.files, id: null },
+              approved: [],
+              reason: reviewAfterRecovery,
+            }
+          : job,
+      ),
+    );
+  }, [jobs, needsRecovery, plan?.id]);
+
+  async function recover(trigger: HTMLButtonElement) {
+    if (
+      !needsRecovery ||
+      !comparisonBaseline ||
+      blocked ||
+      runner.current ||
+      requestGate.current ||
+      recoveryGate.current
+    )
+      return;
+    recoveryGate.current = true;
+    setRecovering(true);
+    try {
+      if (!(await refreshComparison(comparisonBaseline)))
+        throw Error('목록을 다시 확인하지 못했습니다.');
+      if (document.activeElement === trigger) restoreFocus();
+      recoveryBaseline.current = undefined;
+      setRecovery(undefined);
+      setPaused('새 목록에서 대기 작업을 재확인하거나 제거한 뒤 계속하세요.');
+    } catch (reason) {
+      setRecovery({ baseline: comparisonBaseline, error: String(reason) });
+    } finally {
+      recoveryGate.current = false;
+      setRecovering(false);
+    }
+  }
+
   const unacknowledgedFailure =
     settled?.failed && reports.includes(settled.report);
   const waitingForUser =
     jobs.length > 0 &&
-    Boolean(paused || jobs[0].reason || (running && settled?.stopped));
+    Boolean(
+      needsRecovery ||
+      paused ||
+      jobs[0].reason ||
+      (running && settled?.stopped),
+    );
   const taskbarStatus = transfer
     ? transfer.paused
       ? 'paused'
@@ -504,11 +593,12 @@ export default function CopyTools({
       if (paused) setPaused(undefined);
       return;
     }
-    if (busy || paused || job.reason) return;
+    if (busy || paused || needsRecovery || job.reason || !comparisonBaseline)
+      return;
     runner.current = true;
     setRunning(true);
     setJobs((items) => items.slice(1));
-    void runJob(job).finally(() => {
+    void runJob(job, comparisonBaseline).finally(() => {
       runner.current = false;
       setRunning(false);
     });
@@ -516,7 +606,8 @@ export default function CopyTools({
 
   const blocked = disabled || busy || !!request;
   const selectedCount = selection.paths.size;
-  const cannotTransfer = blocked || !selectedCount || !targets.length;
+  const cannotTransfer =
+    blocked || needsRecovery || !selectedCount || !targets.length;
   function open(next: Request) {
     requestGate.current = true;
     onPrepareChange(true);
@@ -540,7 +631,14 @@ export default function CopyTools({
   }
   function review(key: number) {
     const job = jobs.find((item) => item.key === key);
-    if (!job?.reason || blocked || requestGate.current || !comparisonBaseline)
+    if (
+      !job?.reason ||
+      blocked ||
+      needsRecovery ||
+      recoveryGate.current ||
+      requestGate.current ||
+      !comparisonBaseline
+    )
       return;
     releaseReview(job.plan.id);
     open({
@@ -551,7 +649,7 @@ export default function CopyTools({
     });
   }
   function remove(key?: number) {
-    if (requestGate.current) return;
+    if (requestGate.current || recoveryGate.current) return;
     const removing =
       key === undefined ? jobs : jobs.filter((item) => item.key === key);
     for (const item of removing) releaseReview(item.plan.id);
@@ -564,6 +662,7 @@ export default function CopyTools({
     );
   }
   function reorder(key: number, offset: -1 | 1) {
+    if (needsRecovery || recoveryGate.current) return;
     setJobs((items) => {
       const index = items.findIndex((item) => item.key === key);
       const next = index + offset;
@@ -690,11 +789,31 @@ export default function CopyTools({
             {running && !transfer && (
               <p role="status">전송 확인 또는 목록 갱신 중…</p>
             )}
+            {needsRecovery && (
+              <div className="transfer-queue">
+                <p role="status">
+                  {recovering
+                    ? '목록 다시 확인 중…'
+                    : '이전 전송의 결과 또는 변경 경로를 확인하지 못했습니다.'}
+                </p>
+                {recovery.error && <p role="alert">{recovery.error}</p>}
+                <button
+                  type="button"
+                  aria-disabled={blocked || running || recovering}
+                  onClick={(event) => void recover(event.currentTarget)}
+                >
+                  목록 다시 확인
+                </button>
+              </div>
+            )}
             <TransferQueue
               jobs={jobs}
               paused={paused}
               busy={blocked}
+              needsRecovery={needsRecovery}
+              recovering={recovering}
               onPauseChange={(pause) => {
+                if (needsRecovery || recoveryGate.current) return;
                 if (!pause) clearSettledTransfer();
                 setPaused(pause ? '대기열을 일시중지했습니다.' : undefined);
               }}
@@ -730,6 +849,9 @@ export default function CopyTools({
               {request.destination} 경로로{' '}
               {moving ? '옮깁니다.' : '복사합니다.'}
             </p>
+            {needsRecovery && (
+              <p role="alert">목록을 다시 확인한 뒤 검토하세요.</p>
+            )}
             {plan?.reason && <p role="alert">{plan.reason}</p>}
             {request.filtering && (
               <p>현재 필터에 해당하는 항목만 포함합니다.</p>
