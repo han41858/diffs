@@ -54,6 +54,25 @@ async fn available_space(path: PathBuf) -> Result<u64, String> {
 }
 
 #[tauri::command]
+async fn sync_trash_available(
+    roots: [PathBuf; 2],
+    target: usize,
+    paths: Vec<(String, bool)>,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(feature = "native-trash")]
+        return diffs::copy::recycle::preview_available([&roots[0], &roots[1]], target, &paths);
+        #[cfg(not(feature = "native-trash"))]
+        {
+            let _ = (roots, target, paths);
+            false
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn read_text(
     root: PathBuf,
     key: Option<String>,
@@ -551,6 +570,7 @@ fn main() {
             folder_parent,
             double_click_interval_ms,
             available_space,
+            sync_trash_available,
             read_text,
             save_text,
             approve_exit,

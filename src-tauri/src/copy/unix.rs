@@ -57,7 +57,7 @@ fn local_move_fs(file: &File) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn local_move_fs(file: &File) -> bool {
+pub(super) fn local_move_fs(file: &File) -> bool {
     use std::os::fd::AsRawFd;
 
     #[repr(C)]

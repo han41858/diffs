@@ -830,7 +830,7 @@ export async function testFolderRefresh(browser) {
               };
             }),
           );
-        assert.equal(buttonLayout.length, 9);
+        assert.equal(buttonLayout.length, 10);
         for (const button of buttonLayout) {
           const { center, height, padding, columnGap, fontSize } = button;
           assert.ok(Math.abs(center - buttonLayout[0].center) < 1);
