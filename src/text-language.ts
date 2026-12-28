@@ -48,12 +48,49 @@ const extensions = new Map([
   ['dockerfile', 'dockerfile'],
 ]);
 
+function fileExtension(name: string) {
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? name.slice(dot + 1) : '';
+}
+
 export function textLanguage(fileName: string) {
   const name = fileName.toLowerCase();
-  const dot = name.lastIndexOf('.');
-  return (
-    names.get(name) ??
-    (dot > 0 ? extensions.get(name.slice(dot + 1)) : undefined) ??
-    'plaintext'
-  );
+  return names.get(name) ?? extensions.get(fileExtension(name)) ?? 'plaintext';
+}
+
+export type CommentRange = [start: number, end: number];
+export type CommentScannerFactory = () => (line: string) => CommentRange[];
+
+export function textComparisonRule(fileName: string) {
+  return fileExtension(fileName.toLowerCase()) === 'jsonc'
+    ? createJsoncCommentScanner
+    : undefined;
+}
+
+function createJsoncCommentScanner() {
+  let inString = false;
+  let inBlock = false;
+
+  return (line: string): CommentRange[] => {
+    const ranges: CommentRange[] = [];
+    for (let i = 0; i < line.length || (i === 0 && inBlock);) {
+      if (inBlock || (!inString && line.startsWith('/*', i))) {
+        const close = line.indexOf('*/', inBlock ? i : i + 2);
+        inBlock = close === -1;
+        const end = inBlock ? line.length : close + 2;
+        ranges.push([i, end]);
+        if (inBlock) break;
+        i = end;
+      } else if (!inString && line.startsWith('//', i)) {
+        ranges.push([i, line.length]);
+        break;
+      } else if (inString && line[i] === '\\') {
+        i += 2;
+      } else {
+        if (line[i] === '"') inString = !inString;
+        i++;
+      }
+    }
+    return ranges;
+  };
 }
