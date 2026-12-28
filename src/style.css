@@ -269,6 +269,29 @@ button:not(.row, .zone-trigger, [data-source]):hover {
   flex: 1;
   min-height: 0;
 }
+.text-original:not([hidden]) {
+  display: contents;
+}
+.structured-text {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.structured-text .tools {
+  flex-wrap: wrap;
+}
+.structured-text ol {
+  margin: 0;
+  padding: 8px 22px 8px 46px;
+}
+.structured-text li {
+  padding: 6px 0;
+  overflow-wrap: anywhere;
+}
+.structured-text code {
+  unicode-bidi: isolate;
+  white-space: pre-wrap;
+}
 .monaco-editor .diffs-inline-removed {
   background-color: rgb(63 125 255 / 27%);
 }
@@ -723,6 +746,15 @@ button.row:hover {
   min-height: 0;
   background: var(--line);
 }
+.image-panes--overlay {
+  grid-template-columns: minmax(0, 1fr);
+}
+.image-opacity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
 .image-panes > section {
   display: flex;
   flex-direction: column;
@@ -737,15 +769,32 @@ button.row:hover {
   font-size: 14px;
 }
 .image-stage {
+  position: relative;
   container-type: size;
   flex: 1;
   min-height: 0;
+  overflow: clip;
+}
+.image-stage[data-pannable] {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.image-stage[data-pannable]:active {
+  cursor: grabbing;
+}
+.image-stage[data-pannable] :is(.image-original, .image-mask) {
+  image-rendering: pixelated;
 }
 .image-frame {
-  position: relative;
-  width: min(var(--frame-width), 100cqw, calc(100cqh * var(--frame-ratio)));
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: calc(
+    min(var(--frame-width), 100cqw, 100cqh * var(--frame-ratio)) *
+      var(--image-zoom)
+  );
   aspect-ratio: var(--frame-ratio);
-  margin-inline: auto;
   background: #edf1f6;
 }
 .image-original,
@@ -755,6 +804,9 @@ button.row:hover {
 }
 .image-original {
   background: white;
+}
+.image-panes--overlay .image-original {
+  background: transparent;
 }
 .image-mask,
 .image-extra {

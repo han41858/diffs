@@ -530,6 +530,15 @@ export async function testFolder(browser, dir) {
       }),
     ],
     ['size.png', wide, await image('image/png', 480, 360)],
+    [
+      'large.png',
+      await image('image/png', 5000, 64),
+      await image('image/png', 5000, 64, {
+        x: 2501,
+        y: 32,
+        rgba: [255, 0, 0, 255],
+      }),
+    ],
   ]) {
     await writeFile(join(dir, 'a/images', name), a);
     await writeFile(join(dir, 'b/images', name), b);
@@ -806,7 +815,16 @@ export async function testFolder(browser, dir) {
   assert.equal(await page.locator('button[title="binary"]').count(), 1);
   await dist.click();
   await page.locator('button[title="binary"]').dblclick();
-  await page.getByText(/바이너리/).waitFor();
+  const binaryView = page.getByRole('region', { name: '바이너리 Hex 비교' });
+  await binaryView.getByText('전체 바이트 동일').waitFor();
+  assert.deepEqual(
+    (await binaryView.locator('.hex-bytes').allTextContents()).map((s) =>
+      s.trim(),
+    ),
+    ['002A', '002A'],
+  );
+  await back.click();
+  await dist.waitFor();
   assert.equal(await page.locator('button.row').count(), 7);
   const include = globEditor(page, 'Include');
   const statusBox = await status.boundingBox();

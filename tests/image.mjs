@@ -108,6 +108,14 @@ export async function testImages({
   await assertRestoredList();
 
   const highlight = preview.getByRole('checkbox', { name: '픽셀 차이 강조' });
+  const zoomIn = preview.getByRole('button', { name: '확대', exact: true });
+  const zoomOut = preview.getByRole('button', { name: '축소', exact: true });
+  const reset = preview.getByRole('button', { name: '배율 복원' });
+  const overlay = preview.getByRole('button', { name: '겹쳐 보기' });
+  const composite = preview.getByRole('region', { name: '겹쳐 보기' });
+  const opacity = preview.getByRole('slider', {
+    name: '오른쪽 이미지 불투명도',
+  });
   const overlays = preview.locator('.image-mask, .image-extra');
   async function openPair(name) {
     await fileRow(name).dblclick();
@@ -120,8 +128,10 @@ export async function testImages({
   assert.equal(await overlays.count(), 0);
   await back.click();
 
-  async function assertPixel(side, x, y) {
-    const mask = side.locator('.image-mask[width="960"][height="240"]');
+  async function assertPixel(side, x, y, width = 960, height = 240) {
+    const mask = side.locator(
+      `.image-mask[width="${width}"][height="${height}"]`,
+    );
     assert.deepEqual(
       await mask.evaluate(
         (canvas, { x, y }) => {
@@ -141,7 +151,7 @@ export async function testImages({
     );
   }
 
-  async function capturePixelArea(locator) {
+  async function capturePixelArea(locator, sampleX = x, sampleY = y) {
     const png = (await locator.screenshot({ scale: 'css' })).toString('base64');
     return page.evaluate(
       async ({ png, x, y }) => {
@@ -156,7 +166,7 @@ export async function testImages({
         context.drawImage(image, 2 - px, 2 - py);
         return Array.from(context.getImageData(0, 0, 5, 5).data);
       },
-      { png, x, y },
+      { png, x: sampleX, y: sampleY },
     );
   }
 
@@ -206,6 +216,90 @@ export async function testImages({
   await openPair('alpha.png');
   await assertPixel(left, clear.x, clear.y);
   await assertPixel(right, clear.x, clear.y);
+  await overlay.click();
+  assert.equal(await opacity.inputValue(), '50');
+  assert.equal(await composite.locator('.image-mask').count(), 1);
+  await assertPixel(composite, clear.x, clear.y);
+  await highlight.uncheck();
+  // At 2× the pixelated layers give each source pixel a 2×2 CSS area.
+  // Sample its center in page coordinates, not in a rounded element crop.
+  await zoomIn.click();
+  const layers = composite.locator('img');
+  const sampleAlpha = async () => {
+    const bounds = await layers.evaluateAll(async (images) => {
+      await Promise.all(images.map((image) => image.decode()));
+      return images.map((image) => {
+        const { x, y, width, height } = image.getBoundingClientRect();
+        return {
+          x: x + window.scrollX,
+          y: y + window.scrollY,
+          scaleX: width / image.naturalWidth,
+          scaleY: height / image.naturalHeight,
+        };
+      });
+    });
+    assert.equal(bounds.length, 2);
+    const [base, upper] = bounds;
+    assert.deepEqual(base, upper);
+    assert.equal(base.scaleX, 2);
+    assert.equal(base.scaleY, 2);
+    const clip = {
+      x: Math.floor(base.x + (clear.x + 0.5) * base.scaleX),
+      y: Math.floor(base.y + (clear.y + 0.5) * base.scaleY),
+      width: 1,
+      height: 1,
+    };
+    const png = (await page.screenshot({ clip, scale: 'css' })).toString(
+      'base64',
+    );
+    return page.evaluate(async (png) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${png}`;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 1;
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0);
+      return Array.from(context.getImageData(0, 0, 1, 1).data);
+    }, png);
+  };
+  const half = await sampleAlpha();
+  await opacity.press('Home');
+  assert.equal(await opacity.inputValue(), '0');
+  const hidden = await sampleAlpha();
+  await opacity.press('End');
+  assert.equal(await opacity.inputValue(), '100');
+  const shown = await sampleAlpha();
+  assert.deepEqual(hidden, [237, 241, 246, 255]);
+  assert.ok(hidden[0] > half[0] && half[0] > shown[0]);
+  // The upper fixture has alpha 128/255 before applying the slider opacity.
+  for (const [actual, expected] of [
+    [half, [193, 212, 248]],
+    [shown, [150, 183, 251]],
+  ]) {
+    assert.equal(actual[3], 255);
+    assert.ok(
+      expected.every((channel, i) => Math.abs(channel - actual[i]) <= 2),
+      `합성 픽셀: ${actual} (기대 RGB: ${expected})`,
+    );
+  }
+  await swap.click();
+  assert.equal(await opacity.inputValue(), '100');
+  // The transparent upper pixel must not cover the partially opaque lower one.
+  const swappedSample = await sampleAlpha();
+  assert.ok(
+    swappedSample.every((channel, i) => Math.abs(channel - shown[i]) <= 1),
+  );
+  await swap.click();
+  await overlay.click();
+  assert.equal(await opacity.count(), 0);
+  assert.equal(await highlight.isChecked(), false);
+  await back.click();
+
+  await openPair('large.png');
+  for (let i = 0; i < 3; i++) await zoomIn.click();
+  await assertPixel(left, 2501 - 2048, 32, 1024, 64);
+  await assertPixel(right, 2501 - 2048, 32, 1024, 64);
   await back.click();
   await page.setViewportSize(originalViewport);
 
@@ -248,6 +342,103 @@ export async function testImages({
       swapped ? [extraStyles[1], extraStyles[0]] : extraStyles,
     );
   }
+  const leftStage = left.locator('.image-stage');
+  const rightStage = right.locator('.image-stage');
+  const camera = (stage) =>
+    stage.evaluate((el) => {
+      const stage = el.getBoundingClientRect();
+      const frame = el.querySelector('.image-frame').getBoundingClientRect();
+      return {
+        x: (stage.x + stage.width / 2 - frame.x) / frame.width,
+        y: (stage.y + stage.height / 2 - frame.y) / frame.height,
+        width: frame.width,
+        height: frame.height,
+      };
+    });
+  async function assertCenter(stage, expected) {
+    const actual = await camera(stage);
+    assert.ok(Math.abs(actual.x - expected.x) < 0.002);
+    assert.ok(Math.abs(actual.y - expected.y) < 0.002);
+  }
+  const fit = await camera(leftStage);
+  await zoomOut.click();
+  near((await camera(leftStage)).width, fit.width / 2);
+  near((await camera(rightStage)).width, fit.width / 2);
+  await reset.click();
+  await zoomIn.click();
+  const zoomed = await camera(leftStage);
+  near(zoomed.width, fit.width * 2);
+  near((await camera(rightStage)).width, zoomed.width);
+
+  const stage = await leftStage.boundingBox();
+  const px = stage.x + stage.width / 2;
+  const py = stage.y + stage.height / 2;
+  await page.mouse.move(px, py);
+  await page.mouse.down();
+  await page.mouse.move(px + 38, py - 28, { steps: 4 });
+  await page.mouse.up();
+  const dragged = {
+    x: fit.x - 38 / zoomed.width,
+    y: fit.y + 28 / zoomed.height,
+  };
+  await assertCenter(leftStage, dragged);
+  await assertCenter(rightStage, dragged);
+  await rightStage.press('ArrowRight');
+  const moved = { ...dragged, x: dragged.x + 32 / zoomed.width };
+  await assertCenter(leftStage, moved);
+  await assertCenter(rightStage, moved);
+
+  await overlay.click();
+  await left.waitFor({ state: 'detached' });
+  const overlayStage = composite.locator('.image-stage');
+  await assertCenter(overlayStage, moved);
+  const layerSpecs = () =>
+    composite
+      .locator('.image-original')
+      .evaluateAll((images) =>
+        images.map((image) => [
+          parseFloat(image.style.width),
+          parseFloat(image.style.height),
+          image.style.opacity,
+        ]),
+      );
+  const [base, upper] = await layerSpecs();
+  near(base[0], 100);
+  near(base[1], 200 / 3);
+  assert.equal(base[2], '');
+  assert.deepEqual(upper, [50, 100, '0.5']);
+  await swap.click();
+  assert.deepEqual(await layerSpecs(), [
+    [...upper.slice(0, 2), ''],
+    [...base.slice(0, 2), '0.5'],
+  ]);
+  assert.deepEqual(
+    await extra.evaluateAll((els) => els.map((el) => el.getAttribute('style'))),
+    [extraStyles[1], extraStyles[0]],
+  );
+  await assertCenter(overlayStage, moved);
+  await swap.click();
+  await overlay.click();
+  await assertCenter(leftStage, moved);
+  await assertCenter(rightStage, moved);
+  await reset.click();
+  near((await camera(leftStage)).width, fit.width);
+  near((await camera(rightStage)).width, fit.width);
+  await assertCenter(leftStage, fit);
+  await assertCenter(rightStage, fit);
+
+  await zoomIn.click();
+  await overlay.click();
+  await opacity.press('Home');
+  await highlight.uncheck();
+  await back.click();
+  await openPair('size.png');
+  assert.equal(await overlay.getAttribute('aria-pressed'), 'false');
+  assert.equal(await reset.isDisabled(), true);
+  await assertCenter(leftStage, fit);
+  await assertCenter(rightStage, fit);
+  await overlay.click();
+  assert.equal(await opacity.inputValue(), '50');
   await back.click();
 
   const nestedImage = fileRow('left/shared.PNG');
@@ -257,7 +448,20 @@ export async function testImages({
     await left.getByText('원본: 2 × 3 px', { exact: true }).waitFor();
     await right.getByText('파일 없음', { exact: true }).waitFor();
     assert.equal(await right.getByRole('img').count(), 0);
-    assert.equal(await highlight.count(), 0);
+    for (const control of [
+      highlight,
+      zoomIn,
+      zoomOut,
+      reset,
+      overlay,
+      opacity,
+    ]) {
+      assert.equal(await control.count(), 0);
+    }
+    assert.equal(
+      await preview.locator('.image-stage[data-pannable]').count(),
+      0,
+    );
     assert.equal(await overlays.count(), 0);
     if (keyboard) await page.keyboard.press('Escape');
     else await back.click();
