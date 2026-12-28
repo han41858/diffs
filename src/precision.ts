@@ -1,4 +1,5 @@
 import { cancelComparison, type Row } from './files';
+import type { PathScope } from './folder-filter';
 import type { ComparisonMode } from './recent';
 
 export type Verdict = { previous: Row; row: Row };
@@ -19,6 +20,8 @@ const batchInterval = 64;
 
 export class PrecisionQueue {
   private waiting = new Map<string, Row>();
+  private eligible = new Set<string>();
+  private scope: PathScope = null;
   private reading = new Map<string, Row>();
   private ready = new Map<string, Verdict>();
   private requested = new Set<string>();
@@ -42,32 +45,51 @@ export class PrecisionQueue {
     this.add(rows);
   }
 
+  private enqueue(row: Row) {
+    this.waiting.set(row.path, row);
+    if (this.scope?.(row.path)) this.eligible.add(row.path);
+  }
+
   add(rows: Row[]) {
     for (const row of rows) {
-      if (row.status === 'pending') this.waiting.set(row.path, row);
+      if (row.status === 'pending') this.enqueue(row);
     }
   }
 
   // Policy only gates new dispatches. In-flight answers still have to match
   // the live session and the pending row before they can be published.
-  setPolicy(mode: ComparisonMode, automaticPaused: boolean) {
+  setPolicy(mode: ComparisonMode, automaticPaused: boolean, scope: PathScope) {
     if (mode !== this.mode) this.requested.clear();
     this.mode = mode;
     this.automaticPaused = automaticPaused;
+    if (scope !== this.scope) {
+      this.scope = scope;
+      this.eligible.clear();
+      // Keep excluded rows in their original FIFO order without walking them
+      // on every dispatch. An invalid pattern admits no new work.
+      if (scope) {
+        for (const path of this.waiting.keys()) {
+          if (scope(path)) this.eligible.add(path);
+        }
+      }
+      for (const path of this.requested) {
+        if (!scope?.(path)) this.requested.delete(path);
+      }
+    }
     this.schedule();
   }
 
   request(paths: Iterable<string>) {
     if (this.mode !== 'manual' || this.paused || this.closed) return;
     for (const path of paths) {
-      if (this.waiting.has(path)) this.requested.add(path);
+      if (this.eligible.has(path)) this.requested.add(path);
     }
     this.schedule();
   }
 
   private manualPath() {
     for (const path of this.requested) {
-      if (this.waiting.has(path)) return path;
+      if (this.eligible.has(path)) return path;
     }
   }
 
@@ -98,6 +120,7 @@ export class PrecisionQueue {
   forget(paths: Iterable<string>) {
     for (const path of paths) {
       this.waiting.delete(path);
+      this.eligible.delete(path);
       this.reading.delete(path);
       this.ready.delete(path);
       this.requested.delete(path);
@@ -108,10 +131,8 @@ export class PrecisionQueue {
   // answers, even if their IPC delivery beat the patch response.
   rebind(id: string) {
     this.controller.abort();
-    for (const row of this.reading.values()) this.waiting.set(row.path, row);
-    for (const { previous } of this.ready.values()) {
-      this.waiting.set(previous.path, previous);
-    }
+    for (const row of this.reading.values()) this.enqueue(row);
+    for (const { previous } of this.ready.values()) this.enqueue(previous);
     this.reading.clear();
     this.ready.clear();
     this.controller = new AbortController();
@@ -133,7 +154,7 @@ export class PrecisionQueue {
     }
     if (
       this.dispatchTimer === undefined &&
-      this.waiting.size &&
+      this.eligible.size &&
       this.reading.size < parallel &&
       this.ready.size + this.reading.size < batchSize &&
       (this.automatic ||
@@ -152,7 +173,7 @@ export class PrecisionQueue {
       return;
     const priority = automatic ? this.priority() : [];
     while (
-      this.waiting.size &&
+      this.eligible.size &&
       this.reading.size < parallel &&
       this.ready.size + this.reading.size < batchSize
     ) {
@@ -160,14 +181,15 @@ export class PrecisionQueue {
       // keeps changing. An empty viewport also falls back to FIFO.
       const visible =
         automatic && ++this.dispatched % 8 !== 0
-          ? priority.find((path) => this.waiting.has(path))
+          ? priority.find((path) => this.eligible.has(path))
           : undefined;
       const path = automatic
-        ? (visible ?? this.waiting.keys().next().value)
+        ? (visible ?? this.eligible.values().next().value)
         : this.manualPath();
       if (path === undefined) return;
       const previous = this.waiting.get(path)!;
       this.waiting.delete(path);
+      this.eligible.delete(path);
       this.reading.set(path, previous);
       const id = this.id;
       const { signal } = this.controller;

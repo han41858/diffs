@@ -158,6 +158,7 @@ export async function testProgressiveComparison(browser) {
                     rows: [
                       file('one.txt', 'same'),
                       file('group/copied.txt', 'same'),
+                      file('blocked.txt'),
                     ],
                     removed: [],
                     errors: [],
@@ -283,12 +284,33 @@ export async function testProgressiveComparison(browser) {
     assert.equal(await row('group/nested.txt').count(), 0);
     await complete('1', third.path);
     const fourth = (await calls(4))[3];
-    assert.deepEqual([fourth.path, fourth.visible], ['a02.txt', false]);
-    await row('group').locator('[data-folder-toggle]').first().click();
+    assert.deepEqual(
+      [fourth.path, fourth.visible],
+      ['group/nested.txt', false],
+    );
+    await setGlob(page, 'Exclude', '[abc');
+    await list
+      .getByRole('alert')
+      .filter({ hasText: '잘못된 glob 패턴' })
+      .waitFor();
+    assert.equal(await cancel.getAttribute('aria-disabled'), 'true');
     await complete('1', fourth.path);
-    const fifth = (await calls(5))[4];
-    assert.deepEqual([fifth.path, fifth.visible], ['group/nested.txt', true]);
+    await setGlob(page, 'Exclude', 'group/**');
+    await status.getByText(/범위 밖 미판정 38개/).waitFor();
+    assert.equal((await calls(4)).length, 4);
+    await setGlob(page, 'Exclude', '');
+    await status
+      .getByText(/범위 처리 완료 · 1 \/ 1 · 범위 밖 미판정 38개/)
+      .waitFor();
+    assert.equal(await status.getByText(/정밀 비교 완료/).count(), 0);
+    assert.equal(await cancel.getAttribute('aria-disabled'), 'true');
+    await row('group').locator('[data-folder-toggle]').first().click();
+    await assertRowStatus(row('group/nested.txt'), '내용 다름');
+    await filter(/동일/);
     await setGlob(page, 'Include', '');
+    const fifth = (await calls(5))[4];
+    assert.deepEqual([fifth.path, fifth.visible], ['a02.txt', false]);
+    await filter(/차이만/);
     const sort = page.getByRole('button', { name: /^왼쪽 이름 정렬/ });
     await sort.click();
     await sort.click();
@@ -337,6 +359,9 @@ export async function testProgressiveComparison(browser) {
     await filter('차이만');
     await assertRowStatus(row('a10.txt'), '정밀 비교 대기');
     await row('a10.txt').locator('button.left').click();
+    await filter(/내용 다름/);
+    assert.equal(await row('a10.txt').count(), 0);
+    assert.deepEqual(await counts(), { reads: 7, scans: 1, cancellations: 0 });
     await status.getByRole('button', { name: '선택 항목 정밀 비교' }).click();
     const requested = (await calls(8))[7];
     assert.deepEqual([requested.id, requested.path], ['1', 'a10.txt']);
@@ -345,6 +370,7 @@ export async function testProgressiveComparison(browser) {
     await assertRowStatus(row('a10.txt'), '내용 다름');
     assert.deepEqual(await counts(), { reads: 8, scans: 1, cancellations: 0 });
     await setGlob(page, 'Include', '');
+    await filter(/차이만/);
     await comparison.selectOption('automatic');
     await swap.click();
     await assertRowStatus(row('one.txt'), '오른쪽에만');
@@ -381,6 +407,7 @@ export async function testProgressiveComparison(browser) {
     assert.equal(await row('a00.txt').count(), 0);
     assert.equal(await row('one.txt').count(), 0);
     await filter(/왼쪽에만/);
+    await setGlob(page, 'Exclude', 'blocked.txt');
     await row('one.txt').locator('button.left').click();
     await page.getByRole('button', { name: '오른쪽으로 복사' }).click();
     await page.waitForFunction(() => window.precisionMock.preparing);
@@ -422,6 +449,11 @@ export async function testProgressiveComparison(browser) {
       window.precisionMock.auto = true;
       window.precisionMock.finishPatch();
     });
+    await status
+      .getByText(/범위 처리 완료 · 41 \/ 41 · 범위 밖 미판정 1개/)
+      .waitFor();
+    assert.ok(!(await calls(10)).some(({ path }) => path === 'blocked.txt'));
+    await setGlob(page, 'Exclude', '');
     await page.waitForFunction(() => {
       const bar = document.querySelector('.precision-progress progress');
       return bar.value === bar.max;
@@ -444,7 +476,11 @@ export async function testProgressiveComparison(browser) {
     await assertRowStatus(row(old[0].path), '내용 다름');
     await filter(/차이만/);
     const requests = await page.evaluate(() => window.precisionMock.requests);
-    assert.equal(requests.filter(({ id }) => id === '3').length, 41);
+    assert.equal(requests.filter(({ id }) => id === '3').length, 42);
+    assert.deepEqual(
+      requests.filter(({ path }) => path === 'blocked.txt').map(({ id }) => id),
+      ['3'],
+    );
     assert.equal(
       new Set(requests.map(({ id, path }) => `${id}:${path}`)).size,
       requests.length,

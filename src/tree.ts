@@ -367,6 +367,43 @@ export function snapshot(rows: Row[]): Snapshot {
   return value;
 }
 
+type PathMatcher = (path: string) => boolean;
+const refined = new WeakSet<Row>();
+const precisionSummaries = new WeakMap<
+  Row[],
+  { matchesPath: PathMatcher; remaining: number; completed: number }
+>();
+
+export function precisionCounts(rows: Row[], matchesPath: PathMatcher | null) {
+  if (!matchesPath) return { remaining: 0, completed: 0 };
+  const cached = precisionSummaries.get(rows);
+  if (cached?.matchesPath === matchesPath) return cached;
+
+  const { previous, changes } = snapshot(rows);
+  const baseRows = previous?.deref();
+  const base = baseRows && precisionSummaries.get(baseRows);
+  let remaining = 0;
+  let completed = 0;
+  if (base?.matchesPath === matchesPath && changes) {
+    remaining = base.remaining;
+    completed = base.completed;
+    for (const row of changes) {
+      if (!matchesPath(row.path)) continue;
+      remaining--;
+      completed++;
+    }
+  } else {
+    for (const row of rows) {
+      if (row.status === 'pending') {
+        if (matchesPath(row.path)) remaining++;
+      } else if (refined.has(row) && matchesPath(row.path)) completed++;
+    }
+  }
+  const result = { matchesPath, remaining, completed };
+  precisionSummaries.set(rows, result);
+  return result;
+}
+
 // Verdicts only resolve pending pairs. Metadata patches always start a new snapshot.
 export function applyVerdicts(
   rows: Row[],
@@ -388,6 +425,7 @@ export function applyVerdicts(
       continue;
     if (next === rows) next = rows.slice();
     const updated = { ...previous, status: row.status, error: row.error };
+    refined.add(updated);
     next[index] = updated;
     changes.push(updated);
     count(nextCounts, previous, -1);
