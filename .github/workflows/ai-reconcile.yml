@@ -12,11 +12,11 @@ on:
     workflows: ['필수 검사', 'AI 자동 개발']
     types: [completed]
 permissions: {}
-concurrency:
-  group: ai-reconcile
-  queue: max
 jobs:
   reconcile:
+    concurrency:
+      group: ai-reconcile
+      cancel-in-progress: false
     name: 누락된 실행 찾기
     if: >-
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
@@ -41,7 +41,7 @@ jobs:
       deployments: read
     steps:
       - name: 대기 또는 중단된 이슈 재확인
-        uses: han41858/ai-dev-workflows@9d24da7be8d4797828752fe535963f8dd1e7d4f4f474e8517fe946d0dd3ead00
+        uses: han41858/ai-dev-workflows@4197343c1bcbf1f5d4325cb85c2094bc55092b8dce77b2fd4a8f576a97c5b8a8
         with:
           stage: v3-reconcile
         env:
