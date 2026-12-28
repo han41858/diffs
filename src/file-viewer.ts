@@ -1,5 +1,11 @@
 import type { ComponentType } from 'react';
-import { fileName, type Source, type TextSnapshot } from './files';
+import {
+  BinaryTextError,
+  fileName,
+  type Source,
+  type TextSnapshot,
+} from './files';
+import { hexViewer } from './HexView';
 import { imageType } from './image-format';
 import { imageViewer } from './ImageView';
 import type { TextSide } from './Text';
@@ -31,9 +37,9 @@ export type FileViewer = {
   }) => Promise<OpenFileViewer>;
 };
 
-const specializedViewers = [{ matches: imageType, viewer: imageViewer }];
-const unsupported = new Set([
+const byteExtensions = new Set([
   'avif',
+  'bin',
   'bmp',
   'gif',
   'heic',
@@ -51,25 +57,43 @@ export function resolveFileViewer(
   sources: FileSides,
   path = '',
 ): { format: FileViewer } | { error: string } {
-  let format: FileViewer | undefined;
+  let image = false;
+  let other = false;
+  let binary = false;
   for (const source of sources) {
     if (!source) continue;
     const name = fileName(source, path);
-    const specialized = specializedViewers.find(({ matches }) => matches(name));
+    if (imageType(name)) {
+      image = true;
+      continue;
+    }
+    other = true;
     const dot = name.lastIndexOf('.');
-    const extension = dot < 0 ? '' : name.slice(dot + 1).toLowerCase();
-    if (!specialized && unsupported.has(extension)) {
-      return { error: `지원하지 않는 파일 형식입니다: .${extension}` };
-    }
-    const next = specialized?.viewer ?? textViewer;
-    if (format && format !== next) {
-      // Keep the same message when the input order is reversed.
-      const [a, b] = format === textViewer ? [next, format] : [format, next];
-      return {
-        error: `${a.label}와 ${b.label}는 함께 비교할 수 없습니다. 같은 종류의 파일을 선택하세요.`,
-      };
-    }
-    format = next;
+    if (dot >= 0 && byteExtensions.has(name.slice(dot + 1).toLowerCase()))
+      binary = true;
   }
-  return format ? { format } : { error: '열 파일을 선택하세요.' };
+  if (image && other) {
+    return {
+      error: `이미지와 ${binary ? '바이너리' : '텍스트'}는 함께 비교할 수 없습니다. 같은 종류의 파일을 선택하세요.`,
+    };
+  }
+  if (image) return { format: imageViewer };
+  if (other) return { format: binary ? hexViewer : textViewer };
+  return { error: '열 파일을 선택하세요.' };
+}
+
+export async function openFileViewer(
+  format: FileViewer,
+  input: Parameters<FileViewer['open']>[0],
+  onFallback: (format: FileViewer) => void,
+): Promise<OpenFileViewer> {
+  try {
+    return await format.open(input);
+  } catch (error) {
+    input.signal.throwIfAborted();
+    if (format !== textViewer || !(error instanceof BinaryTextError))
+      throw error;
+    onFallback(hexViewer);
+    return hexViewer.open(input);
+  }
 }

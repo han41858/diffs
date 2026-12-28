@@ -93,6 +93,12 @@ async function testShareFolders(browser, images) {
                     left: info,
                     right: info,
                   },
+                  {
+                    path: 'nested/raw.bin',
+                    status: 'changed',
+                    left: info,
+                    right: info,
+                  },
                 ];
                 if (!args.refresh) return { id, rows };
                 return new Promise((resolve, reject) => {
@@ -114,6 +120,17 @@ async function testShareFolders(browser, images) {
                 return args.root === local
                   ? { value: 'local', parent: local, revision: 'local' }
                   : { value: 'share', parent: '', revision: null };
+              case 'read_binary': {
+                const { root, key, pin } = args;
+                if (
+                  ![local, mapped].includes(root) ||
+                  key !== 'nested/raw.bin' ||
+                  pin ||
+                  !args.requestId
+                )
+                  throw Error('공유 바이너리 비교 경로 누락');
+                return Uint8Array.of(0, root === local ? 65 : 66, 255).buffer;
+              }
               case 'read_image':
                 if (args.key !== 'pixel.png') throw Error('비교 키 누락');
                 if (mock.deferImage && args.root === local) {
@@ -199,6 +216,22 @@ async function testShareFolders(browser, images) {
       null,
     );
     await sessions.getByRole('button', { name: '닫기' }).click();
+    await side('nested').press('Enter');
+    const raw = side('nested/raw.bin');
+    await raw.press('Enter');
+    const hex = page.getByRole('region', { name: '바이너리 Hex 비교' });
+    await hex.getByText('값 차이 1바이트 · 한쪽 끝 0바이트').waitFor();
+    await hex.getByRole('button', { name: '다음 차이' }).click();
+    assert.deepEqual(await hex.locator('[data-active]').allTextContents(), [
+      '41',
+      '42',
+    ]);
+    await button('뒤로 가기').click();
+    await raw.waitFor();
+    assert.equal(
+      await raw.evaluate((element) => element === document.activeElement),
+      true,
+    );
     await page.evaluate(() => (window.shareFolderMock.deferImage = true));
     const pixel = side('pixel.png');
     await pixel.press('Enter');
@@ -359,7 +392,101 @@ async function testShareFolders(browser, images) {
   }
 }
 
+async function testBrowserHexDrops(browser) {
+  const page = await browser.newPage();
+  try {
+    await page.goto(url);
+    const zone = page.locator('.zone').first();
+    const hex = page.getByRole('region', { name: '바이너리 Hex 비교' });
+    const next = hex.getByRole('button', { name: '다음 차이' });
+    const previous = hex.getByRole('button', { name: '이전 차이' });
+    const scroller = hex.getByRole('region', { name: '좌우 바이트 스크롤' });
+    const active = hex.locator('[data-active]');
+    const back = page.getByRole('button', { name: '뒤로 가기' });
+    const drop = async (sizes, mode) => {
+      await zone.waitFor();
+      await zone.evaluate(
+        (target, { sizes, mode }) => {
+          const dataTransfer = new DataTransfer();
+          for (const [side, size] of sizes.entries()) {
+            const bytes = new Uint8Array(size).fill(65);
+            if (mode === 'changes') {
+              bytes[1] = 0;
+              if (side === 1) for (const i of [0, 2048, 4096]) bytes[i] = 66;
+            }
+            if (mode === 'invalid' && size) bytes[0] = 255;
+            const extension = ['changes', 'invalid'].includes(mode)
+              ? 'dat'
+              : 'bin';
+            dataTransfer.items.add(new File([bytes], `${side}.${extension}`));
+          }
+          target.dispatchEvent(
+            new DragEvent('drop', { bubbles: true, dataTransfer }),
+          );
+        },
+        { sizes, mode },
+      );
+    };
+    await drop([4097, 4098], 'changes');
+    await hex.getByText('값 차이 3바이트 · 한쪽 끝 1바이트').waitFor();
+    assert.match(await hex.locator('.hex-chars').first().textContent(), /^A\./);
+    for (const offset of ['000000', '000800', '001000', '001001']) {
+      await next.click();
+      await hex
+        .getByRole('status')
+        .filter({ hasText: `0x${offset}` })
+        .waitFor();
+      assert.deepEqual(
+        await active.allTextContents(),
+        offset === '001001' ? ['--', '41'] : ['41', '42'],
+      );
+    }
+    assert.equal(await next.isDisabled(), true);
+    assert.deepEqual(
+      await active.evaluateAll((cells) =>
+        cells.map((cell) => cell.dataset.difference),
+      ),
+      ['tail', 'tail'],
+    );
+    const positions = await active.evaluateAll((cells) =>
+      cells.map((cell) => cell.getBoundingClientRect().top),
+    );
+    assert.equal(positions[0], positions[1]);
+    assert.ok(await scroller.evaluate((element) => element.scrollTop > 0));
+    await page.getByRole('button', { name: '좌우 바꾸기' }).click();
+    assert.deepEqual(await active.allTextContents(), ['41', '--']);
+    await previous.click();
+    await hex.getByRole('status').filter({ hasText: '0x001000' }).waitFor();
+    assert.deepEqual(await active.allTextContents(), ['42', '41']);
+    await scroller.evaluate((element) => (element.scrollTop = 0));
+    await active.first().waitFor({ state: 'detached' });
+    await hex.locator('[data-row-offset="0"]').waitFor();
+    assert.equal(await page.locator('.monaco-editor').count(), 0);
+    await back.click();
+
+    await drop([0, 1], 'invalid');
+    await hex.getByText('값 차이 0바이트 · 한쪽 끝 1바이트').waitFor();
+    await next.click();
+    assert.deepEqual(await active.allTextContents(), ['--', 'FF']);
+    await back.click();
+    const limit = 1024 ** 2;
+    for (const size of [0, limit]) {
+      await drop([size, size], 'equal');
+      await hex.getByText('전체 바이트 동일').waitFor();
+      assert.equal(await next.isDisabled(), true);
+      assert.ok((await hex.locator('[data-row-offset]').count()) < 100);
+      await back.click();
+    }
+    await drop([0, limit + 1], 'over');
+    await page.getByRole('alert').filter({ hasText: '1 MiB' }).waitFor();
+    assert.equal(await hex.count(), 0);
+  } finally {
+    await page.close();
+  }
+}
+
 export async function testNativeDropPairs(browser, images) {
+  await testBrowserHexDrops(browser);
   await testShareFolders(browser, images);
   const page = await browser.newPage({ deviceScaleFactor: 2 });
   try {
@@ -417,7 +544,27 @@ export async function testNativeDropPairs(browser, images) {
               return { id: 'empty', rows: [] };
             case 'cancel_comparison':
               return;
+            case 'read_binary': {
+              const { root, key, pin, requestId } = args;
+              if (key !== null || !requestId)
+                throw Error('직접 비교 경로 오류');
+              if (root === 'Z:\\raw.bin' && pin !== `share:${root}`)
+                throw Error('공유 선택 누락');
+              if (root.endsWith('/slow.bin')) {
+                window.runningHex = requestId;
+                await new Promise((resolve) => (window.finishHex = resolve));
+                throw Error('취소 후 도착한 Hex 오류');
+              }
+              if (root.endsWith('/denied.bin'))
+                throw Error('Hex 읽기 권한 거부');
+              return Uint8Array.of(0, root === 'Z:\\raw.bin' ? 65 : 66).buffer;
+            }
+            case 'cancel_text_read':
+              window.cancelledHex = args.requestId;
+              return;
             case 'read_text':
+              if (args.root === '/sample/raw.dat')
+                throw '바이너리 파일은 열 수 없습니다.';
               if (/^(Z:|\\\\)/.test(args.root)) {
                 if (args.pin !== `share:${args.root}`)
                   throw Error('공유 선택 누락');
@@ -521,6 +668,40 @@ export async function testNativeDropPairs(browser, images) {
       assert.equal(await preview.locator('.image-mask').count(), 2);
       await back.click();
     }
+
+    const hex = page.getByRole('region', { name: '바이너리 Hex 비교' });
+    const raw = '/sample/raw.dat';
+    await drop(0, [raw, texts[1]]);
+    await hex.getByText('전체 바이트 동일').waitFor();
+    await back.click();
+    await drop(0, ['Z:\\raw.bin', raw]);
+    await hex.getByText('값 차이 1바이트 · 한쪽 끝 0바이트').waitFor();
+    await back.click();
+    await drop(0, [raw, '/sample/denied.bin']);
+    await page
+      .getByRole('alert')
+      .filter({ hasText: 'Hex 읽기 권한 거부' })
+      .waitFor();
+    assert.equal(await hex.count(), 0);
+    await drop(0, ['/sample/slow.bin', raw]);
+    await page.waitForFunction(() => Boolean(window.runningHex));
+    await page.getByRole('button', { name: 'Hex 읽기 취소' }).click();
+    await page
+      .getByRole('status')
+      .filter({ hasText: 'Hex 읽기를 취소했습니다.' })
+      .waitFor();
+    await page.waitForFunction(() => window.cancelledHex === window.runningHex);
+    await drop(0, texts);
+    await page.getByText('Text Compare', { exact: true }).waitFor();
+    await page.evaluate(async () => {
+      window.finishHex();
+      await new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      );
+    });
+    assert.equal(await page.getByText('취소 후 도착한 Hex 오류').count(), 0);
+    assert.equal(await hex.count(), 0);
+    await back.click();
 
     const remoteText = 'Z:\\z.txt';
     await drop(0, [remoteText, texts[1]]);
@@ -740,7 +921,7 @@ export async function testNativeDropPairs(browser, images) {
       [0, [folders[0], texts[0]], '폴더와 파일'],
       [1, [pictures[0], texts[0]], '이미지와 텍스트'],
       [0, [texts[0], pictures[0]], '이미지와 텍스트'],
-      [0, ['/sample/unsupported.GIF', texts[0]], '지원하지 않는 파일 형식'],
+      [0, ['/sample/raw.GIF', pictures[0]], '이미지와 바이너리'],
       [0, [...texts, '/sample/third.txt'], '최대 두 항목'],
       [1, [texts[0], '/sample/missing.txt'], '경로를 확인할 수 없습니다'],
     ]) {

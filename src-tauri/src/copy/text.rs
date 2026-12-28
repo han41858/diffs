@@ -78,6 +78,16 @@ fn checked_text(
     Ok((value, before, metadata))
 }
 
+pub(crate) fn with_read_target<T>(
+    root: &Path,
+    key: Option<&str>,
+    read: impl FnOnce(&File, &Dir) -> io::Result<T>,
+) -> io::Result<T> {
+    let (parent, name) = target(root, key)?;
+    let dir = Dir::root(&parent)?;
+    read(&dir.file(&name)?, &dir)
+}
+
 pub fn open(root: &Path, key: Option<&str>) -> io::Result<Snapshot> {
     open_cancellable(root, key, &|| false)
 }
@@ -87,22 +97,22 @@ pub fn open_cancellable(
     key: Option<&str>,
     cancelled: &dyn Fn() -> bool,
 ) -> io::Result<Snapshot> {
-    let (parent, name) = target(root, key)?;
-    let dir = Dir::root(&parent)?;
-    let (value, rev, _) = checked_text(&dir.file(&name)?, VIEW_LIMIT, cancelled)?;
-    if value.len() > LIMIT {
-        return Ok(Snapshot {
-            large: true,
+    with_read_target(root, key, |file, dir| {
+        let (value, rev, _) = checked_text(file, VIEW_LIMIT, cancelled)?;
+        if value.len() > LIMIT {
+            return Ok(Snapshot {
+                large: true,
+                value,
+                parent: String::new(),
+                revision: None,
+            });
+        }
+        Ok(Snapshot {
+            large: false,
             value,
-            parent: String::new(),
-            revision: None,
-        });
-    }
-    Ok(Snapshot {
-        large: value.len() > LIMIT,
-        value,
-        parent: id(&dir.0)?,
-        revision: Some(rev),
+            parent: id(&dir.0)?,
+            revision: Some(rev),
+        })
     })
 }
 

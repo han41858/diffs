@@ -61,6 +61,7 @@ import StatusIcon, { comparisonStatus, statusLabels } from './StatusIcon';
 import { PrecisionQueue, viewportRows, type PrecisionView } from './precision';
 import { capacity, spaceLabel } from './TransferProgress';
 import {
+  openFileViewer,
   resolveFileViewer,
   type FileSides as Pair,
   type OpenFileViewer,
@@ -1870,6 +1871,7 @@ function App() {
     () => new Set(),
   );
   const [viewer, setViewer] = useState<ViewerState | null>(null);
+  const [viewerNotice, setViewerNotice] = useState('');
   const viewerWork = useRef<AbortController | null>(null);
   const stopViewer = useCallback(() => {
     viewerWork.current?.abort();
@@ -2245,22 +2247,31 @@ function App() {
         configure((old) => ({ ...old, lastFile: path }));
       const [left, right] = sources;
       fail('');
+      setViewerNotice('');
       setKey(path);
       setViewer({ phase: 'loading', label: format.label });
       if (fromDetail) rememberPath();
-      void format
-        .open({
+      let openedFormat = format;
+      void openFileViewer(
+        format,
+        {
           sources,
           path,
           readOnly: Boolean(path && scanScope.length),
           signal: controller.signal,
-        })
+        },
+        (fallback) => {
+          if (!current()) return;
+          openedFormat = fallback;
+          setViewer({ phase: 'loading', label: fallback.label });
+        },
+      )
         .then((View) => {
           if (!current()) return;
           setPicker(-1);
           setViewer({ phase: 'ready', View });
           if (path && !fromDetail) rememberPath();
-          if (!path && left && right && format.rememberPair) {
+          if (!path && left && right && openedFormat.rememberPair) {
             setRecent((items) =>
               remember(items, {
                 pair: [left, right],
@@ -2731,6 +2742,7 @@ function App() {
     setKey('');
     fail('');
     const [a, b] = pair;
+    if (a || b) setViewerNotice('');
     if (!a || !b) {
       if ((a ?? b)?.folder === false) {
         const route = resolveFileViewer(pair);
@@ -2793,6 +2805,11 @@ function App() {
   const back = useCallback(() => {
     requestLeave(() => {
       generation.current++;
+      setViewerNotice(
+        viewer?.phase === 'loading'
+          ? `${viewer.label} 읽기를 취소했습니다.`
+          : '',
+      );
       stopViewer();
       stopInitialScan();
       setInitialProgress(null);
@@ -2819,6 +2836,7 @@ function App() {
     stopInitialScan,
     stopPrecision,
     stopViewer,
+    viewer,
   ]);
   useLayoutEffect(() => {
     if (!home || homeFocus.current === null) return;
@@ -2898,6 +2916,7 @@ function App() {
           </button>
         </div>
       )}
+      {viewerNotice && <p role="status">{viewerNotice}</p>}
       {error && <p role="alert">{error}</p>}
     </>
   );

@@ -155,6 +155,13 @@ impl ShareDetail {
         })
     }
 
+    pub fn binary(self, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>, String> {
+        self.read(|file| {
+            crate::selected_file::binary::read(file, cancelled)
+                .map_err(crate::selected_file::binary_share_error)
+        })
+    }
+
     pub fn image(self) -> Result<Vec<u8>, String> {
         crate::image::validate_extension(Path::new(&self.key))?;
         self.read(|file| {
