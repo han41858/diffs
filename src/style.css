@@ -1113,6 +1113,20 @@ header dialog textarea {
   width: 100%;
   min-height: 7rem;
 }
+.session-dialog :is(select, input) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+.session-dialog p {
+  overflow-wrap: anywhere;
+}
+.session-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 @media (max-width: 560px) {
   header {
     padding: 6px;

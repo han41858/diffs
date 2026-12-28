@@ -130,6 +130,305 @@ export async function testRecentStorage(browser) {
   }
 }
 
+export async function testComparisonSessions(browser) {
+  const page = await browser.newPage();
+  const key = 'diffs.comparison-sessions';
+  const recentKey = 'diffs.recent-comparisons';
+  try {
+    page.setDefaultTimeout(12000);
+    await page.addInitScript(
+      ({ key, recentKey }) => {
+        const choices = ['/sample/left', '/sample/right'];
+        const mock = (window.sessionMock = { checks: [], starts: [] });
+        if (localStorage.getItem(recentKey) === null) {
+          localStorage.setItem(
+            recentKey,
+            JSON.stringify([
+              {
+                pair: choices.map((path) => ({ path, folder: true })),
+                settings: {
+                  mode: 'all',
+                  include: '*.ts',
+                  exclude: '',
+                  lastFile: '',
+                },
+              },
+            ]),
+          );
+        }
+        const setItem = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (name, value) {
+          if (name === key && mock.failStorage) throw Error('Quota exceeded');
+          return setItem.call(this, name, value);
+        };
+        Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
+        window.isTauri = true;
+        window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+        window.__TAURI_INTERNALS__ = {
+          metadata: {
+            currentWindow: { label: 'main' },
+            currentWebview: { label: 'main' },
+          },
+          transformCallback: () => 0,
+          unregisterCallback() {},
+          async invoke(command, args) {
+            switch (command) {
+              case 'plugin:event|listen':
+                return 0;
+              case 'plugin:event|unlisten':
+              case 'cancel_comparison':
+                return;
+              case 'choose_source':
+                return choices.shift();
+              case 'directory':
+                if (args.session) mock.checks.push(args.path);
+                if (args.path === mock.missing) throw Error('Folder missing');
+                if (args.path === mock.share) return { folder: true };
+                return true;
+              case 'available_space':
+                return 4096;
+              case 'file_type_icon':
+                return new ArrayBuffer(0);
+              case 'read_text':
+                return {
+                  value: 'sample text',
+                  parent: args.root,
+                  revision: 'r1',
+                };
+              case 'start_comparison': {
+                mock.starts.push(args);
+                if (args.session && mock.failScan) throw Error('재탐색 실패');
+                const info = { size: 3, modified: 1 };
+                return {
+                  id: `comparison-${mock.starts.length}`,
+                  rows: [
+                    {
+                      path: args.session ? 'fresh.ts' : 'old.ts',
+                      left: info,
+                      status: 'left',
+                    },
+                    {
+                      path: 'both.ts',
+                      left: info,
+                      right: info,
+                      status: 'changed',
+                    },
+                  ],
+                  omitted: args.scanExclusions ?? [],
+                };
+              }
+              default:
+                throw Error(`예상하지 않은 Tauri 명령: ${command}`);
+            }
+          },
+        };
+      },
+      { key, recentKey },
+    );
+    const stored = (storageKey = key) =>
+      page.evaluate((name) => localStorage.getItem(name), storageKey);
+    const button = (name) => page.getByRole('button', { name, exact: true });
+    const dialog = page.getByRole('dialog', { name: '비교 세션' });
+    const action = (name) => dialog.getByRole('button', { name, exact: true });
+    const input = dialog.getByRole('textbox', { name: '세션 이름' });
+    const saved = dialog.getByRole('combobox', { name: '저장된 세션' });
+    const warning = dialog.getByRole('alert');
+    const mode = page.getByRole('combobox', { name: '폴더 비교 방식' });
+    const row = (path) => page.locator(`[data-row-path="${path}"]`);
+    const scope = page.getByRole('dialog', { name: '폴더 탐색 범위' });
+    const setScope = async (text) => {
+      await button('폴더 탐색 범위').click();
+      await scope.getByRole('textbox', { name: '탐색 제외 경로' }).fill(text);
+      await scope
+        .getByRole('button', { name: '범위 적용 및 다시 탐색' })
+        .click();
+      await button('비교 세션').and(page.locator('button:enabled')).waitFor();
+    };
+    const setStatus = async (current, next) => {
+      await button(`상태: ${current}`).click();
+      await page
+        .getByRole('menuitemradio', { name: next, exact: true })
+        .click();
+    };
+    await page.goto(url);
+    await button('비교 세션').click();
+    await saved
+      .getByRole('option', { name: '저장된 세션 없음' })
+      .waitFor({ state: 'attached' });
+    const legacy = await stored(recentKey);
+    assert.equal(JSON.parse(legacy)[0].settings.include, '*.ts');
+    await action('닫기').click();
+    assert.equal(await stored(recentKey), legacy);
+    for (const side of ['왼쪽', '오른쪽'])
+      await button(`${side} 비교 항목 선택`).click();
+    await row('old.ts').waitFor();
+    await mode.selectOption('manual');
+    await setGlob(page, 'Include', '**/*.ts');
+    await setGlob(page, 'Exclude', '**/dist/**');
+    await setStatus('전체', '왼쪽에만');
+    await button('좌우 바꾸기').click();
+    await button('오른쪽 크기 정렬').click();
+    await setScope('node_modules');
+
+    await button('비교 세션').click();
+    await input.fill('반복 비교');
+    await page.evaluate(() => {
+      window.sessionMock.share = '/sample/left';
+    });
+    await action('새 세션 저장').click();
+    await warning
+      .filter({ hasText: '로컬 폴더로 확인할 수 없습니다' })
+      .waitFor();
+    assert.equal(await stored(), null);
+    await page.evaluate(() => {
+      window.sessionMock.share = undefined;
+    });
+    await action('새 세션 저장').click();
+    await saved
+      .getByRole('option', { name: '반복 비교' })
+      .waitFor({ state: 'attached' });
+    const original = await stored();
+    assert.deepEqual(JSON.parse(original), {
+      version: 1,
+      items: [
+        {
+          name: '반복 비교',
+          paths: ['/sample/left', '/sample/right'],
+          settings: {
+            mode: 'left',
+            comparison: 'manual',
+            include: ['**/*.ts'],
+            exclude: ['**/dist/**'],
+            lastFile: '',
+          },
+          swapped: true,
+          sort: { side: 'right', column: 'size', descending: false },
+          scope: ['node_modules'],
+        },
+      ],
+    });
+    await action('새 세션 저장').click();
+    await warning.filter({ hasText: '같은 이름' }).waitFor();
+    assert.equal(await stored(), original);
+    await input.fill('이름 변경한 비교');
+    await page.evaluate(() => {
+      window.sessionMock.failStorage = true;
+    });
+    await action('이름 변경').click();
+    await warning.filter({ hasText: '저장할 수 없습니다' }).waitFor();
+    assert.equal(await stored(), original);
+    assert.equal(await saved.inputValue(), '반복 비교');
+    await page.evaluate(() => {
+      window.sessionMock.failStorage = false;
+    });
+    await action('이름 변경').click();
+    await saved
+      .getByRole('option', { name: '이름 변경한 비교' })
+      .waitFor({ state: 'attached' });
+
+    await page.reload();
+    await button('비교 세션').click();
+    await saved.selectOption('이름 변경한 비교');
+    await page.evaluate(() => {
+      window.sessionMock.missing = '/sample/right';
+    });
+    await action('불러오기').click();
+    await warning.filter({ hasText: '오른쪽 경로' }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.sessionMock.starts), []);
+    await page.evaluate(() => {
+      window.sessionMock.missing = undefined;
+    });
+    await action('불러오기').click();
+    await row('fresh.ts').waitFor();
+    assert.deepEqual(await nativeFolderPaths(page), [
+      '/sample/right',
+      '/sample/left',
+    ]);
+    await button('상태: 오른쪽에만').waitFor();
+    await button('오른쪽 크기 정렬, 오름차순').waitFor();
+    assert.equal(await mode.inputValue(), 'manual');
+    await assertGlob(page, 'Include', '**/*.ts');
+    await assertGlob(page, 'Exclude', '**/dist/**');
+    await page
+      .getByText(/탐색 범위 제한 · 읽기 전용 · 생략 경로 1개/)
+      .waitFor();
+    assert.deepEqual(await page.evaluate(() => window.sessionMock.starts), [
+      {
+        left: '/sample/left',
+        right: '/sample/right',
+        scanExclusions: ['node_modules'],
+        session: true,
+      },
+    ]);
+    assert.deepEqual(await page.evaluate(() => window.sessionMock.checks), [
+      '/sample/left',
+      '/sample/right',
+      '/sample/left',
+      '/sample/right',
+    ]);
+
+    await setScope('');
+    await setStatus('오른쪽에만', '전체');
+    await row('both.ts').locator('[data-source="left"]').first().press('Enter');
+    await page
+      .locator('.editor.modified .view-lines .view-line')
+      .first()
+      .click();
+    await page.keyboard.type('draft');
+    const dirty = page
+      .getByRole('status', { name: '오른쪽 저장 상태' })
+      .getByText('미저장');
+    await dirty.waitFor();
+    await button('비교 세션').click();
+    await saved.selectOption('이름 변경한 비교');
+    const discard = page.getByRole('dialog', {
+      name: '저장하지 않은 변경이 있습니다',
+    });
+    await action('불러오기').click();
+    await discard.getByRole('button', { name: '취소' }).click();
+    await page.evaluate(() => {
+      window.sessionMock.failScan = true;
+    });
+    await action('불러오기').click();
+    await discard.getByRole('button', { name: '변경 폐기' }).click();
+    await warning.filter({ hasText: '재탐색 실패' }).waitFor();
+    await action('닫기').click();
+    await dirty.waitFor();
+
+    await button('비교 세션').click();
+    await saved.selectOption('이름 변경한 비교');
+    await action('삭제').click();
+    await action('삭제 확인').click();
+    await saved
+      .getByRole('option', { name: '저장된 세션 없음' })
+      .waitFor({ state: 'attached' });
+    assert.deepEqual(JSON.parse(await stored()).items, []);
+    await action('닫기').click();
+    await dirty.waitFor();
+
+    const corrupt = [
+      '{',
+      JSON.stringify({ version: 2, items: [] }),
+      original.replace('node_modules', '../invalid'),
+    ];
+    for (const raw of corrupt) {
+      await page.evaluate(({ key, raw }) => localStorage.setItem(key, raw), {
+        key,
+        raw,
+      });
+      await button('비교 세션').click();
+      await warning
+        .filter({ hasText: '기존 저장값은 변경하지 않았습니다' })
+        .waitFor();
+      assert.equal(await action('새 세션 저장').isDisabled(), true);
+      assert.equal(await stored(), raw);
+      await action('닫기').click();
+    }
+  } finally {
+    await page.close();
+  }
+}
+
 export function nativeFolderPaths(page) {
   return page
     .locator('.folder-path input')

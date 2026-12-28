@@ -45,6 +45,41 @@ pub fn actual(_: &File, name: &str) -> io::Result<String> {
 }
 
 #[cfg(target_os = "linux")]
+fn session_filesystem(kind: u32) -> bool {
+    // ext, XFS, Btrfs, tmpfs, overlay, FAT, exFAT, NTFS and F2FS. A mount
+    // with unknown backing or a network filesystem must not persist paths.
+    matches!(
+        kind,
+        0xef53
+            | 0x5846_5342
+            | 0x9123_683e
+            | 0x0102_1994
+            | 0x794c_7630
+            | 0x4d44
+            | 0x2011_bab0
+            | 0x5346_544e
+            | 0xf2f5_2010
+    )
+}
+
+#[cfg(all(target_os = "linux", test))]
+#[test]
+fn sessions_reject_remote_filesystems() {
+    for kind in [0x6969, 0xff53_4d42, 0xfe53_4d42, 0x6573_5546, 0] {
+        assert!(!session_filesystem(kind));
+    }
+    assert!(session_filesystem(0xef53));
+}
+
+pub(super) fn local_session_folder(path: &Path) -> io::Result<bool> {
+    let dir = Dir::root(path)?;
+    #[cfg(target_os = "linux")]
+    return Ok(session_filesystem(fs::fstatfs(&dir.0)?.f_type as u32));
+    #[cfg(not(target_os = "linux"))]
+    Ok(local_move_fs(&dir.0))
+}
+
+#[cfg(target_os = "linux")]
 fn local_move_fs(file: &File) -> bool {
     fs::fstatfs(file).is_ok_and(|stat| {
         // ext2/3/4, XFS, Btrfs and tmpfs. Exclude network, FUSE and overlay
