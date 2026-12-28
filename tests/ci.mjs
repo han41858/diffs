@@ -482,6 +482,11 @@ for (const file of [
       assert.equal(job.concurrency.queue, 'max');
     }
     if (id === 'reconcile') {
+      assert.equal(caller.concurrency, undefined);
+      assert.deepEqual(job.concurrency, {
+        group: 'ai-reconcile',
+        'cancel-in-progress': false,
+      });
       assert.deepEqual(caller.on.issues, {
         types: ['closed', 'reopened', 'edited', 'unlabeled'],
       });

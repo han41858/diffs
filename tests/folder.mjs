@@ -13,11 +13,227 @@ import {
   assertRowStatus,
 } from './browser-helpers.mjs';
 import { testNativeDropPairs } from './drop-pairs.mjs';
+import { testComparisonSessions } from './folder-path.mjs';
 import { testFileDrops } from './text.mjs';
 import { dispatchFolderKey } from './shortcuts.mjs';
 import { testImages } from './image.mjs';
+import { loadTreeModule } from './folder-rows.mjs';
+
+function syncRows() {
+  const info = (size, modified) => ({ size, modified });
+  const old = info(2, 1000);
+  const recent = info(3, 2000);
+  return [
+    { path: 'left-only', status: 'left', left: old },
+    { path: 'right-only', status: 'right', right: recent },
+    { path: 'left-newer', status: 'changed', left: recent, right: old },
+    { path: 'right-newer', status: 'changed', left: old, right: recent },
+    { path: 'same-time', status: 'changed', left: old, right: info(3, 1000) },
+    { path: 'pending', status: 'pending', left: old, right: info(2, 2000) },
+    { path: 'empty', status: 'left', left_dir: true },
+    { path: 'retained', status: 'right', right_dir: true },
+    { path: 'retained/excluded', status: 'right', right: old },
+    { path: 'collision', status: 'error', left_dir: true, right: old },
+    { path: 'collision/child', status: 'left', left: old },
+  ];
+}
+
+async function testSyncPlan() {
+  const { buildSyncPlan } = await loadTreeModule('sync-plan');
+  const rows = syncRows();
+  rows.push({ path: 'stale', status: 'left', left: rows[0].left });
+  const input = {
+    rows,
+    swapped: false,
+    matchesPath: (path) => path !== 'retained/excluded',
+    partial: false,
+    scanLimited: false,
+    omitted: [],
+    failedPaths: new Set(['stale']),
+  };
+  const plan = (mode, changes = {}, requested = false, trashAvailable = true) =>
+    buildSyncPlan({ ...input, ...changes }, mode, {
+      requested,
+      trashAvailable,
+    });
+  const entry = (result, path) =>
+    result.entries.find((row) => row.path === path);
+  const right = plan('update-right');
+  assert.deepEqual(right.totals.create, { count: 2, bytes: 2 });
+  assert.deepEqual(right.totals.overwrite, { count: 1, bytes: 3 });
+  assert.equal(entry(right, 'empty').folder, true);
+  assert.equal(entry(right, 'empty').bytes, 0);
+  assert.equal(entry(right, 'right-newer').action, 'skip');
+  const left = plan('update-left');
+  assert.equal(entry(left, 'right-only').target, 'left');
+  assert.equal(entry(left, 'right-newer').action, 'overwrite');
+  const both = plan('two-way');
+  assert.deepEqual(both.totals.overwrite, { count: 2, bytes: 6 });
+  for (const path of [
+    'same-time',
+    'pending',
+    'collision',
+    'collision/child',
+    'stale',
+  ]) {
+    assert.equal(entry(both, path).action, 'conflict', path);
+  }
+  const swapped = plan('update-right', { swapped: true });
+  assert.equal(entry(swapped, 'right-newer').target, 'right');
+  assert.equal(entry(swapped, 'left-newer').action, 'skip');
+  assert.equal(plan('mirror-left').totals.delete.count, 0);
+  const mirror = plan('mirror-left', {}, true);
+  assert.equal(entry(mirror, 'right-newer').from, 'left');
+  assert.equal(entry(mirror, 'right-newer').action, 'overwrite');
+  assert.equal(entry(mirror, 'right-only').action, 'delete');
+  assert.equal(entry(mirror, 'retained/excluded').action, 'skip');
+  assert.equal(entry(mirror, 'retained').action, 'skip');
+  const unfiltered = plan('mirror-left', { matchesPath: () => true }, true);
+  assert.deepEqual(unfiltered.totals.delete, { count: 3, bytes: 5 });
+  assert.equal(plan('mirror-left', {}, true, false).totals.delete.count, 0);
+  const limited = plan(
+    'mirror-left',
+    { scanLimited: true, omitted: ['cache'] },
+    true,
+  );
+  assert.equal(limited.totals.delete.count, 0);
+  assert.equal(entry(limited, 'cache').action, 'skip');
+  const partial = plan('two-way', { partial: true });
+  for (const action of ['create', 'overwrite', 'delete']) {
+    assert.equal(partial.totals[action].count, 0);
+  }
+}
+
+async function testSyncPreview(browser) {
+  const page = await browser.newPage();
+  try {
+    await page.addInitScript((rows) => {
+      Object.defineProperty(navigator, 'platform', { value: 'Win32' });
+      window.isTauri = true;
+      window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+      const picked = ['C:\\left', 'C:\\right'];
+      const mock = (window.syncMock = {
+        requests: [],
+        unexpected: [],
+        available: true,
+      });
+      let next = 0;
+      window.__TAURI_INTERNALS__ = {
+        metadata: {
+          currentWindow: { label: 'main' },
+          currentWebview: { label: 'main' },
+        },
+        transformCallback() {
+          return ++next;
+        },
+        unregisterCallback() {},
+        async invoke(command, args) {
+          switch (command) {
+            case 'plugin:event|listen':
+              return args.handler;
+            case 'show_transfer_taskbar':
+            case 'plugin:event|unlisten':
+              return;
+            case 'choose_source':
+              return picked.shift();
+            case 'directory':
+              return true;
+            case 'start_comparison':
+              return { id: 'sync', rows };
+            case 'cancel_comparison':
+              return;
+            case 'available_space':
+              return 4096;
+            case 'file_type_icon':
+              return new ArrayBuffer(0);
+            case 'double_click_interval_ms':
+              return 500;
+            case 'sync_trash_available':
+              mock.requests.push(args);
+              return mock.available;
+            default:
+              mock.unexpected.push(command);
+              throw Error(`예상하지 않은 요청: ${command}`);
+          }
+        },
+      };
+    }, syncRows());
+    await page.goto(url);
+    await page
+      .getByRole('combobox', { name: '폴더 비교 방식' })
+      .selectOption('quick');
+    const button = (name) => page.getByRole('button', { name, exact: true });
+    await button('왼쪽 비교 항목 선택').click();
+    await button('오른쪽 비교 항목 선택').click();
+    await page.locator('[data-row-path="empty"]').waitFor();
+    await setGlob(page, 'Exclude', '**/excluded');
+    const preview = button('동기화 미리보기');
+    const dialog = page.getByRole('dialog', { name: '폴더 동기화 미리보기' });
+    const mode = dialog.getByRole('combobox', { name: '동기화 방향' });
+    const deletion = dialog.getByRole('checkbox', {
+      name: '미러 삭제 후보 포함',
+    });
+    const row = (path) =>
+      dialog.getByRole('row').filter({
+        has: page.getByText(path, { exact: true }),
+      });
+    const contents = (path) => row(path).textContent();
+    await preview.click();
+    assert.match(await contents('empty'), /생성.*폴더.*왼쪽 → 오른쪽.*0 B/);
+    assert.match(
+      await contents('same-time'),
+      /충돌.*수정 일시는 같지만 내용 다름/,
+    );
+    await mode.selectOption('mirror-left');
+    assert.equal(await deletion.isChecked(), false);
+    assert.match(await contents('right-only'), /건너뜀/);
+    await deletion.check();
+    await row('right-only').getByText('삭제 후보', { exact: true }).waitFor();
+    assert.match(await contents('retained'), /건너뜀.*유지할 하위 항목/);
+    assert.deepEqual(await page.evaluate(() => window.syncMock.requests), [
+      {
+        roots: ['C:\\left', 'C:\\right'],
+        target: 1,
+        paths: [['right-only', false]],
+      },
+    ]);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.ok(await preview.evaluate((el) => el === document.activeElement));
+    const search = page.getByRole('searchbox', { name: /상대 경로 검색/ });
+    await search.fill('EMPTY');
+    await waitForFilter(page);
+    await preview.click();
+    assert.match(await contents('empty'), /생성/);
+    assert.match(await contents('right-only'), /건너뜀.*경로 범위 밖/);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    await search.fill('');
+    await waitForFilter(page);
+    await button('좌우 바꾸기').click();
+    await preview.click();
+    assert.match(await contents('right-newer'), /덮어쓰기.*왼쪽 → 오른쪽/);
+    assert.match(await contents('left-newer'), /건너뜀/);
+    await page.evaluate(() => {
+      window.syncMock.available = false;
+    });
+    await mode.selectOption('mirror-left');
+    assert.equal(await deletion.isChecked(), false);
+    await deletion.click();
+    await dialog.getByText(/로컬 휴지통 지원을 확인할 수 없습니다/).waitFor();
+    assert.equal(await deletion.isDisabled(), true);
+    assert.equal(await deletion.isChecked(), false);
+    assert.match(await contents('left-only'), /건너뜀/);
+    await dialog.getByRole('button', { name: '닫기', exact: true }).click();
+    assert.deepEqual(await page.evaluate(() => window.syncMock.unexpected), []);
+  } finally {
+    await page.close();
+  }
+}
 
 export async function testFolder(browser, dir) {
+  await testSyncPlan();
+  await testSyncPreview(browser);
   const page = await browser.newPage();
   page.setDefaultTimeout(12000);
   const errors = [];
@@ -681,6 +897,7 @@ export async function testFolder(browser, dir) {
   });
   assert.deepEqual(errors, []);
   console.log('Folder, text, and image comparison smoke test passed');
+  await testComparisonSessions(browser);
   await testNativeDropPairs(browser, {
     '/sample/z.png': [...png],
     '/sample/a.png': [

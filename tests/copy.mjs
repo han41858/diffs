@@ -853,7 +853,21 @@ export async function testCopy(browser, url) {
       });
       const height = await listHeight();
       const focus = await focusPath();
-      const position = await scroll();
+      // Resizing can also clamp horizontal scroll or restore focus on a later
+      // frame. Sample the settled viewport before sending any progress event.
+      const position = await list.evaluate(async (el) => {
+        let previous;
+        let stable = 0;
+        for (let frame = 0; frame < 120; frame++) {
+          await new Promise(requestAnimationFrame);
+          const current = [el.scrollLeft, el.scrollTop];
+          if (previous?.every((value, i) => value === current[i])) {
+            if (++stable === 3) return current;
+          } else stable = 0;
+          previous = current;
+        }
+        throw new Error('창 크기 변경 후 목록 스크롤이 안정되지 않았습니다.');
+      });
       const timed = (sample, ms, generation = epoch, failed = false) =>
         reportProgress(sample, { elapsed_ms: ms, epoch: generation }, failed);
       await timed([mib, '1 MiB', 0], 1000);
@@ -1703,6 +1717,7 @@ export async function testCopy(browser, url) {
     await button('복사 선택 해제').click();
     assert.equal(
       await page
+        .locator('.folder-actions')
         .getByRole('button', {
           name: '이름 변경',
           exact: true,
