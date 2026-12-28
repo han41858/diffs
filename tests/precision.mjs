@@ -341,6 +341,7 @@ export async function testProgressiveComparison(browser) {
     const requested = (await calls(8))[7];
     assert.deepEqual([requested.id, requested.path], ['1', 'a10.txt']);
     await complete('1', 'a10.txt', 'changed');
+    await row('a10.txt').locator('[aria-label="내용 다름"]').waitFor();
     await assertRowStatus(row('a10.txt'), '내용 다름');
     assert.deepEqual(await counts(), { reads: 8, scans: 1, cancellations: 0 });
     await setGlob(page, 'Include', '');
