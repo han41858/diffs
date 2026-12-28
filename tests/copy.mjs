@@ -857,10 +857,18 @@ export async function testCopy(browser, url) {
       if (size === wideEdge) {
         await timed([4 * mib, '4 MiB', 0], 5000);
         await waitEstimate('1 MiB/s · 약 3시간');
-        await reportProgress([4 * mib, '4 MiB', 0], undefined, true);
+        // A full sample interval with no writes invalidates both estimates.
+        // Recovery must use the new rate without smoothing in the stale one.
+        await timed([4 * mib, '4 MiB', 0], 6000);
         await noEstimate();
-        await timed([5 * mib, '5 MiB', 0], 6000, epoch, true);
-        await timed([6 * mib, '6 MiB', 0], 7000, epoch, true);
+        await timed([5 * mib, '5 MiB', 0], 6999);
+        await noEstimate();
+        await timed([6 * mib, '6 MiB', 0], 7000);
+        await waitEstimate('2 MiB/s · 약 2시간');
+        await reportProgress([6 * mib, '6 MiB', 0], undefined, true);
+        await noEstimate();
+        await timed([7 * mib, '7 MiB', 0], 8000, epoch, true);
+        await timed([8 * mib, '8 MiB', 0], 9000, epoch, true);
         await waitEstimate('1 MiB/s');
       }
       for (const sample of samples) {
