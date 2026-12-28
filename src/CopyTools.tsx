@@ -1,4 +1,5 @@
 import TrashTools from './TrashTools';
+import TransferQueue, { type WaitingTransfer } from './TransferQueue';
 import { folderCommandTitle, folderShortcutPlatform } from './FolderShortcuts';
 import TransferNotice, {
   type TransferReport,
@@ -32,7 +33,32 @@ type Choice = {
   changed?: boolean;
   error?: string;
 };
-type Plan = { id: number; files: Choice[] };
+type Plan = { id: number | string | null; files: Choice[]; reason?: string };
+type Review = Plan & { available: number | null };
+type Request = Omit<WaitingTransfer, 'reason'> & {
+  baseline: string;
+  reviewed: boolean;
+  replacing?: true;
+  selected: string[];
+  recursive: boolean;
+  filtering: boolean;
+};
+type Job = Request & {
+  plan: Plan;
+  approved: string[];
+  available: number | null | undefined;
+  total: number;
+  count: number;
+  includesFolders: boolean;
+  reason?: string;
+};
+
+function releaseReview(id: Plan['id'] | undefined) {
+  if (typeof id === 'string') {
+    // A refresh or activation can already have invalidated the ticket.
+    void invoke('cancel_transfer_review', { id }).catch(() => {});
+  }
+}
 export type Selection = { side: 'left' | 'right'; paths: Set<string> };
 export type TransferCommands = {
   copy: MenuCommand;
@@ -55,6 +81,7 @@ export default function CopyTools({
   roots,
   swapped,
   busy,
+  comparisonBaseline,
   clear,
   refresh,
   restoreFocus,
@@ -73,8 +100,9 @@ export default function CopyTools({
   roots: [string, string];
   swapped: boolean;
   busy: boolean;
+  comparisonBaseline: string | null;
   clear: () => void;
-  refresh: (id: number) => void;
+  refresh: (id: number) => Promise<boolean>;
   restoreFocus: () => void;
   transferSlot: HTMLDivElement | null;
   onTransferChange: (active: boolean) => void;
@@ -83,13 +111,16 @@ export default function CopyTools({
   renderMenu: (commands: TransferCommands) => ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [request, setRequest] = useState<{
-    action: '복사' | '이동';
-    paths: string[];
-    selected: string[];
-    recursive: boolean;
-    filtering: boolean;
-  }>();
+  const [request, setRequest] = useState<Request>();
+  const requestGate = useRef(false);
+  const confirming = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const nextKey = useRef(0);
+  const [jobs, setJobs] = useState<Job[]>([]);
+  const [paused, setPaused] = useState<string>();
+  const runner = useRef(false);
+  const [running, setRunning] = useState(false);
+  const locked = useRef(false);
   const operation = request?.action;
   const [transfer, setTransfer] = useState<{
     id: number;
@@ -102,8 +133,11 @@ export default function CopyTools({
   const [error, setError] = useState('');
   const [plan, setPlan] = useState<Plan>();
   const [available, setAvailable] = useState<number | null>();
-  const [report, setReport] = useState<TransferReport>();
-  const dismissReport = useCallback(() => setReport(undefined), []);
+  const [reports, setReports] = useState<TransferReport[]>([]);
+  const dismissReport = useCallback(
+    () => setReports((items) => items.slice(1)),
+    [],
+  );
   const [overwrite, setOverwrite] = useState(new Set<string>());
   const overwritePrefix = useId();
   const conflicts =
@@ -138,129 +172,328 @@ export default function CopyTools({
     const modal = dialog.current!;
     modal.showModal();
     let valid = true;
-    invoke<Plan>('prepare_copy', {
-      from,
-      to,
+    const inputs = {
+      from: request.from,
+      to: request.to,
       paths: request.paths,
-      ...(moving ? { moving: true } : {}),
-    }).then(
+      ...(request.action === '이동' ? { moving: true } : {}),
+    };
+    const preparation = request.reviewed
+      ? invoke<Review>('prepare_transfer_review', {
+          ...inputs,
+          baseline: request.baseline,
+        })
+      : invoke<Plan>('prepare_copy', inputs);
+    void preparation.then(
       (data) => {
-        if (!valid) return;
+        if (!valid) {
+          releaseReview(data.id);
+          return;
+        }
         setPlan(data);
-        if (data.files.some((file) => file.changed)) refresh(data.id);
+        if ('available' in data) setAvailable(data.available as number | null);
+        if (
+          typeof data.id === 'number' &&
+          data.files.some((file) => file.changed)
+        )
+          void refresh(data.id);
       },
       (reason) => {
         if (valid) setError(String(reason));
       },
     );
+    if (!request.reviewed) {
+      void invoke<number>('available_space', { path: request.to }).then(
+        (bytes) => {
+          if (valid) setAvailable(bytes);
+        },
+        () => {
+          if (valid) setAvailable(null);
+        },
+      );
+    }
     return () => {
       valid = false;
       modal.close();
     };
-  }, [request, moving, from, to]);
-
-  useLayoutEffect(() => {
-    if (!request) return;
-    let valid = true;
-    setAvailable(undefined);
-    void invoke<number>('available_space', { path: to }).then(
-      (bytes) => {
-        if (valid) setAvailable(bytes);
-      },
-      () => {
-        if (valid) setAvailable(null);
-      },
-    );
-    return () => {
-      valid = false;
-    };
-  }, [request, to]);
+  }, [request]);
 
   function selectConflicts() {
     setOverwrite(new Set(conflicts.map(({ path }) => path)));
   }
   function close() {
     dialog.current?.close();
+    requestGate.current = false;
     onPrepareChange(false);
     setRequest(undefined);
     setError('');
     setPlan(undefined);
+    setAvailable(undefined);
     setOverwrite(new Set());
   }
   function cancel() {
-    if (operation && plan?.files.some((file) => file.changed)) {
-      setReport({
-        operation,
-        results: plan.files
-          .filter((file) => file.changed)
-          .map(({ path, error }) => ({ path, error, status: 'detected' })),
-      });
+    if (confirming.current) return;
+    releaseReview(plan?.id);
+    if (
+      !request?.reviewed &&
+      operation &&
+      plan?.files.some((file) => file.changed)
+    ) {
+      setReports([
+        {
+          operation,
+          results: plan.files
+            .filter((file) => file.changed)
+            .map(({ path, error }) => ({ path, error, status: 'detected' })),
+        },
+      ]);
     }
     close();
     restoreFocus();
   }
-  async function execute() {
-    if (!plan || !operation || transfer || busy || count === 0) return;
-    const { id } = plan;
+
+  const deferred = Boolean(
+    request?.reviewed && !request.replacing && plan?.reason,
+  );
+  const canConfirm =
+    !busy && !saving && !!plan && (deferred || (plan.id !== null && count > 0));
+  async function register() {
+    if (
+      !request ||
+      !plan ||
+      !canConfirm ||
+      confirming.current ||
+      !requestGate.current
+    )
+      return;
+    confirming.current = true;
+    setSaving(true);
     const approved = [...overwrite];
-    onTransferChange(true);
-    setReport(undefined);
-    setTransfer({ id, total, count, moving, includesFolders: folderCount > 0 });
+    let reason = plan.reason;
+    if (typeof plan.id === 'string') {
+      try {
+        await invoke('approve_transfer_review', {
+          id: plan.id,
+          overwrite: approved,
+        });
+      } catch (error) {
+        releaseReview(plan.id);
+        reason = String(error);
+      }
+    }
+    if (!locked.current) {
+      locked.current = true;
+      onTransferChange(true);
+    }
+    const job: Job = {
+      ...request,
+      plan,
+      approved,
+      available,
+      total,
+      count,
+      includesFolders: folderCount > 0,
+      reason,
+    };
+    setJobs((items) =>
+      request.replacing
+        ? items.map((item) => (item.key === job.key ? job : item))
+        : [...items, job],
+    );
     close();
     restoreFocus();
+    confirming.current = false;
+    setSaving(false);
+  }
+
+  async function runJob(job: Job) {
+    let id: number;
+    try {
+      if (typeof job.plan.id === 'number') {
+        id = job.plan.id;
+        setReports([]);
+      } else {
+        const activated = await invoke<{
+          id: number;
+          required: number;
+          available: number | null;
+        }>('activate_transfer_review', { id: job.plan.id });
+        const before = job.available;
+        const now = activated.available;
+        if (
+          activated.required !== job.total ||
+          (before == null) !== (now == null) ||
+          (now != null &&
+            now < activated.required &&
+            (before == null || now < before))
+        )
+          throw Error(
+            '대상 용량 또는 여유 공간이 달라졌습니다. 다시 확인하세요.',
+          );
+        id = activated.id;
+      }
+    } catch (error) {
+      releaseReview(job.plan.id);
+      setJobs((items) => [{ ...job, reason: String(error) }, ...items]);
+      return;
+    }
+
+    setTransfer({
+      id,
+      total: job.total,
+      count: job.count,
+      moving: job.action === '이동',
+      includesFolders: job.includesFolders,
+    });
+    let receiving = true;
     const progress = new Channel<Progress>((update) => {
+      if (!receiving) return;
       setTransfer((current) =>
         current?.id === id ? { ...current, progress: update } : current,
       );
     });
+    let results: TransferResult[];
+    let recheck: string | undefined;
     try {
       const outcomes = await invoke<TransferResult[]>('execute_copy', {
         progress,
         id,
-        overwrite: approved,
+        overwrite: job.approved,
       });
       const byPath = new Map(outcomes.map((item) => [item.path, item]));
-      setReport({
-        operation,
-        results: plan.files.map(
-          ({ path, error, changed }) =>
-            byPath.get(path) ?? {
-              path,
-              changed,
-              error: error || '결과를 확인할 수 없습니다.',
-              status: changed ? 'skipped' : 'failed',
-            },
-        ),
-      });
-    } catch (reason) {
-      setReport({
-        operation,
-        results: plan.files.map(({ path, changed, error }) => ({
-          path,
-          changed,
-          status: changed ? 'skipped' : 'failed',
-          error: error || String(reason),
-        })),
-      });
+      results = job.plan.files.map(
+        ({ path, error, changed }) =>
+          byPath.get(path) ?? {
+            path,
+            changed,
+            error: error || '결과를 확인할 수 없습니다.',
+            status: changed ? 'skipped' : 'failed',
+          },
+      );
+    } catch (error) {
+      // Native validation runs again inside execute_copy. A rejected ticket
+      // must stay visible for explicit review, never be automatically retried.
+      if (job.reviewed) recheck = String(error) || '전송 결과를 확인하세요.';
+      results = job.plan.files.map((file) => ({
+        path: file.path,
+        changed: file.changed,
+        status: 'failed',
+        error: file.error || String(error),
+      }));
     } finally {
-      if (transferSlot?.contains(document.activeElement)) restoreFocus();
-      setTransfer(undefined);
-      refresh(id);
-      onTransferChange(false);
+      receiving = false;
+    }
+    setReports((items) => [...items, { operation: job.action, results }]);
+    if (
+      transferSlot?.querySelector('.transfer')?.contains(document.activeElement)
+    )
+      restoreFocus();
+    setTransfer(undefined);
+    const refreshed = await refresh(id);
+    if (recheck) {
+      const reason = recheck;
+      setJobs((items) => [{ ...job, reason }, ...items]);
+    }
+    if (!refreshed) {
+      setPaused(
+        '이전 전송의 목록을 갱신하지 못했습니다. 대기 작업을 비우고 목록을 새로 고침하세요.',
+      );
+      setJobs((items) =>
+        items.map((item) => ({
+          ...item,
+          reason: '비교 기준을 다시 확인해야 합니다.',
+        })),
+      );
+    } else if (
+      results.some(
+        (item) =>
+          item.status === 'failed' ||
+          item.status === 'cancelled' ||
+          item.changed,
+      )
+    ) {
+      setPaused(
+        '이전 전송이 실패했거나 취소되었습니다. 결과를 확인한 뒤 대기열을 계속하세요.',
+      );
     }
   }
-  const blocked = disabled || busy || !!transfer || !!request;
+
+  useLayoutEffect(() => {
+    if (runner.current || requestGate.current) return;
+    const job = jobs[0];
+    if (!job) {
+      if (locked.current) {
+        locked.current = false;
+        onTransferChange(false);
+      }
+      if (paused) setPaused(undefined);
+      return;
+    }
+    if (busy || paused || job.reason) return;
+    runner.current = true;
+    setRunning(true);
+    setJobs((items) => items.slice(1));
+    void runJob(job).finally(() => {
+      runner.current = false;
+      setRunning(false);
+    });
+  });
+
+  const blocked = disabled || busy || !!request;
   const selectedCount = selection.paths.size;
   const cannotTransfer = blocked || !selectedCount || !targets.length;
-  function start(action: '복사' | '이동') {
-    if (cannotTransfer) return;
+  function open(next: Request) {
+    requestGate.current = true;
     onPrepareChange(true);
-    setRequest({
+    setRequest(next);
+  }
+  function start(action: '복사' | '이동') {
+    if (cannotTransfer || requestGate.current || !comparisonBaseline) return;
+    open({
+      key: ++nextKey.current,
       action,
-      paths: targets,
+      paths: [...new Set(targets)],
       selected: [...selection.paths],
       recursive,
       filtering,
+      from,
+      to,
+      destination,
+      baseline: comparisonBaseline,
+      reviewed: locked.current,
+    });
+  }
+  function review(key: number) {
+    const job = jobs.find((item) => item.key === key);
+    if (!job?.reason || blocked || requestGate.current || !comparisonBaseline)
+      return;
+    releaseReview(job.plan.id);
+    open({
+      ...job,
+      baseline: comparisonBaseline,
+      reviewed: true,
+      replacing: true,
+    });
+  }
+  function remove(key?: number) {
+    if (requestGate.current) return;
+    const removing =
+      key === undefined ? jobs : jobs.filter((item) => item.key === key);
+    for (const item of removing) releaseReview(item.plan.id);
+    if (removing.length === jobs.length) restoreFocus();
+    setJobs((items) =>
+      key === undefined ? [] : items.filter((item) => item.key !== key),
+    );
+  }
+  function reorder(key: number, offset: -1 | 1) {
+    setJobs((items) => {
+      const index = items.findIndex((item) => item.key === key);
+      const next = index + offset;
+      if (index < 0 || next < 0 || next >= items.length) return items;
+      if (items[index].reason || items[next].reason) return items;
+      const reordered = [...items];
+      [reordered[index], reordered[next]] = [reordered[next], reordered[index]];
+      return reordered;
     });
   }
   return (
@@ -272,7 +505,13 @@ export default function CopyTools({
         targets={targets}
         selected={selectedCount}
         filtering={filtering}
-        disabled={blocked || trashUnavailable || !folderShortcutPlatform}
+        disabled={
+          blocked ||
+          running ||
+          jobs.length > 0 ||
+          trashUnavailable ||
+          !folderShortcutPlatform
+        }
         lock={onPrepareChange}
         clear={clear}
         refresh={refresh}
@@ -363,9 +602,24 @@ export default function CopyTools({
       {transferSlot &&
         createPortal(
           <>
-            {transfer && <TransferProgress {...transfer} />}
+            {transfer && <TransferProgress key={transfer.id} {...transfer} />}
+            {running && !transfer && (
+              <p role="status">전송 확인 또는 목록 갱신 중…</p>
+            )}
+            <TransferQueue
+              jobs={jobs}
+              paused={paused}
+              busy={blocked}
+              onPauseChange={(pause) =>
+                setPaused(pause ? '대기열을 일시중지했습니다.' : undefined)
+              }
+              onReorder={reorder}
+              onRemove={remove}
+              onRemoveAll={() => remove()}
+              onReview={review}
+            />
             <TransferNotice
-              report={report}
+              report={reports[0]}
               dismiss={dismissReport}
               restoreFocus={restoreFocus}
             />
@@ -387,9 +641,11 @@ export default function CopyTools({
         {request && (
           <>
             <p>
-              {request.recursive ? '선택한 항목을' : '파일을'} {destination}{' '}
-              경로로 {moving ? '옮깁니다.' : '복사합니다.'}
+              {request.recursive ? '선택한 항목을' : '파일을'}{' '}
+              {request.destination} 경로로{' '}
+              {moving ? '옮깁니다.' : '복사합니다.'}
             </p>
+            {plan?.reason && <p role="alert">{plan.reason}</p>}
             {request.filtering && (
               <p>현재 필터에 해당하는 항목만 포함합니다.</p>
             )}
@@ -397,11 +653,11 @@ export default function CopyTools({
               <summary>경로 및 선택 범위</summary>
               <p>
                 <FolderOutput size={16} aria-hidden="true" />
-                출발 폴더 <bdi>{from}</bdi>
+                출발 폴더 <bdi>{request.from}</bdi>
               </p>
               <p>
                 <FolderInput size={16} aria-hidden="true" />
-                대상 폴더 <bdi>{to}</bdi>
+                대상 폴더 <bdi>{request.to}</bdi>
               </p>
               <p>
                 선택 {request.selected.length}개 ·{' '}
@@ -553,16 +809,20 @@ export default function CopyTools({
                     : spaceLabel(available, '대상 여유 공간')}
                 </span>
               </span>
-              <button type="button" onClick={cancel}>
+              <button type="button" disabled={saving} onClick={cancel}>
                 취소
               </button>
               <button
                 className="copy-action"
                 type="button"
-                disabled={!!transfer || busy || count === 0}
-                onClick={() => void execute()}
+                disabled={!canConfirm}
+                onClick={() => void register()}
               >
-                {operation}
+                {request.replacing
+                  ? '재확인'
+                  : request.reviewed
+                    ? '대기 등록'
+                    : operation}
               </button>
             </footer>
           </>

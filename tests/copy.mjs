@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { dispatchFolderKey } from './shortcuts.mjs';
 
 export async function testCopy(browser, url) {
   const page = await browser.newPage();
@@ -539,8 +540,8 @@ export async function testCopy(browser, url) {
     const runningHeight = await listHeight();
     assert.ok(runningHeight < idleHeight && idleHeight - runningHeight < 72);
     assert.equal(await focusPath(), 'src/c');
-    assert.equal(await right.isDisabled(), true);
-    assert.equal(await button('오른쪽으로 이동').isDisabled(), true);
+    assert.equal(await right.isDisabled(), false);
+    assert.equal(await button('오른쪽으로 이동').isDisabled(), false);
     assert.equal(await button('뒤로 가기').isDisabled(), true);
     assert.equal(await button('좌우 바꾸기').isDisabled(), true);
     assert.equal(await button('새로 고침').isDisabled(), true);
@@ -876,8 +877,11 @@ export async function testCopy(browser, url) {
     await right.click();
     await page.waitForFunction(() => window.copyMock.resolvePatch);
     await button('취소').click();
-    // Identical relative names in another comparison must not inherit copy approval.
-    await page.locator('.copy-bar').waitFor();
+    // A cancelled confirmation does not release an in-flight patch lock.
+    assert.equal(await button('뒤로 가기').isDisabled(), true);
+    await page.evaluate(() => {
+      window.copyMock.resolvePatch({ rows: [], removed: [], errors: [] });
+    });
     await button('뒤로 가기').click();
     for (const side of ['왼쪽', '오른쪽']) {
       await button(side + ' 비교 항목 선택').click();
@@ -890,19 +894,195 @@ export async function testCopy(browser, url) {
         .count(),
       0,
     );
-    await page.evaluate(async () => {
-      window.copyMock.resolvePatch({
-        rows: [],
-        removed: ['src/a'],
-        errors: [['src/b', '이전 폴더 오류']],
-      });
-      await new Promise((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(resolve)),
-      );
-    });
-    assert.equal(await row('src/a').count(), 1);
-    assert.equal(await page.getByText('이전 폴더 오류').count(), 0);
     assert.equal(await page.evaluate(() => window.copyMock.scans), 2);
+
+    // Keep execution and the patch independently delayed. Selection changes
+    // and another confirmation click cannot change an approved ticket.
+    await page.evaluate(() => {
+      const mock = window.copyMock;
+      const ipc = window.__TAURI_INTERNALS__;
+      const original = ipc.invoke;
+      mock.defer = false;
+      mock.deleted = false;
+      mock.queueCalls = [];
+      let ticket = 0;
+      ipc.invoke = async function (command, args) {
+        switch (command) {
+          case 'prepare_transfer_review':
+            mock.queueReview = args;
+            return {
+              id: 'ticket-' + ++ticket,
+              status: 'ready',
+              available: 8192,
+              files: args.paths.map((path) => ({
+                path,
+                target: path,
+                size: 1024,
+                exists: true,
+              })),
+            };
+          case 'approve_transfer_review':
+            mock.queueCalls.push(['approve', args.id, args.overwrite]);
+            return;
+          case 'cancel_transfer_review':
+            mock.queueCalls.push(['remove', args.id]);
+            return;
+          case 'activate_transfer_review':
+            mock.queueCalls.push(['activate', args.id]);
+            if (args.id === 'ticket-2') throw Error('대상 변경 감지');
+            return { id: 90, required: 1024, available: 8192 };
+          case 'execute_copy':
+            mock.queueCalls.push(['execute', args.id, args.overwrite]);
+            return new Promise((resolve) => {
+              mock.finishQueue = resolve;
+            });
+          case 'refresh_transfer':
+            mock.queueCalls.push(['patch', args.id]);
+            if (args.id === 90) return { rows: [], removed: [], errors: [] };
+            return new Promise((resolve) => {
+              mock.finishQueuePatch = resolve;
+            });
+          default:
+            return original.call(this, command, args);
+        }
+      };
+      mock.restoreQueueInvoke = () => {
+        ipc.invoke = original;
+      };
+    });
+    await cell('왼쪽', 'src/a').click();
+    await button('오른쪽으로 복사').click();
+    await dialog.getByRole('button', { name: '복사', exact: true }).click();
+    await page.waitForFunction(() => window.copyMock.finishQueue);
+    await cell('오른쪽', 'src/b').press('Shift+F10');
+    for (const name of [
+      '이름 변경',
+      '휴지통으로 이동',
+      '기본 프로그램으로 열기',
+    ]) {
+      assert.equal(await item(name).isDisabled(), true);
+    }
+    await item('탐색기에서 보기').click();
+    await page
+      .getByRole('status')
+      .filter({ hasText: '요청을 운영체제에 전달' })
+      .waitFor();
+    await cell('오른쪽', 'src/b').press('Shift+F10');
+    await item('경로 복사').click();
+    await page.waitForFunction(
+      () => window.copyMock.clipboard === '/other-right/src/b',
+    );
+    await cell('오른쪽', 'src/b').press('Shift+F10');
+    await item('왼쪽으로 이동').click();
+    await dialog.getByRole('checkbox', { name: 'src/b 덮어쓰기' }).check();
+    await dialog
+      .getByRole('button', { name: '대기 등록' })
+      .evaluate((element) => {
+        element.click();
+        element.click();
+      });
+    await page.getByText('전송 대기 1건', { exact: true }).waitFor();
+    await cell('왼쪽', 'src/c').click();
+    const review = await page.evaluate(() => window.copyMock.queueReview);
+    assert.deepEqual(review, {
+      baseline: '2',
+      from: '/other-right',
+      to: '/other-left',
+      paths: ['src/b'],
+      moving: true,
+    });
+    // Both toolbar and shortcut feed the same queue. Neither may start
+    // while the first job owns the patch.
+    const confirmWaiting = async () => {
+      await dialog.getByRole('checkbox', { name: 'src/c 덮어쓰기' }).check();
+      await dialog.getByRole('button', { name: '대기 등록' }).click();
+    };
+    await button('오른쪽으로 복사').click();
+    await confirmWaiting();
+    assert.equal(
+      await dispatchFolderKey(page, {
+        ctrlKey: true,
+        shiftKey: true,
+        key: 'R',
+      }),
+      false,
+    );
+    await confirmWaiting();
+    await page.getByText('전송 대기 3건', { exact: true }).click();
+    await button('3. 오른쪽으로 이동 위로').click();
+    await button('2. 오른쪽으로 이동 제거').click();
+    await button('2. 오른쪽으로 복사 제거').waitFor();
+    await page.evaluate(() =>
+      window.copyMock.finishQueue([{ path: 'src/a', status: 'copied' }]),
+    );
+    await page.waitForFunction(() => window.copyMock.finishQueuePatch);
+    assert.deepEqual(await page.evaluate(() => window.copyMock.queueCalls), [
+      ['execute', 7, []],
+      ['approve', 'ticket-1', ['src/b']],
+      ['approve', 'ticket-2', ['src/c']],
+      ['approve', 'ticket-3', ['src/c']],
+      ['remove', 'ticket-3'],
+      ['patch', 7],
+    ]);
+    await page.evaluate(() =>
+      window.copyMock.finishQueuePatch({ rows: [], removed: [], errors: [] }),
+    );
+    await page.waitForFunction(() =>
+      window.copyMock.queueCalls.some(
+        ([command, id]) => command === 'execute' && id === 90,
+      ),
+    );
+    assert.deepEqual(
+      await page.evaluate(() => window.copyMock.queueCalls.slice(-2)),
+      [
+        ['activate', 'ticket-1'],
+        ['execute', 90, ['src/b']],
+      ],
+    );
+    await page.evaluate(() =>
+      window.copyMock.finishQueue([{ path: 'src/b', status: 'cancelled' }]),
+    );
+    await page.waitForFunction(() =>
+      window.copyMock.queueCalls.some(
+        ([command, id]) => command === 'patch' && id === 90,
+      ),
+    );
+    await button('대기열 계속').waitFor();
+    assert.deepEqual(
+      await page.evaluate(() => window.copyMock.queueCalls.at(-1)),
+      ['patch', 90],
+    );
+    assert.equal(await button('뒤로 가기').isDisabled(), true);
+    await button('대기열 계속').click();
+    const stoppedQueue = page.locator('.transfer-queue');
+    await stoppedQueue
+      .getByText('대상 변경 감지')
+      .waitFor({ state: 'attached' });
+    if (!(await stoppedQueue.evaluate((el) => el.open)))
+      await stoppedQueue.locator('summary').click();
+    await button('1. 오른쪽으로 복사 재확인').click();
+    const conflict = dialog.getByRole('checkbox', { name: 'src/c 덮어쓰기' });
+    assert.equal(await conflict.isChecked(), false);
+    assert.equal(
+      await dialog.getByRole('button', { name: '재확인' }).isDisabled(),
+      true,
+    );
+    await button('취소').click();
+    await button('전체 대기 작업 제거').click();
+    await page.waitForFunction(
+      () => !document.querySelector('button[aria-label="뒤로 가기"]').disabled,
+    );
+    assert.deepEqual(
+      await page.evaluate(() =>
+        window.copyMock.queueCalls.filter(([op]) => op === 'activate'),
+      ),
+      [
+        ['activate', 'ticket-1'],
+        ['activate', 'ticket-2'],
+      ],
+    );
+    await page.evaluate(() => window.copyMock.restoreQueueInvoke());
+    await button('복사 선택 해제').click();
     await page.evaluate(() => {
       const mock = window.copyMock;
       mock.defer = false;
@@ -1051,7 +1231,15 @@ export async function testCopy(browser, url) {
     await progress.waitFor();
     assert.equal(await rename.isDisabled(), true);
     await cell('오른쪽', 'other').press('Shift+F10');
-    assert.equal(await menu.count(), 0);
+    await menu.waitFor();
+    assert.equal(await item('왼쪽으로 복사').isEnabled(), true);
+    assert.equal(await item('왼쪽으로 이동').isEnabled(), true);
+    assert.equal(await item('이름 변경').isDisabled(), true);
+    assert.equal(await item('휴지통으로 이동').isDisabled(), true);
+    await item('이름 변경').press('Enter');
+    assert.equal(await menu.isVisible(), true);
+    assert.equal(await page.getByRole('dialog').count(), 0);
+    await page.keyboard.press('Escape');
     await page.evaluate(() =>
       window.copyMock.finish([{ path: 'other', status: 'copied' }]),
     );
@@ -1149,6 +1337,13 @@ export async function testCopy(browser, url) {
       '/other-right/renamed',
     );
     assert.deepEqual(await page.evaluate(() => window.copyMock.entryActions), [
+      ...['reveal', 'path'].map((action) => ({
+        baseline: '2',
+        roots: ['/other-left', '/other-right'],
+        side: 1,
+        path: 'src/b',
+        action,
+      })),
       {
         baseline: '2',
         roots: ['/other-left', '/other-right'],
