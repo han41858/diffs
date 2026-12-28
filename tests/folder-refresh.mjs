@@ -830,7 +830,7 @@ export async function testFolderRefresh(browser) {
               };
             }),
           );
-        assert.equal(buttonLayout.length, 9);
+        assert.equal(buttonLayout.length, 10);
         for (const button of buttonLayout) {
           const { center, height, padding, columnGap, fontSize } = button;
           assert.ok(Math.abs(center - buttonLayout[0].center) < 1);
@@ -1201,6 +1201,11 @@ export async function testFolderRefresh(browser) {
         const narrowBounds = await narrowLayout();
         const excludeButton = globButton(page, 'Exclude');
         await excludeButton.press('Tab');
+        const syncPreview = toolbar.getByRole('button', {
+          name: '동기화 미리보기',
+        });
+        assert.equal(await isFocused(syncPreview), true);
+        await syncPreview.press('Tab');
         const pathSearch = toolbar.getByRole('searchbox');
         assert.equal(await isFocused(pathSearch), true);
         await pathSearch.press('Tab');
@@ -1256,6 +1261,7 @@ export async function testFolderRefresh(browser) {
           clearSelection,
           toolbar.getByRole('button', { name: '이름 변경', exact: true }),
           toolbar.getByRole('button', { name: '휴지통으로 이동', exact: true }),
+          syncPreview,
           pathSearch,
           refresh,
         ]) {

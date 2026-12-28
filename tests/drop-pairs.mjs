@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { url } from './browser-helpers.mjs';
 import { nativeFolderPaths } from './folder-path.mjs';
-import { testSelectedLines } from './text.mjs';
+import { testSelectedLines, testTextNormalization } from './text.mjs';
 
 async function testShareFolders(browser, images) {
   const page = await browser.newPage();
@@ -173,6 +173,19 @@ async function testShareFolders(browser, images) {
     }
     await row('empty').waitFor();
     assert.deepEqual(await nativeFolderPaths(page), [local, mapped]);
+    await button('비교 세션').click();
+    const sessions = page.getByRole('dialog', { name: '비교 세션' });
+    assert.equal(
+      await sessions.getByRole('button', { name: '새 세션 저장' }).isDisabled(),
+      true,
+    );
+    assert.equal(
+      await page.evaluate(() =>
+        localStorage.getItem('diffs.comparison-sessions'),
+      ),
+      null,
+    );
+    await sessions.getByRole('button', { name: '닫기' }).click();
     await side('note.txt').press('Enter');
     await page.getByText('공유 파일 · 읽기 전용').waitFor();
     assert.equal(await button('오른쪽 저장').isDisabled(), true);
@@ -191,6 +204,21 @@ async function testShareFolders(browser, images) {
       .getByText('복구 가능한 휴지통 이동을 보장할 수 없습니다.')
       .waitFor();
     assert.deepEqual(await nativeFolderPaths(page), [mapped, unc]);
+    await button('동기화 미리보기').click();
+    const preview = page.getByRole('dialog', { name: '폴더 동기화 미리보기' });
+    await preview
+      .getByRole('combobox', { name: '동기화 방향' })
+      .selectOption('mirror-left');
+    assert.equal(
+      await preview
+        .getByRole('checkbox', { name: '미러 삭제 후보 포함' })
+        .isDisabled(),
+      true,
+    );
+    await preview
+      .getByText(/공유 폴더에서는 삭제 후보를 만들 수 없습니다/)
+      .waitFor();
+    await preview.getByRole('button', { name: '닫기', exact: true }).click();
     await side('note.txt').click({ button: 'right' });
     const menu = page.getByRole('menu');
     await menu.getByRole('menuitem', { name: /이름 변경/ }).waitFor();
@@ -366,7 +394,11 @@ export async function testNativeDropPairs(browser, images) {
               };
             case 'save_text':
               if (window.rejectTextSave) throw Error('외부 변경 감지');
-              await window.writeSelectedLineFixture?.(args);
+              if (args.root.startsWith('/sample/normalized-')) {
+                await window.writeNormalizedFixture(args);
+              } else {
+                await window.writeSelectedLineFixture?.(args);
+              }
               window.savedText = args;
               return {
                 value: args.value,
@@ -630,6 +662,7 @@ export async function testNativeDropPairs(browser, images) {
     await leave.getByRole('button', { name: '변경 폐기' }).click();
 
     await testSelectedLines(page, drop);
+    await testTextNormalization(page, drop);
 
     const trigger = zones.nth(0).locator('.zone-trigger');
     const choose = async (path, key) => {

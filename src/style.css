@@ -497,6 +497,8 @@ button.row:hover {
   font-variant-numeric: tabular-nums;
 }
 .folder-count {
+  flex: 0 0 auto;
+  max-inline-size: 30%;
   min-inline-size: 0;
   overflow-wrap: anywhere;
 }
@@ -1126,6 +1128,20 @@ header dialog textarea {
   display: block;
   width: 100%;
   min-height: 7rem;
+}
+.session-dialog :is(select, input) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+.session-dialog p {
+  overflow-wrap: anywhere;
+}
+.session-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 @media (max-width: 560px) {
   header {

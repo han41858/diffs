@@ -22,6 +22,17 @@ impl Drop for Apartment {
     }
 }
 
+pub(super) fn volume_trash_available(drive: u8) -> bool {
+    let root = [u16::from(drive), u16::from(b':'), u16::from(b'\\'), 0];
+    let mut info = SHQUERYRBINFO {
+        cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the drive root is NUL-terminated and the initialized output lives
+    // through this read-only Shell query.
+    unsafe { SHQueryRecycleBinW(PCWSTR(root.as_ptr()), &mut info) }.is_ok()
+}
+
 pub(super) fn send(target: &Target<'_>) -> io::Result<()> {
     // Shell file operations require an STA. Don't change the Tauri worker's apartment.
     std::thread::scope(|scope| {
