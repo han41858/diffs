@@ -47,6 +47,7 @@ import EntryMenu, {
   type MenuCommand,
 } from './EntryMenu';
 import {
+  DifferenceNavigation,
   FolderShortcutListener,
   folderCommandTitle,
   folderShortcutLabel,
@@ -60,6 +61,7 @@ import RenameTools, {
 } from './RenameTools';
 import FolderPath from './FolderPath';
 import ComparisonRow from './ComparisonRow';
+import SyncPreview, { type SyncApprovalHandler } from './SyncPreview';
 import StatusIcon, { comparisonStatus, statusLabels } from './StatusIcon';
 import { PrecisionQueue, viewportRows, type PrecisionView } from './precision';
 import { capacity, spaceLabel } from './TransferProgress';
@@ -71,6 +73,7 @@ import {
   hasFilter,
   reverseFilterMode,
   scheduleFolderFilter,
+  searchKey,
   type FilterInput,
   type PathScope,
 } from './folder-filter';
@@ -86,7 +89,19 @@ import {
 } from './tree';
 import { FolderProjection } from './visible-folder-rows';
 import {
+  addSession,
+  loadSessions,
+  removeSession,
+  renameSession,
+  sessionNameLimit,
+  sessionSnapshot,
+  validateSessionPaths,
+  validScanScope,
+  type ComparisonSession,
+} from './comparison-sessions';
+import {
   defaultSettings,
+  isShareSource,
   loadRecent,
   recentKey,
   remember,
@@ -385,6 +400,7 @@ function Listing({
   roots,
   comparisonBaseline,
   scanLimited,
+  omittedPaths,
   rows,
   partial,
   failedPaths,
@@ -395,6 +411,7 @@ function Listing({
   sort,
   setSort,
   show,
+  detailPath,
   busy,
   transferring,
   onTransferChange,
@@ -415,6 +432,7 @@ function Listing({
   roots: [string, string];
   comparisonBaseline: string | null;
   scanLimited: boolean;
+  omittedPaths: readonly string[];
   rows: Row[];
   sharedFolder: boolean;
   partial: boolean;
@@ -425,7 +443,8 @@ function Listing({
   configure: (settings: FolderSettings) => void;
   sort: TreeSort | undefined;
   setSort: (change: (previous: TreeSort | undefined) => TreeSort) => void;
-  show: (row: Row) => void;
+  show: (row: Row, fromDetail?: boolean) => void;
+  detailPath: string | undefined;
   busy: boolean;
   transferring: boolean;
   onTransferChange: (active: boolean) => void;
@@ -622,8 +641,12 @@ function Listing({
     }
     setSelection({ side, paths: new Set([path]) });
   }
-  const scroll = useRef({ top: 0, left: 0 });
-  const detailTrigger = useRef<HTMLElement | null>(null);
+  const detailReturn = useRef<{
+    trigger: HTMLElement;
+    entered: string;
+    path: string;
+    position: { top: number; left: number };
+  } | null>(null);
   const refreshButton = useRef<HTMLButtonElement>(null);
   type Restore = (
     rows: FolderProjection['visible'],
@@ -728,28 +751,16 @@ function Listing({
     [busy, capturePosition, preparing, refresh, transferring],
   );
 
-  useLayoutEffect(() => {
-    if (!active) return;
-    const trigger = detailTrigger.current;
-    if (trigger) {
-      (trigger.isConnected
-        ? trigger
-        : (selectedRow.current ?? refreshButton.current ?? list.current)
-      )?.focus({ preventScroll: true });
-    }
-    detailTrigger.current = null;
-    list.current?.scrollTo(scroll.current);
-  }, [active]);
   function openRow(row: Row, trigger: HTMLElement) {
     cancelCollapse();
-    if (filterPending || busy || transferring) return;
-    detailTrigger.current = trigger;
-    if (list.current) {
-      scroll.current = {
-        top: list.current.scrollTop,
-        left: list.current.scrollLeft,
-      };
-    }
+    const element = list.current;
+    if (!element || filterPending || busy || transferring || preparing) return;
+    detailReturn.current = {
+      trigger,
+      entered: row.path,
+      path: row.path,
+      position: { top: element.scrollTop, left: element.scrollLeft },
+    };
     show(row);
   }
   // The tree and recent settings use input order; the menu uses display order.
@@ -774,9 +785,16 @@ function Listing({
     selectedRow.current = element;
   }, []);
 
+  const [query, setQuery] = useState('');
+  const search = searchKey(query);
+  const [collapsedResults, setCollapsedResults] = useState(new Set<string>());
+  function changeSearch(value: string) {
+    setQuery(value);
+    setCollapsedResults(new Set());
+  }
   const criteria = useMemo(
-    () => ({ mode: filterMode, include, exclude }),
-    [filterMode, include, exclude],
+    () => ({ mode: filterMode, include, exclude, search }),
+    [filterMode, include, exclude, search],
   );
   const filtering = hasFilter(criteria);
   // Precision resolves paired files already occupying both sides.
@@ -883,11 +901,162 @@ function Listing({
   });
   // Rebase on the displayed result during render, not in a delayed effect.
   // A filter publication replaces the tree, never the user's open paths.
-  const currentProjection = projection.withTree(filtered);
-  if (currentProjection !== projection) setProjection(currentProjection);
+  const displayedSearch = filterPending
+    ? completion?.input.criteria.search
+    : search;
+  const ordinary = displayedSearch ? projection : projection.withTree(filtered);
+  if (ordinary !== projection) setProjection(ordinary);
+  const currentProjection = useMemo(() => {
+    if (!displayedSearch) return ordinary;
+    const parents = new Set<string>();
+    function expand(nodes: Entry[]) {
+      for (const node of nodes) {
+        if (!node.children.length || collapsedResults.has(node.path)) continue;
+        parents.add(node.path);
+        expand(node.children);
+      }
+    }
+    expand(filtered ?? []);
+    return new FolderProjection(filtered, parents);
+  }, [displayedSearch, ordinary, filtered, collapsedResults]);
   const { visible } = currentProjection;
   const rowWindow = useRowWindow(list, visible, active);
   const { indices, height } = rowWindow;
+  const pendingDifference = useRef<string | null>(null);
+
+  function expandAncestors(path: string) {
+    const parents: string[] = [];
+    for (let i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1))
+      parents.push(path.slice(0, i));
+    if (displayedSearch) {
+      setCollapsedResults((previous) => {
+        if (!parents.some((parent) => previous.has(parent))) return previous;
+        const next = new Set(previous);
+        for (const parent of parents) next.delete(parent);
+        return next;
+      });
+    } else {
+      setProjection((previous) =>
+        parents.reduce(
+          (value, parent) =>
+            value.expanded(parent) ? value : value.toggle(parent),
+          previous,
+        ),
+      );
+    }
+  }
+
+  useLayoutEffect(() => {
+    if (!active || pendingDifference.current === null) return;
+    const path = pendingDifference.current;
+    pendingDifference.current = null;
+    rowWindow.focusPath(path, { reveal: true });
+  }, [active, visible]);
+
+  useLayoutEffect(() => {
+    const restore = detailReturn.current;
+    if (!restore) return;
+    if (!active) {
+      if (detailPath && detailPath !== restore.path) {
+        restore.path = detailPath;
+        select(detailPath);
+        expandAncestors(detailPath);
+      }
+      return;
+    }
+    detailReturn.current = null;
+    const { trigger, path, entered, position } = restore;
+    list.current?.scrollTo(position);
+    if (path === entered && trigger.isConnected) {
+      trigger.focus({ preventScroll: true });
+    } else if (
+      !rowWindow.focusPath(path, {
+        source: trigger.dataset.source,
+        reveal: path !== entered,
+      })
+    ) {
+      (selectedRow.current ?? refreshButton.current ?? list.current)?.focus({
+        preventScroll: true,
+      });
+    }
+  }, [active, detailPath]);
+
+  // Walk the sorted, filtered tree rather than the expanded viewport. Rows
+  // that are not differences can still anchor a move to the nearest target.
+  const differenceIndex = useMemo(() => {
+    const orderByPath = new Map<string, number>();
+    const items: { order: number; row: Entry }[] = [];
+    function visit(nodes: Entry[]) {
+      for (const row of nodes) {
+        const order = orderByPath.size;
+        orderByPath.set(row.path, order);
+        if (
+          !row.folder &&
+          (row.left || row.right) &&
+          !row.scan &&
+          !row.error &&
+          !failedPaths.has(row.path) &&
+          !row.metadata_incomplete?.some(Boolean) &&
+          (row.status === 'changed' ||
+            row.status === 'left' ||
+            row.status === 'right')
+        )
+          items.push({ order, row });
+        if (row.children.length) visit(row.children);
+      }
+    }
+    if (!partial && filtered) visit(filtered);
+    return { orderByPath, items };
+  }, [filtered, partial, failedPaths]);
+  const { orderByPath, items } = differenceIndex;
+  const order = orderByPath.get(detailPath ?? rowWindow.focused ?? selected);
+  let index = 0;
+  if (order !== undefined) {
+    let end = items.length;
+    while (index < end) {
+      const mid = (index + end) >>> 1;
+      if (items[mid].order < order) index = mid + 1;
+      else end = mid;
+    }
+  }
+  const atDifference = order !== undefined && items[index]?.order === order;
+  const previous = items[order === undefined ? items.length - 1 : index - 1];
+  const next = items[index + Number(atDifference)];
+  const differenceBlocked =
+    filterPending || busy || preparing || transferring || partial;
+  function moveTo(row: Entry) {
+    cancelCollapse();
+    if (!active) {
+      show(row, true);
+      return;
+    }
+    select(row.path);
+    if (!rowWindow.focusPath(row.path, { reveal: true })) {
+      pendingDifference.current = row.path;
+      expandAncestors(row.path);
+    }
+  }
+  let differenceStatus = `차이 파일 ${items.length}개`;
+  if (filterPending || partial) differenceStatus = '차이 파일 확인 중…';
+  else if (!items.length) differenceStatus = '차이 파일 없음';
+  else if (atDifference) {
+    differenceStatus = `차이 파일 ${index + 1} / ${items.length}`;
+    if (!previous && !next) differenceStatus += ' · 첫이자 마지막 차이 파일';
+    else if (!previous) differenceStatus += ' · 첫 차이 파일';
+    else if (!next) differenceStatus += ' · 마지막 차이 파일';
+  } else if (!previous) differenceStatus += ' · 앞에 차이 파일 없음';
+  else if (!next) differenceStatus += ' · 뒤에 차이 파일 없음';
+
+  const differenceNavigation = (
+    <DifferenceNavigation
+      previous={
+        !differenceBlocked && previous ? () => moveTo(previous.row) : undefined
+      }
+      next={!differenceBlocked && next ? () => moveTo(next.row) : undefined}
+      status={differenceStatus}
+      detailPath={detailPath}
+    />
+  );
   const recent = useRef(lastFile);
   useLayoutEffect(() => {
     if (!recent.current || !active) return;
@@ -912,7 +1081,13 @@ function Listing({
   }, [rows, filtered, filterPending]);
 
   function toggle(path: string) {
-    setProjection((previous) => previous.toggle(path));
+    if (displayedSearch) {
+      setCollapsedResults((previous) => {
+        const next = new Set(previous);
+        if (!next.delete(path)) next.add(path);
+        return next;
+      });
+    } else setProjection((previous) => previous.toggle(path));
   }
   function selectableVisibleRows(side: Selection['side']) {
     return visible.filter((item) => canSelect(item, side));
@@ -1153,6 +1328,15 @@ function Listing({
   const manualPaths = useMemo(() => {
     if (comparison !== 'manual' || !matchesPath || !selection.paths.size)
       return [];
+    if (search)
+      return targets.filter((path) => {
+        const index = positions.get(path);
+        return (
+          index !== undefined &&
+          rows[index].status === 'pending' &&
+          matchesPath(path)
+        );
+      });
     const folders = new Set(
       [...selection.paths].filter((path) => {
         const index = positions.get(path);
@@ -1172,7 +1356,7 @@ function Listing({
       }
     }
     return paths;
-  }, [comparison, matchesPath, selection, rows, positions]);
+  }, [comparison, matchesPath, selection, rows, positions, search, targets]);
   const manualBlocked =
     partial || commandsBlocked || transferring || !precisionProgress.running;
   function runManualPrecision() {
@@ -1223,6 +1407,7 @@ function Listing({
         : precisionProgress.running && !automaticPaused
           ? '정밀 비교 중'
           : '정밀 비교 중단';
+  const syncApproval = useRef<SyncApprovalHandler>(null);
   const toolbar = (
     <>
       <div
@@ -1267,6 +1452,7 @@ function Listing({
                 swapped={swapped}
                 busy={busy}
                 comparisonBaseline={comparisonBaseline}
+                syncApproval={syncApproval}
                 disabled={commandsBlocked || !comparisonBaseline}
                 clear={() => {
                   anchor.current = null;
@@ -1310,6 +1496,53 @@ function Listing({
           />
         )}
         <div className="folder-summary">
+          <SyncPreview
+            disabled={commandsBlocked || transferring}
+            baseline={comparisonBaseline}
+            onApprove={
+              native
+                ? (...args) => {
+                    const approve = syncApproval.current;
+                    if (!approve) throw Error('동기화를 등록할 수 없습니다.');
+                    return approve(...args);
+                  }
+                : undefined
+            }
+            roots={swapped ? [rightRoot, leftRoot] : roots}
+            shared={sharedFolder}
+            snapshot={{
+              rows,
+              swapped,
+              matchesPath:
+                search && matchesPath
+                  ? (path) =>
+                      matchesPath(path) && searchKey(path).includes(search)
+                  : matchesPath,
+              partial,
+              scanLimited,
+              omitted: omittedPaths,
+              failedPaths,
+            }}
+          />
+          <input
+            type="search"
+            className="folder-search"
+            placeholder="경로 검색"
+            aria-label="파일명·폴더명·상대 경로 검색"
+            title="대소문자 구분 없이 검색합니다. /와 &#92; 모두 경로 구분자로 사용합니다."
+            value={query}
+            onChange={(event) => changeSearch(event.target.value)}
+            onKeyDown={(event) => {
+              if (
+                event.key === 'Escape' &&
+                query &&
+                !event.nativeEvent.isComposing
+              ) {
+                event.preventDefault();
+                changeSearch('');
+              }
+            }}
+          />
           {native && (
             <button
               type="button"
@@ -1485,9 +1718,10 @@ function Listing({
     ],
   );
   useVisibleFileTypeIcons(list, active, listContent);
-  return (
-    <>
+  const folder = (
+    <div className="folder" hidden={!active}>
       {toolbar}
+      {active && differenceNavigation}
       <section
         className="list"
         ref={list}
@@ -1596,6 +1830,12 @@ function Listing({
         )}
       </div>
       {native && <div className="transfer-slot" ref={setTransferSlot} />}
+    </div>
+  );
+  return (
+    <>
+      {folder}
+      {!active && detailPath && differenceNavigation}
     </>
   );
 }
@@ -1617,6 +1857,14 @@ function App() {
   const [initialRecent] = useState(loadRecent);
   const [recent, setRecent] = useState(initialRecent.items);
   const [recentWarning, setRecentWarning] = useState(initialRecent.warning);
+  const sessionDialog = useRef<HTMLDialogElement>(null);
+  const sessionLock = useRef(false);
+  const [sessionBusy, setSessionBusy] = useState(false);
+  const [sessions, setSessions] = useState<ComparisonSession[] | null>(null);
+  const [sessionName, setSessionName] = useState('');
+  const [sessionSelection, selectSession] = useState('');
+  const [sessionError, setSessionError] = useState('');
+  const [deletingSession, setDeletingSession] = useState(false);
   const [rows, setRows] = useState<Row[] | null>(null);
   const [failedPaths, setFailedPaths] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -1630,8 +1878,8 @@ function App() {
   }, []);
   const [image, setImage] = useState<Pair | null>(null);
   const [swapped, setSwapped] = useState(false);
-  const detail = !!(text || image);
   const [key, setKey] = useState('');
+  const detail = Boolean(text || image || key);
   const [error, fail] = useState('');
   const [pending, setPending] = useState<'compare' | 'refresh' | null>(null);
   const [initialProgress, setInitialProgress] = useState<
@@ -1723,6 +1971,7 @@ function App() {
       pathLock.current ||
       patchLock.current !== null ||
       prepareLock.current ||
+      sessionLock.current ||
       leaveDialog.current?.open
     )
       return;
@@ -1761,6 +2010,7 @@ function App() {
   }, [requestLeave]);
   const setSide = useCallback(
     (i: number, s: Source | null) => {
+      if (sessionDialog.current?.open) return;
       requestLeave(() => {
         setPicker(-1);
         fail('');
@@ -1792,7 +2042,7 @@ function App() {
 
   const applyDrop = useCallback(
     (i: number, [first, second]: Source[]) => {
-      if (transferLock.current) return;
+      if (transferLock.current || sessionDialog.current?.open) return;
       if (!first) throw Error('놓은 항목을 확인할 수 없습니다.');
       if (!second) return setSide(i, first);
       const error = pairError(first, second);
@@ -1979,15 +2229,114 @@ function App() {
 
   const scopeDialog = useRef<HTMLDialogElement>(null);
   const [scanScope, setScanScope] = useState<string[]>([]);
-  const [omittedCount, setOmittedCount] = useState(0);
+  const [omittedPaths, setOmittedPaths] = useState<readonly string[]>([]);
+
+  function startTextRead(path = '') {
+    stopReading();
+    const controller = new AbortController();
+    reading.current = controller;
+    const requestId = native ? crypto.randomUUID() : '';
+    if (native)
+      controller.signal.addEventListener(
+        'abort',
+        () => {
+          void invoke('cancel_text_read', { requestId }).catch(() => {});
+        },
+        { once: true },
+      );
+    return async (source: Source): Promise<OpenText> => {
+      const result = await read(source, path, requestId, controller.signal);
+      if (result.large)
+        return {
+          name: fileName(source, path),
+          value: result.value,
+          readOnly: true,
+          large: true,
+        };
+      const name = fileName(source, path);
+      return (path && scanScope.length > 0) ||
+        source.share ||
+        result.snapshot?.parent === ''
+        ? { name, value: result.value, readOnly: true }
+        : { name, ...result };
+    };
+  }
+
+  function showFolderFile(row: Row, fromDetail = false) {
+    const [a, b] = pair;
+    if (
+      !rows ||
+      !a ||
+      !b ||
+      busy ||
+      (detail && !fromDetail) ||
+      saveLock.current ||
+      mutationLocked() ||
+      pathLock.current
+    )
+      return;
+    if (row.error) return fail(row.error);
+    if (!row.left && !row.right) return;
+    requestLeave(() => {
+      const id = ++generation.current;
+      const path = row.path;
+      const enter = () => {
+        setKey(path);
+        configure((old) => ({ ...old, lastFile: path }));
+      };
+      fail('');
+      if (imageType(path)) {
+        enter();
+        setText(null);
+        setImage([row.left ? a : null, row.right ? b : null]);
+        return;
+      }
+      // Retire the outgoing draft before loading. If the new read fails,
+      // keep its path and the detail navigation available.
+      if (fromDetail) {
+        enter();
+        setImage(null);
+        setText(null);
+      }
+      setPending('compare');
+      const missing: TextFile = {
+        name: '파일 없음',
+        value: '',
+        readOnly: true,
+        missing: true,
+      };
+      const openText = startTextRead(path);
+      void Promise.all([
+        row.left ? openText(a) : missing,
+        row.right ? openText(b) : missing,
+      ])
+        .then((files) => {
+          if (id !== generation.current) return;
+          if (!fromDetail) enter();
+          setText(files);
+        })
+        .catch((error) => {
+          if (id === generation.current) {
+            stopReading();
+            fail(String(error));
+          }
+        })
+        .finally(() => {
+          if (id === generation.current) {
+            reading.current = null;
+            setPending(null);
+          }
+        });
+    });
+  }
 
   async function run(
     a: Source,
     b: Source,
-    path = '',
     refresh?: FolderRefresh & { swapped: boolean },
     replacementSide?: 0 | 1,
     scopeChange?: string[],
+    session?: ComparisonSession,
   ) {
     const isPatch = refresh?.transferId !== undefined;
     const recoveryBaseline = refresh?.recoveryBaseline;
@@ -2018,7 +2367,7 @@ function App() {
       (a.share || b.share || scanScope.length || scopeChange !== undefined),
     );
     const initial =
-      a.folder && !path && !replacing && (!refresh || pinnedRefresh)
+      a.folder && !replacing && !session && (!refresh || pinnedRefresh)
         ? new AbortController()
         : null;
     if (initial) {
@@ -2031,14 +2380,14 @@ function App() {
       patchLock.current = id;
       updatePrecisionGate();
       if (recoveryBaseline || refresh?.uncertain) stopPrecision();
-    } else if (a.folder && !path && !replacing) {
+    } else if (a.folder && !replacing && !session) {
       stopPrecision();
     }
     setPending(refresh ? 'refresh' : 'compare');
-    // Keep an existing alert in place while refreshing the list.
-    if (!refresh) fail('');
+    // Keep existing feedback until a staged comparison is installed.
+    if (!refresh && !session) fail('');
     try {
-      if (a.folder && !path) {
+      if (a.folder) {
         if (refresh?.transferId !== undefined) {
           // Rust returns only the paths recorded for this single-use transfer.
           const patch = await invoke<FolderPatch>('refresh_transfer', {
@@ -2060,6 +2409,16 @@ function App() {
         const reverse = !!refresh?.swapped;
         const [left, right] = reverse ? [b, a] : [a, b];
         const result = await (async () => {
+          if (session)
+            return invoke<Awaited<ReturnType<typeof startComparison>>>(
+              'start_comparison',
+              {
+                left: left.path,
+                right: right.path,
+                scanExclusions: session.scope,
+                session: true,
+              },
+            );
           if (recoveryBaseline)
             return invoke<Awaited<ReturnType<typeof startComparison>>>(
               'recover_transfer_comparison',
@@ -2156,7 +2515,25 @@ function App() {
           cancelComparison(result.id);
           return;
         }
-        if (replacing) {
+        if (session) {
+          stopPrecision();
+          setInput({
+            pair: [a, b],
+            initialSettings: session.settings,
+            installed: true,
+          });
+          configure(session.settings);
+          setSort(session.sort ?? undefined);
+          setSwapped(session.swapped);
+          setScanScope(session.scope);
+          setAutomaticPaused(false);
+          setText(null);
+          setImage(null);
+          setKey('');
+          setInitialProgress(null);
+          setListingRevision((value) => value + 1);
+          fail('');
+        } else if (replacing) {
           stopPrecision();
           setInput((old) => ({ ...old, pair: [a, b], installed: true }));
           configure((old) => ({ ...old, lastFile: '' }));
@@ -2167,7 +2544,7 @@ function App() {
         }
         baseline.current = result.id;
         const omitted = result.omitted ?? [];
-        setOmittedCount(omitted.length);
+        setOmittedPaths(omitted);
         if (scopeChange !== undefined) setScanScope(scopeChange);
         const incomplete = new Set<string>();
         for (const key of omitted) {
@@ -2230,50 +2607,19 @@ function App() {
         setRows(next);
         return true;
       } else {
-        const controller = new AbortController();
-        reading.current = controller;
-        const requestId = native ? crypto.randomUUID() : '';
-        if (native)
-          controller.signal.addEventListener(
-            'abort',
-            () => {
-              void invoke('cancel_text_read', { requestId }).catch(() => {});
-            },
-            { once: true },
-          );
-        const openText = async (source: Source): Promise<OpenText> => {
-          const result = await read(source, path, requestId, controller.signal);
-          if (result.large)
-            return {
-              name: fileName(source, path),
-              value: result.value,
-              readOnly: true,
-              large: true,
-            };
-          const name = fileName(source, path);
-          return (path && scanScope.length > 0) ||
-            source.share ||
-            result.snapshot?.parent === ''
-            ? { name, value: result.value, readOnly: true }
-            : { name, ...result };
-        };
+        const openText = startTextRead();
         const values = await Promise.all([openText(a), openText(b)]);
         if (id === generation.current) {
-          setKey(path);
           setText(values);
-          if (path) {
-            configure((old) => ({ ...old, lastFile: path }));
-          } else {
-            setRecent((items) =>
-              remember(items, { pair: [a, b], settings: defaultSettings }),
-            );
-          }
+          setRecent((items) =>
+            remember(items, { pair: [a, b], settings: defaultSettings }),
+          );
         }
       }
     } catch (e) {
       if (id === generation.current) {
         stopReading();
-        if (recoveryBaseline) throw e;
+        if (recoveryBaseline || session) throw e;
         if (isPatch) stopPrecision();
         fail(String(e));
       }
@@ -2293,6 +2639,85 @@ function App() {
       }
     }
   }
+  const selectedSession = sessions?.find(
+    ({ name }) => name === sessionSelection,
+  );
+  const canSaveSession = Boolean(
+    rows &&
+    !detail &&
+    pair.every((source) => source?.folder && !isShareSource(source)),
+  );
+
+  function openSessionDialog() {
+    if (busy || mutationLocked() || pathLock.current || saveLock.current)
+      return;
+    setSessionError('');
+    selectSession('');
+    setSessionName('');
+    setDeletingSession(false);
+    try {
+      setSessions(loadSessions());
+    } catch (error) {
+      setSessions(null);
+      setSessionError(error instanceof Error ? error.message : String(error));
+    }
+    sessionDialog.current?.showModal();
+  }
+
+  async function sessionOperation(action: () => void | Promise<void>) {
+    if (
+      sessionLock.current ||
+      mutationLocked() ||
+      pathLock.current ||
+      saveLock.current
+    )
+      return;
+    sessionLock.current = true;
+    setSessionBusy(true);
+    setSessionError('');
+    try {
+      await action();
+    } catch (error) {
+      setSessionError(error instanceof Error ? error.message : String(error));
+    } finally {
+      sessionLock.current = false;
+      setSessionBusy(false);
+    }
+  }
+
+  function saveSession() {
+    const [left, right] = pair;
+    if (!sessions || !canSaveSession || !left || !right || busy) return;
+    void sessionOperation(async () => {
+      const entry = sessionSnapshot({
+        name: sessionName,
+        paths: [left.path, right.path],
+        settings,
+        swapped,
+        sort: sort ?? null,
+        scope: scanScope,
+      });
+      await validateSessionPaths(entry.paths);
+      setSessions(addSession(entry));
+      selectSession(entry.name);
+      setSessionName(entry.name);
+    });
+  }
+
+  function resumeSession(entry: ComparisonSession) {
+    if (busy || sessionLock.current) return;
+    requestLeave(() => {
+      void sessionOperation(async () => {
+        const [left, right] = await validateSessionPaths(entry.paths);
+        selectionRevision.current++;
+        if (await run(left, right, undefined, undefined, undefined, entry)) {
+          setPicker(-1);
+          sessionDialog.current?.close();
+        }
+      });
+    });
+  }
+
   async function changeFolder(index: number, path: string) {
     if (
       !native ||
@@ -2316,7 +2741,6 @@ function App() {
       await run(
         side === 0 ? source : a,
         side === 1 ? source : b,
-        '',
         undefined,
         side,
       );
@@ -2390,7 +2814,7 @@ function App() {
       if (key && rows) {
         // Retire the previous precision generation before its buffered results
         // can be applied. Refresh metadata and the transfer baseline together.
-        await run(pair[0]!, pair[1]!, '', {
+        await run(pair[0]!, pair[1]!, {
           swapped,
           beforeReplace: () => {},
         });
@@ -2422,9 +2846,10 @@ function App() {
         setHover(-1);
       }
     });
-  }, [detail, requestLeave, rows, stopInitialScan, stopPrecision]);
+  }, [detail, requestLeave, rows, stopInitialScan, stopPrecision, stopReading]);
   useEffect(() => {
     function handleEscape(event: KeyboardEvent) {
+      // Text Compare handles Escape in capture while its find widget is open.
       if (
         event.key !== 'Escape' ||
         document.querySelector('dialog[open]') ||
@@ -2464,7 +2889,7 @@ function App() {
                 generation.current++;
                 stopReading();
                 setPending(null);
-                if (!rows) back();
+                if (!rows || detail) back();
               }}
             >
               텍스트 읽기 취소
@@ -2525,6 +2950,142 @@ function App() {
         )}
         Diffs
         <span className="spacer" />
+        {native && (
+          <>
+            <button
+              type="button"
+              disabled={
+                busy || preparing || transferring || savingText || pathChanging
+              }
+              onClick={openSessionDialog}
+            >
+              비교 세션
+            </button>
+            <dialog
+              ref={sessionDialog}
+              className="session-dialog"
+              aria-labelledby="comparison-session-title"
+              onCancel={(event) => {
+                if (sessionLock.current) event.preventDefault();
+              }}
+            >
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  saveSession();
+                }}
+              >
+                <h2 id="comparison-session-title">비교 세션</h2>
+                <label>
+                  저장된 세션
+                  <select
+                    value={sessionSelection}
+                    disabled={sessionBusy || !sessions?.length}
+                    onChange={(event) => {
+                      const name = event.target.value;
+                      selectSession(name);
+                      setSessionName(name);
+                      setSessionError('');
+                      setDeletingSession(false);
+                    }}
+                  >
+                    <option value="">
+                      {sessions?.length ? '세션 선택' : '저장된 세션 없음'}
+                    </option>
+                    {sessions?.map(({ name }) => (
+                      <option key={name}>{name}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  세션 이름
+                  <input
+                    value={sessionName}
+                    maxLength={sessionNameLimit}
+                    disabled={
+                      sessionBusy ||
+                      !sessions ||
+                      (!canSaveSession && !selectedSession)
+                    }
+                    onChange={(event) => setSessionName(event.target.value)}
+                  />
+                </label>
+                {!canSaveSession && (
+                  <p>
+                    탐색을 마친 로컬 폴더 비교 목록에서만 새 세션을 저장할 수
+                    있습니다.
+                  </p>
+                )}
+                {sessionError && <p role="alert">{sessionError}</p>}
+                {sessionBusy && <p role="status">비교 세션 처리 중…</p>}
+                {deletingSession && (
+                  <p>선택한 세션만 삭제하며 실제 파일은 변경하지 않습니다.</p>
+                )}
+                <div className="session-actions">
+                  <button
+                    type="submit"
+                    disabled={sessionBusy || !sessions || !canSaveSession}
+                  >
+                    새 세션 저장
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sessionBusy || !selectedSession}
+                    onClick={() => {
+                      if (selectedSession) resumeSession(selectedSession);
+                    }}
+                  >
+                    불러오기
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      sessionBusy || !selectedSession || deletingSession
+                    }
+                    onClick={() => {
+                      if (!selectedSession) return;
+                      void sessionOperation(() => {
+                        setSessions(
+                          renameSession(selectedSession.name, sessionName),
+                        );
+                        selectSession(sessionName.trim());
+                        setSessionName(sessionName.trim());
+                      });
+                    }}
+                  >
+                    이름 변경
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sessionBusy || !selectedSession}
+                    onClick={() => {
+                      if (!selectedSession) return;
+                      if (!deletingSession) {
+                        setDeletingSession(true);
+                        return;
+                      }
+                      void sessionOperation(() => {
+                        setSessions(removeSession(selectedSession.name));
+                        selectSession('');
+                        setSessionName('');
+                        setDeletingSession(false);
+                      });
+                    }}
+                  >
+                    {deletingSession ? '삭제 확인' : '삭제'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sessionBusy}
+                    onClick={() => sessionDialog.current?.close()}
+                  >
+                    닫기
+                  </button>
+                </div>
+              </form>
+            </dialog>
+          </>
+        )}
         {native && !detail && (
           <>
             <button
@@ -2568,20 +3129,7 @@ function App() {
                         .filter(Boolean),
                     ),
                   ].sort();
-                  if (
-                    paths.length > 128 ||
-                    paths.some(
-                      (path) =>
-                        path.length > 1024 ||
-                        !path
-                          .split('/')
-                          .every(
-                            (part) =>
-                              /^[A-Za-z0-9._-]+$/.test(part) &&
-                              !part.endsWith('.'),
-                          ),
-                    )
-                  ) {
+                  if (!validScanScope(paths)) {
                     field.setCustomValidity(
                       '탐색 제외에는 /로 구분한 정확한 상대 경로를 입력하세요.',
                     );
@@ -2597,7 +3145,6 @@ function App() {
                   void run(
                     pair[0],
                     pair[1],
-                    '',
                     {
                       swapped,
                       beforeReplace: () => {},
@@ -2614,7 +3161,8 @@ function App() {
                   파일과 하위 항목도 제외합니다. 비우면 전체를 탐색합니다.
                 </p>
                 <p>
-                  이 설정은 이번 실행에만 적용되며, 제한 비교는 읽기 전용입니다.
+                  비교 세션에 저장하지 않은 범위는 이번 실행에만 적용됩니다.
+                  제한 비교는 읽기 전용입니다.
                 </p>
                 <label>
                   탐색 제외 경로
@@ -2646,7 +3194,7 @@ function App() {
               <span role="status">
                 탐색 범위 제한 · 읽기 전용
                 {rows &&
-                  ` · 생략 경로 ${omittedCount}개 · 집계는 탐색한 범위 기준`}
+                  ` · 생략 경로 ${omittedPaths.length}개 · 집계는 탐색한 범위 기준`}
               </span>
             ) : null}
           </>
@@ -2904,66 +3452,42 @@ function App() {
       )}
       {detail && feedback}
       {listingRows && (
-        <div className="folder" hidden={detail}>
-          <Listing
-            key={listingRevision}
-            roots={[pair[0]!.path, pair[1]!.path]}
-            comparisonBaseline={scanScope.length ? null : baseline.current}
-            scanLimited={scanScope.length > 0}
-            sharedFolder={Boolean(pair[0]?.share || pair[1]?.share)}
-            rows={listingRows}
-            partial={!rows}
-            failedPaths={failedPaths}
-            active={!detail}
-            settings={settings}
-            swapped={swapped}
-            configure={configure}
-            sort={sort}
-            setSort={setSort}
-            busy={!rows || busy || savingText || pathChanging}
-            transferring={transferring}
-            onTransferChange={onTransferChange}
-            onPrepareChange={onPrepareChange}
-            precisionView={precisionView}
-            precisionProgress={precisionProgress}
-            matchesPath={matchesPath}
-            automaticPaused={automaticPaused}
-            toggleAutomatic={() => setAutomaticPaused((paused) => !paused)}
-            requestPrecision={(paths) => precision.current?.request(paths)}
-            rename={renameEntry}
-            preparing={preparing}
-            inspectEntry={inspectEntry}
-            feedback={rows ? feedback : null}
-            refresh={async (options) =>
-              (await run(pair[0]!, pair[1]!, '', { swapped, ...options })) ===
-              true
-            }
-            show={(r) => {
-              if (
-                !rows ||
-                busy ||
-                detail ||
-                saveLock.current ||
-                mutationLocked() ||
-                pathLock.current
-              )
-                return;
-              if (r.error) return fail(r.error);
-              if (imageType(r.path) && (r.left || r.right)) {
-                generation.current++;
-                setPending(null);
-                fail('');
-                setKey(r.path);
-                configure((old) => ({ ...old, lastFile: r.path }));
-                setImage([r.left ? pair[0] : null, r.right ? pair[1] : null]);
-                return;
-              }
-              if (!r.left || !r.right)
-                return fail('양쪽에 파일이 있어야 열 수 있습니다.');
-              void run(pair[0]!, pair[1]!, r.path);
-            }}
-          />
-        </div>
+        <Listing
+          key={listingRevision}
+          roots={[pair[0]!.path, pair[1]!.path]}
+          comparisonBaseline={scanScope.length ? null : baseline.current}
+          scanLimited={scanScope.length > 0}
+          omittedPaths={omittedPaths}
+          sharedFolder={Boolean(pair[0]?.share || pair[1]?.share)}
+          rows={listingRows}
+          partial={!rows}
+          failedPaths={failedPaths}
+          active={!detail}
+          detailPath={key || undefined}
+          settings={settings}
+          swapped={swapped}
+          configure={configure}
+          sort={sort}
+          setSort={setSort}
+          busy={!rows || busy || savingText || pathChanging}
+          transferring={transferring}
+          onTransferChange={onTransferChange}
+          onPrepareChange={onPrepareChange}
+          precisionView={precisionView}
+          precisionProgress={precisionProgress}
+          matchesPath={matchesPath}
+          automaticPaused={automaticPaused}
+          toggleAutomatic={() => setAutomaticPaused((paused) => !paused)}
+          requestPrecision={(paths) => precision.current?.request(paths)}
+          rename={renameEntry}
+          preparing={preparing}
+          inspectEntry={inspectEntry}
+          feedback={rows ? feedback : null}
+          refresh={async (options) =>
+            (await run(pair[0]!, pair[1]!, { swapped, ...options })) === true
+          }
+          show={showFolderFile}
+        />
       )}
       {initialFolders && (
         <div className="folder-status initial-folder-status">
@@ -3012,13 +3536,14 @@ function App() {
       )}
       {text &&
         (text.some((file) => file.large) ? (
-          <LargeText files={text} swapped={swapped} onCancel={back} />
+          <LargeText key={key} files={text} swapped={swapped} onCancel={back} />
         ) : (
           <Suspense fallback={<p>편집기 준비 중…</p>}>
             <Text
               files={text}
               swapped={swapped}
               reportDirty={reportDirty}
+              back={back}
               saveFile={saveFile}
             />
           </Suspense>

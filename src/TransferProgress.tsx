@@ -56,6 +56,7 @@ export default function TransferProgress({
   total,
   count,
   moving,
+  trash,
   includesFolders,
   percent,
   estimate,
@@ -67,6 +68,7 @@ export default function TransferProgress({
   total: number;
   count: number;
   moving: boolean;
+  trash?: boolean;
   includesFolders: boolean;
   percent?: number;
   estimate?: string;
@@ -98,7 +100,7 @@ export default function TransferProgress({
     }
   }
   const disabled = !progress || !!pending || cancelled;
-  const operation = moving ? '이동' : '복사';
+  const operation = trash ? '휴지통 이동' : moving ? '이동' : '복사';
   const item = includesFolders ? '항목' : '파일';
   return (
     <section className="transfer" aria-label="파일 전송 진행">

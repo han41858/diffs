@@ -364,31 +364,49 @@ fn native_move_keeps_identity_and_reports_logical_bytes_without_copying() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn different_volumes_use_copy_and_remove() {
+fn different_volumes_account_for_copied_bytes() {
     use std::os::unix::fs::MetadataExt;
 
     let (_tmp, a, _) = pair();
     let Ok(tmpfs) = tempfile::tempdir_in("/dev/shm") else {
+        eprintln!("cross-volume check not exercised: /dev/shm unavailable");
         return;
     };
     let b = tmpfs.path().canonicalize().unwrap();
     if fs::metadata(&a).unwrap().dev() == fs::metadata(&b).unwrap().dev() {
+        eprintln!("cross-volume check not exercised: both roots are on one device");
         return;
     }
-    fs::write(a.join("x"), b"source").unwrap();
-    let mut copies = Copies::default();
-    let id = move_plan(&mut copies, &a, &b, &["x"]);
-    let mut copied = 0;
-    let result = copies
-        .execute(id, set(&[]), &Control::default(), |p| {
-            assert_eq!(p.renamed, 0);
-            copied = p.copied;
-        })
-        .unwrap();
-    assert_eq!(result[0].status, "moved", "{result:?}");
-    assert_eq!(copied, 6);
-    assert!(!a.join("x").exists());
-    assert_eq!(fs::read(b.join("x")).unwrap(), b"source");
+    let payload = vec![42; 768 * 1024];
+    for (key, moving, expected) in [("copy", false, "copied"), ("move", true, "moved")] {
+        fs::write(a.join(key), &payload).unwrap();
+        let mut copies = Copies::default();
+        let id = if moving {
+            move_plan(&mut copies, &a, &b, &[key])
+        } else {
+            plan(&mut copies, &a, &b, &[key])
+        };
+        let mut copied = 0;
+        let mut committed = 0;
+        let result = copies
+            .execute(id, set(&[]), &Control::default(), |p| {
+                assert_eq!(p.path, key);
+                assert_eq!(p.renamed, 0);
+                assert!(p.copied >= copied);
+                copied = p.copied;
+                committed = p.committed;
+            })
+            .unwrap();
+        assert_eq!(result[0].status, expected, "{result:?}");
+        assert_eq!(copied, payload.len() as u64);
+        assert_eq!(committed, copied);
+        if moving {
+            assert!(!a.join(key).exists());
+        } else {
+            assert_eq!(fs::read(a.join(key)).unwrap(), payload);
+        }
+        assert_eq!(fs::read(b.join(key)).unwrap(), payload);
+    }
 }
 
 #[test]

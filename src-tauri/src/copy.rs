@@ -412,10 +412,12 @@ impl Outcome {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute(
     from: &ReadRoot,
     to: &ReadRoot,
     moving: bool,
+    stop_on_failure: bool,
     items: Vec<Request>,
     folders: &[folders::Folder],
     rejected: &std::collections::HashSet<String>,
@@ -433,8 +435,14 @@ fn execute(
         Ok(())
     };
     // Parents precede children. No source removals take place during this pass.
+    let mut stopped = false;
     for folder in folders {
         let mut item = Outcome::new(&folder.path, &folder.target);
+        if stopped {
+            item.status = "cancelled";
+            results.push(item);
+            continue;
+        }
         let result = transfer.checkpoint().and_then(|_| {
             transfer.begin(&folder.path);
             transfer.checkpoint()?;
@@ -452,13 +460,16 @@ fn execute(
                 transfer.fail(&folder.path);
                 item.fail(error);
                 failed_folders.insert(folder.path.clone());
+                stopped = stop_on_failure;
             }
         }
         results.push(item);
     }
     for Request { preview, overwrite } in items {
         let mut item = Outcome::new(&preview.path, &preview.target);
-        if preview.target_revision.is_none() || overwrite {
+        if stopped {
+            item.status = "cancelled";
+        } else if preview.target_revision.is_none() || overwrite {
             let result = transfer.checkpoint().and_then(|_| {
                 transfer.begin(&preview.path);
                 transfer.checkpoint()?;
@@ -496,6 +507,7 @@ fn execute(
                 Err(error) => {
                     transfer.fail(&item.path);
                     item.fail(error);
+                    stopped = stop_on_failure;
                 }
             }
         }

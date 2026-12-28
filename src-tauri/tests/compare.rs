@@ -79,6 +79,52 @@ fn failed_replacement_keeps_the_previous_session_and_transfer_baseline() {
 }
 
 #[test]
+fn resuming_a_saved_comparison_commits_only_after_a_successful_local_scan() {
+    use diffs::copy::Copies;
+    use std::sync::Mutex;
+
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let left = root.join("left");
+    let right = root.join("right");
+    let next = root.join("next");
+    for folder in [&left, &right, &next] {
+        fs::create_dir(folder).unwrap();
+        fs::write(folder.join("same"), b"same").unwrap();
+        fs::create_dir(folder.join("skip")).unwrap();
+        fs::write(folder.join("skip/item"), b"hidden").unwrap();
+    }
+    let copies = Mutex::new(Copies::default());
+    let sessions = copies.lock().unwrap().comparisons();
+    let old = sessions
+        .begin()
+        .unwrap()
+        .run(&copies, &left, &right, true)
+        .unwrap();
+    assert!(Copies::validate_session_folder(&next).is_ok());
+    assert!(Copies::validate_session_folder(&next.join("same")).is_err());
+    assert!(Copies::resume_comparison(&copies, &next, &root.join("missing"), vec![]).is_err());
+    assert!(Copies::resume_comparison(&copies, &next, &right, vec!["../skip".into()]).is_err());
+    assert_eq!(
+        sessions.resolve(&old.id, "same").unwrap().row.status,
+        "same"
+    );
+    assert!(copies
+        .lock()
+        .unwrap()
+        .prepare(&left, &right, vec!["same".into()])
+        .is_ok());
+
+    fs::write(next.join("new"), b"new").unwrap();
+    let reopened = Copies::resume_comparison(&copies, &next, &right, vec!["skip".into()]).unwrap();
+    assert!(sessions.resolve(&old.id, "same").is_err());
+    assert!(reopened.rows.iter().any(|row| row.path == "new"));
+    assert!(!reopened.rows.iter().any(|row| row.path.starts_with("skip")));
+    assert_eq!(reopened.omitted, vec!["skip".to_string()]);
+    assert!(copies.lock().unwrap().require_folder_write(&next).is_err());
+}
+
+#[test]
 fn compares_bytes_and_relative_paths() {
     let a = tempdir().unwrap();
     let b = tempdir().unwrap();

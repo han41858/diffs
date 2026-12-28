@@ -4,6 +4,269 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assertNarrowFolderPathRow } from './folder-path.mjs';
 
+const textPanes = (page) => page.locator('.editor.original, .editor.modified');
+const findBox = (pane) => pane.locator('.find-widget');
+const findInput = (box) => box.locator('.find-part :is(input, textarea)');
+const replaceInput = (box) => box.locator('.replace-part :is(input, textarea)');
+const findButton = (page, expanded) =>
+  page.getByRole('button', { name: '찾기', exact: true, expanded });
+
+export async function assertReadOnlyFind(page, side, query) {
+  await textPanes(page).nth(side).locator('.view-lines').click();
+  assert.equal(
+    await page
+      .getByRole('button', { name: '바꾸기', exact: true })
+      .isDisabled(),
+    true,
+  );
+  await findButton(page, false).click();
+  const box = findBox(textPanes(page).nth(side));
+  await findInput(box).fill(query);
+  await box.getByText('1 of 1', { exact: true }).waitFor();
+  const mac = await page.evaluate(() => navigator.platform.startsWith('Mac'));
+  await page.keyboard.press(mac ? 'Meta+Alt+f' : 'Control+h');
+  assert.equal(await replaceInput(box).isVisible(), false);
+  await page.keyboard.press('Escape');
+  await findButton(page, false).waitFor();
+}
+
+export async function testTextFind(page, drop) {
+  const roots = ['/sample/find-left.txt', '/sample/find-right.txt'];
+  const original = [
+    'left start\nneedle one\nneedle two',
+    'right start\nneedle red\nneedle green\nneedle blue',
+  ];
+  await page.evaluate(
+    ([roots, original]) => {
+      window.blockText = Object.fromEntries(
+        roots.map((root, i) => [root, original[i]]),
+      );
+      window.savedText = undefined;
+    },
+    [roots, original],
+  );
+  await drop(0, roots);
+  const panes = textPanes(page);
+  const left = findBox(panes.nth(0));
+  const right = findBox(panes.nth(1));
+  const target = page.getByRole('status', { name: '검색 대상' });
+  const state = (side) =>
+    page.getByRole('status', { name: `${side} 저장 상태` });
+  const leave = page.getByRole('dialog', {
+    name: '저장하지 않은 변경이 있습니다',
+  });
+  const replaceAll = right.getByRole('button', { name: /^Replace All\b/ });
+  async function focusStart(side, text) {
+    await panes
+      .nth(side)
+      .locator('.view-lines')
+      .getByText(text, { exact: true })
+      .click();
+    await page.keyboard.press('Home');
+  }
+  async function assertEditorFocus(side) {
+    assert.equal(
+      await panes.nth(side).evaluate((pane) => {
+        const active = document.activeElement;
+        return pane.contains(active) && !active?.closest('.find-widget');
+      }),
+      true,
+    );
+  }
+  async function startReplace() {
+    await page.keyboard.press('Meta+Alt+f');
+    await findInput(right).fill('needle');
+    await right.getByText(/of 3$/).waitFor();
+    await replaceInput(right).fill('changed');
+  }
+  async function closeRightAndUndo() {
+    await page.keyboard.press('Escape');
+    await findButton(page, false).waitFor();
+    await assertEditorFocus(1);
+    assert.equal(await leave.isVisible(), false);
+    await page.keyboard.press('ControlOrMeta+z');
+    await state('오른쪽').getByText('저장됨').waitFor();
+  }
+
+  await focusStart(0, 'left start');
+  await page.keyboard.press('Meta+f');
+  await target.getByText('검색 대상: 왼쪽').waitFor();
+  await findInput(left).fill('needle');
+  await left.getByText(/of 2$/).waitFor();
+
+  await focusStart(1, 'right start');
+  await target.getByText('검색 대상: 오른쪽').waitFor();
+  await findButton(page, false).waitFor();
+  await assertEditorFocus(1);
+  await findButton(page, false).click();
+  const search = findInput(right);
+  await search.fill('not present');
+  await right.getByText('No results', { exact: true }).waitFor();
+  await search.fill('needle');
+  await right.getByText('1 of 3', { exact: true }).waitFor();
+  await search.press('Enter');
+  await right.getByText('2 of 3', { exact: true }).waitFor();
+  await search.press('Shift+Enter');
+  await right.getByText('1 of 3', { exact: true }).waitFor();
+
+  await startReplace();
+  await right.getByRole('button', { name: /^Replace\b(?! All)/ }).click();
+  await right.getByText(/of 2$/).waitFor();
+  await state('오른쪽').getByText('미저장').waitFor();
+  await closeRightAndUndo();
+
+  await startReplace();
+  await replaceAll.click();
+  await right.getByText('No results', { exact: true }).waitFor();
+  await state('오른쪽').getByText('미저장').waitFor();
+  await state('왼쪽').getByText('저장됨').waitFor();
+  assert.equal(await page.evaluate(() => window.savedText), undefined);
+  await closeRightAndUndo();
+
+  await startReplace();
+  await replaceAll.click();
+  await state('오른쪽').getByText('미저장').waitFor();
+  await page.getByRole('button', { name: '좌우 바꾸기' }).click();
+  await state('왼쪽').getByText('미저장').waitFor();
+  await state('오른쪽').getByText('저장됨').waitFor();
+  await target.getByText('검색 대상: 왼쪽').waitFor();
+  await findButton(page, false).click();
+  await findInput(left).fill('changed');
+  await left.getByText(/of 3$/).waitFor();
+  await page.keyboard.press('Escape');
+  await findButton(page, false).waitFor();
+  assert.equal(await leave.isVisible(), false);
+  await page.keyboard.press('Escape');
+  await leave.getByRole('button', { name: '취소' }).click();
+  await state('왼쪽').getByText('미저장').waitFor();
+  assert.equal(await page.evaluate(() => window.savedText), undefined);
+  await page.getByRole('button', { name: '왼쪽 저장' }).click();
+  await state('왼쪽').getByText('저장됨').waitFor();
+  const saved = await page.evaluate(() => window.savedText);
+  assert.equal(saved.root, roots[1]);
+  assert.equal(saved.value, original[1].replaceAll('needle', 'changed'));
+  await page.keyboard.press('Escape');
+  await page
+    .getByText('Text Compare', { exact: true })
+    .waitFor({ state: 'hidden' });
+}
+
+export async function testSelectedCharacters(page, drop) {
+  const roots = ['/sample/chars-left.txt', '/sample/chars-right.txt'];
+  await page.evaluate(([left, right]) => {
+    window.blockText = {
+      [left]: 'L[한🙂\n끝]left\nkeep left',
+      [right]: 'R[old]right\r\nkeep right',
+    };
+    window.savedText = undefined;
+  }, roots);
+  await drop(0, roots);
+  const group = page.getByRole('group', { name: '문자 범위 반영' });
+  const status = group.getByRole('status');
+  const toRight = group.getByRole('button', {
+    name: '왼쪽 문자 범위를 오른쪽으로 반영',
+  });
+  const toLeft = group.getByRole('button', {
+    name: '오른쪽 문자 범위를 왼쪽으로 반영',
+  });
+  const enabled = (button) => button.and(page.locator('button:enabled'));
+  const state = (side) =>
+    page.getByRole('status', { name: `${side} 저장 상태` });
+  const back = page.getByRole('button', { name: '뒤로 가기', exact: true });
+  const panes = textPanes(page);
+
+  async function select(side, line, skip, count) {
+    await panes
+      .nth(side)
+      .locator('.view-line')
+      .filter({ hasText: line })
+      .click();
+    await page.keyboard.press('Home');
+    for (let i = 0; i < skip; i++) await page.keyboard.press('ArrowRight');
+    for (let i = 0; i < count; i++)
+      await page.keyboard.press('Shift+ArrowRight');
+  }
+
+  async function capture(side, line, skip, count) {
+    await select(side, line, skip, count);
+    const label = side === 0 ? '왼쪽' : '오른쪽';
+    await group.getByRole('button', { name: `${label} 범위 지정` }).click();
+  }
+
+  await capture(0, 'L[한🙂', 2, 4);
+  await status.getByText(/왼쪽 1줄 3열–2줄 2열.*오른쪽 미지정/).waitFor();
+  assert.equal(await toRight.isDisabled(), true);
+  await capture(1, 'R[old]right', 2, 3);
+  await enabled(toRight).waitFor();
+  await select(1, 'R[old]right', 0, 0);
+  await page.keyboard.insertText('!');
+  await status.getByText(/양쪽 편집기에서 범위를 각각 지정/).waitFor();
+  assert.equal(await toRight.isDisabled(), true);
+  assert.equal(await toLeft.isDisabled(), true);
+  await page.keyboard.press('ControlOrMeta+z');
+  await state('오른쪽').getByText('저장됨').waitFor();
+  assert.equal(await toRight.isDisabled(), true);
+
+  await capture(0, 'L[한🙂', 2, 4);
+  await capture(1, 'R[old]right', 2, 3);
+  await status.getByText(/오른쪽 1줄 3열–1줄 6열/).waitFor();
+  await enabled(toRight).waitFor();
+  // The first edit must invalidate the opposite command in the same task.
+  await group.evaluate((toolbar) => {
+    const [, , right, left] = toolbar.querySelectorAll('button');
+    right.click();
+    left.click();
+  });
+  await state('오른쪽').getByText('미저장').waitFor();
+  await state('왼쪽').getByText('저장됨').waitFor();
+  await page.keyboard.press('ControlOrMeta+z');
+  await state('오른쪽').getByText('저장됨').waitFor();
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await state('오른쪽').getByText('미저장').waitFor();
+  assert.equal(await page.evaluate(() => window.savedText), undefined);
+  await back.click();
+  await page
+    .getByRole('dialog', { name: '저장하지 않은 변경이 있습니다' })
+    .getByRole('button', { name: '취소' })
+    .click();
+  await page.getByRole('button', { name: '오른쪽 저장' }).click();
+  await state('오른쪽').getByText('저장됨').waitFor();
+  const replaced = await page.evaluate(() => window.savedText);
+  assert.equal(replaced.root, roots[1]);
+  assert.equal(replaced.value, 'R[한🙂\r\n끝]right\r\nkeep right');
+
+  await capture(0, '끝]left', 2, 4);
+  await capture(1, '끝]right', 7, 0);
+  await enabled(toRight).waitFor();
+  assert.equal(await toLeft.isDisabled(), true);
+  await page.getByRole('button', { name: '좌우 바꾸기' }).click();
+  await status.getByText(/양쪽 편집기에서 범위를 각각 지정/).waitFor();
+  assert.equal(await toRight.isDisabled(), true);
+  assert.equal(await toLeft.isDisabled(), true);
+
+  await capture(0, '끝]right', 7, 0);
+  await capture(1, '끝]left', 2, 4);
+  await status.getByText(/왼쪽 2줄 8열 \(삽입 위치\)/).waitFor();
+  assert.equal(await toRight.isDisabled(), true);
+  await toLeft.press('Enter');
+  await state('왼쪽').getByText('미저장').waitFor();
+  await state('오른쪽').getByText('저장됨').waitFor();
+  await page.getByRole('button', { name: '왼쪽 저장' }).click();
+  await state('왼쪽').getByText('저장됨').waitFor();
+  const inserted = await page.evaluate(() => window.savedText);
+  assert.equal(inserted.root, roots[1]);
+  assert.equal(inserted.value, 'R[한🙂\r\n끝]rightleft\r\nkeep right');
+  await back.click();
+
+  await drop(0, ['Z:\\z.txt', roots[0]]);
+  await state('왼쪽').getByText('공유 파일 · 읽기 전용').waitFor();
+  await capture(0, 'z.txt', 0, 1);
+  await capture(1, 'L[한🙂', 0, 1);
+  await enabled(toRight).waitFor();
+  assert.equal(await toLeft.isDisabled(), true);
+  await back.click();
+}
+
 export async function testSelectedLines(page, drop) {
   const dir = await mkdtemp(join(tmpdir(), 'diffs-selected-lines-'));
   try {
@@ -220,6 +483,8 @@ export async function testTextNormalization(page, drop) {
         .filter({ hasText: rawBlock })
         .waitFor({ state: 'detached' });
     }
+    const replace = page.getByRole('button', { name: '바꾸기', exact: true });
+    assert.equal(await replace.isDisabled(), true);
     const meaningful = blockPicker
       .locator('option')
       .filter({ hasText: /왼쪽 10줄 \/ 오른쪽 9줄/ });
@@ -256,6 +521,7 @@ export async function testTextNormalization(page, drop) {
     );
 
     await page.getByRole('button', { name: '원문 편집', exact: true }).click();
+    assert.equal(await replace.isEnabled(), true);
     await page
       .locator('.editor.modified .view-line')
       .filter({ hasText: 'VALUE = 1' })
@@ -279,6 +545,184 @@ export async function testTextNormalization(page, drop) {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+const sharedInline = `한글🙂${'공통'.repeat(8)}`;
+const inlineSamples = [
+  `L${sharedInline}A🙂 가운데\t유지+끝${sharedInline}`,
+  `${sharedInline}B😃 가운데유지끝${sharedInline}R`,
+];
+
+async function assertInline(page, left, right, anchors, spaceClass = '') {
+  await page.waitForFunction(
+    ({ left, right, anchors, spaceClass }) => {
+      const spans = (pane, kind) => [
+        ...document.querySelectorAll(
+          `.editor.${pane} .view-line .diffs-inline-${kind}`,
+        ),
+      ];
+      const text = (parts) => parts.map((part) => part.textContent).join('');
+      const removed = spans('original', 'removed');
+      const inserted = spans('modified', 'inserted');
+      const spaces = [
+        ['original:removed', removed],
+        ['modified:inserted', inserted],
+        ['original:ignored', spans('original', 'ignored')],
+        ['modified:ignored', spans('modified', 'ignored')],
+      ].filter(([, parts]) => /\s/.test(text(parts)));
+      return (
+        text(removed).replace(/\s/g, '') === left &&
+        text(inserted).replace(/\s/g, '') === right &&
+        spans('original', 'inserted-anchor').length === anchors[0] &&
+        spans('modified', 'removed-anchor').length === anchors[1] &&
+        spaces.map(([name]) => name).join(',') === spaceClass
+      );
+    },
+    { left, right, anchors, spaceClass },
+  );
+}
+
+export async function testTextInline(page, drop) {
+  const roots = ['/sample/inline-left.txt', '/sample/inline-right.txt'];
+  await page.evaluate(
+    ([paths, values]) => {
+      window.blockText = Object.fromEntries(
+        paths.map((path, i) => [path, values[i]]),
+      );
+    },
+    [roots, inlineSamples],
+  );
+  await drop(0, roots);
+  const raw = () =>
+    assertInline(page, 'LA🙂+', 'B😃R', [1, 3], 'original:removed');
+  await raw();
+  const whitespace = page.getByRole('checkbox', { name: '본문·끝 공백 무시' });
+  await whitespace.check();
+  await assertInline(page, 'LA🙂+', 'B😃R', [1, 2]);
+  assert.equal(
+    await page
+      .getByRole('button', { name: '바꾸기', exact: true })
+      .isDisabled(),
+    true,
+  );
+  await page.getByRole('button', { name: '원문 편집', exact: true }).click();
+  await assertInline(page, 'LA🙂+', 'B😃R', [1, 2], 'original:ignored');
+  const swap = page.getByRole('button', { name: '좌우 바꾸기' });
+  await swap.click();
+  await assertInline(page, 'B😃R', 'LA🙂+', [2, 1], 'modified:ignored');
+  await swap.click();
+  await whitespace.uncheck();
+  await raw();
+
+  await textPanes(page).nth(1).locator('.view-line').click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Backspace');
+  await assertInline(page, 'LA🙂+', 'B😃', [0, 3], 'original:removed');
+  await page.keyboard.press('ControlOrMeta+z');
+  await raw();
+  await page
+    .getByRole('button', { name: /블록을 왼쪽에서 오른쪽으로 반영/ })
+    .click();
+  await page.getByText('텍스트 동일', { exact: true }).waitFor();
+  await assertInline(page, '', '', [0, 0]);
+  await page.keyboard.press('ControlOrMeta+z');
+  await raw();
+  await page.getByRole('button', { name: '뒤로 가기', exact: true }).click();
+}
+
+export async function testTextCommentRule(page, drop) {
+  const rule = page.getByRole('checkbox', { name: 'JSONC 주석 무시' });
+  const comments = page.getByRole('button', { name: '주석 차이 보기' });
+  const same = page.getByText('옵션 적용 후 동일', { exact: true });
+  const picker = page.getByLabel('반영할 변경 블록');
+  const left = textPanes(page).nth(0).locator('.view-line');
+  const back = page.getByRole('button', { name: '뒤로 가기', exact: true });
+
+  async function open(roots, values) {
+    await page.evaluate(
+      ([roots, values]) => {
+        window.blockText = Object.fromEntries(
+          roots.map((root, i) => [root, values[i]]),
+        );
+        window.savedText = undefined;
+      },
+      [roots, values],
+    );
+    await drop(0, roots);
+    await page.getByText('Text Compare', { exact: true }).waitFor();
+    await picker.waitFor();
+  }
+
+  const roots = ['/sample/config-left.JSONC', '/sample/config-right.jsonc'];
+  const body = [
+    '{',
+    '  // standalone note',
+    '  "url": "https://example.invalid/left/*literal*/", // left note',
+    String.raw`  "label": "escaped \" // literal",`,
+    '  /* block note',
+    '     left tail */',
+    '  "enabled": true',
+    '}',
+  ].join('\n');
+  const commentChange = body
+    .replace('  // standalone note\n', '')
+    .replace('left note', 'right note')
+    .replace('left tail', 'right tail');
+
+  await open(roots, [body, commentChange]);
+  assert.equal(await rule.isChecked(), false);
+  await rule.check();
+  await same.waitFor();
+  await left
+    .filter({ hasText: 'https://example.invalid/left/*literal*/' })
+    .waitFor();
+  await left
+    .filter({ hasText: 'escaped' })
+    .filter({ hasText: '// literal' })
+    .waitFor();
+  await comments.click();
+  await left.filter({ hasText: '// left note' }).waitFor();
+  await left.filter({ hasText: 'left tail */' }).waitFor();
+  await left.filter({ hasText: '// standalone note' }).waitFor();
+  assert.equal(await left.filter({ hasText: '// literal' }).count(), 0);
+  assert.equal(await picker.count(), 0);
+  await rule.uncheck();
+  await picker.waitFor();
+  await left
+    .filter({ hasText: 'https://example.invalid/left/*literal*/' })
+    .waitFor();
+  await back.click();
+
+  const mixed = commentChange.replace('/left/*literal*/', '/right/*literal*/');
+  await open(roots, [body, mixed]);
+  await rule.check();
+  await picker
+    .locator('option')
+    .filter({ hasText: /왼쪽 3줄 \/ 오른쪽 2줄/ })
+    .waitFor({ state: 'attached' });
+  assert.equal(await picker.locator('option').count(), 1);
+  assert.equal(await left.filter({ hasText: '// left note' }).count(), 0);
+  await comments.click();
+  await left.filter({ hasText: '// left note' }).waitFor();
+  assert.equal(await left.filter({ hasText: 'https://' }).count(), 0);
+  await page.getByRole('button', { name: '원문 편집', exact: true }).click();
+  await left
+    .filter({ hasText: 'https://example.invalid/left/*literal*/' })
+    .filter({ hasText: '// left note' })
+    .waitFor();
+  for (const side of ['왼쪽', '오른쪽']) {
+    await page
+      .getByRole('status', { name: `${side} 저장 상태` })
+      .getByText('저장됨')
+      .waitFor();
+  }
+  assert.equal(await page.evaluate(() => window.savedText), undefined);
+  await back.click();
+
+  await open([roots[0], '/sample/config-right.txt'], [body, commentChange]);
+  assert.equal(await rule.count(), 0);
+  await left.filter({ hasText: '// left note' }).waitFor();
+  await back.click();
 }
 
 export async function testLargeText(page) {
@@ -416,6 +860,8 @@ export async function testFileDrops({
         .click();
       await page.keyboard.insertText('browser must not edit');
       assert.equal(await identical.isVisible(), true);
+      await assertReadOnlyFind(page, 1, 'node');
+      assert.equal(await identical.isVisible(), true);
       await swap.click();
       await assertPaths(rightName, leftName);
       await assertTextLanguages(rightMode, leftMode);
@@ -423,6 +869,21 @@ export async function testFileDrops({
     }
     await returnHome();
   }
+
+  await writeFile(join(dir, 'inline-left.txt'), inlineSamples[0]);
+  await writeFile(join(dir, 'inline-right.txt'), inlineSamples[1]);
+  await choose(0, 'inline-left.txt', false);
+  await choose(1, 'inline-right.txt', false);
+  await assertInline(page, 'LA🙂+', 'B😃R', [1, 3], 'original:removed');
+  await assertReadOnlyFind(page, 1, '가운데');
+  await page.keyboard.press('End');
+  await page.keyboard.press('Backspace');
+  assert.match(
+    await textPanes(page).nth(1).locator('.view-line').textContent(),
+    /R$/,
+  );
+  await assertInline(page, 'LA🙂+', 'B😃R', [1, 3], 'original:removed');
+  await returnHome();
 
   await choose(0, 'a');
   await choose(1, 'b');

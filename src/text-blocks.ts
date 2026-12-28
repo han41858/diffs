@@ -1,7 +1,10 @@
 import type {
   editor,
+  IRange,
+  Range,
   Selection,
 } from 'monaco-editor/esm/vs/editor/editor.api.js';
+import type { CommentRange, CommentScannerFactory } from './text-language';
 
 type LineSpan = { start: number; end: number };
 type DiffSide = 'original' | 'modified';
@@ -13,19 +16,56 @@ export type TextNormalization = {
   letterCase: boolean;
 };
 
+const blank = /^[ \t]*$/;
+
+function withoutComments(line: string, ranges: CommentRange[]) {
+  const parts: string[] = [];
+  let offset = 0;
+  let previous = '';
+  for (const [start, end] of ranges) {
+    const part = line.slice(offset, start);
+    parts.push(part);
+    previous = part.at(-1) ?? previous;
+    offset = end;
+    if (/[ \t]/.test(previous)) {
+      // Keep one side of the spacing around an inline comment.
+      while (/[ \t]/.test(line[offset] ?? '')) offset++;
+    } else if (/[\w.+-]/.test(previous) && /[\w.+-]/.test(line[offset] ?? '')) {
+      // Removing a comment must not join two bare tokens.
+      parts.push(' ');
+      previous = ' ';
+    }
+  }
+  const suffix = line.slice(offset);
+  const prefix = parts.join('');
+  return blank.test(suffix) ? prefix.replace(/[ \t]+$/, '') : prefix + suffix;
+}
+
 export function projectLines(
   model: editor.ITextModel,
   options: TextNormalization,
+  comments?: { createScanner: CommentScannerFactory; only: boolean },
 ) {
   const lines: string[] = [];
   const originalLines: number[] = [];
+  const scan = comments?.createScanner();
   for (let line = 1; line <= model.getLineCount(); line++) {
     const original = model.getLineContent(line);
-    if (options.blankLines && /^[ \t]*$/.test(original)) continue;
-    let value = original;
+    const ranges = scan?.(original);
+    if (comments?.only) {
+      if (ranges?.length) {
+        lines.push(
+          ranges.map(([start, end]) => original.slice(start, end)).join(' '),
+        );
+        originalLines.push(line);
+      }
+      continue;
+    }
+    let value = ranges?.length ? withoutComments(original, ranges) : original;
+    if ((ranges?.length || options.blankLines) && blank.test(value)) continue;
     if (options.indentation || options.whitespace) {
-      const indent = /^[ \t]*/.exec(original)![0];
-      let body = original.slice(indent.length);
+      const indent = /^[ \t]*/.exec(value)![0];
+      let body = value.slice(indent.length);
       if (options.whitespace) body = body.replace(/[ \t]/g, '');
       value = (options.indentation ? '' : indent) + body;
     }
@@ -97,6 +137,106 @@ export function describeLineSpan({ start, end }: LineSpan) {
 
 function opposite(side: DiffSide): DiffSide {
   return side === 'original' ? 'modified' : 'original';
+}
+
+type CapturedRange = { range: Range; version: number };
+
+export type CharacterRanges = {
+  ranges: Partial<Record<DiffSide, CapturedRange>>;
+  capture: (side: DiffSide) => void;
+  apply: (source: DiffSide) => void;
+};
+
+export function describeCharacterRange(range: Range) {
+  const start = `${range.startLineNumber}줄 ${range.startColumn}열`;
+  return range.isEmpty()
+    ? `${start} (삽입 위치)`
+    : `${start}–${range.endLineNumber}줄 ${range.endColumn}열`;
+}
+
+export function observeCharacterRanges(
+  view: editor.IStandaloneDiffEditor,
+  drafts: Record<DiffSide, editor.ITextModel>,
+  canEdit: (side: DiffSide) => boolean,
+  publish: (selection: CharacterRanges) => void,
+) {
+  const panes = {
+    original: view.getOriginalEditor(),
+    modified: view.getModifiedEditor(),
+  };
+  let ranges: CharacterRanges['ranges'] = {};
+  let disposed = false;
+
+  function capture(side: DiffSide) {
+    const pane = panes[side];
+    const model = drafts[side];
+    if (disposed || pane.getModel() !== model) return;
+    const selection =
+      pane.getSelections()?.length === 1 ? pane.getSelection() : null;
+    // Reject invalid endpoints rather than expanding the user's selection.
+    const captured =
+      selection && model.validateRange(selection).equalsRange(selection)
+        ? { range: selection, version: model.getVersionId() }
+        : undefined;
+    ranges = { ...ranges, [side]: captured };
+    update();
+  }
+
+  function update() {
+    const snapshot = ranges;
+    publish({
+      ranges: snapshot,
+      capture,
+      apply(source) {
+        const target = opposite(source);
+        const from = snapshot[source];
+        const to = snapshot[target];
+        const sourceModel = drafts[source];
+        const targetModel = drafts[target];
+        if (
+          disposed ||
+          snapshot !== ranges ||
+          !from ||
+          !to ||
+          from.range.isEmpty() ||
+          !canEdit(target) ||
+          panes[source].getModel() !== sourceModel ||
+          panes[target].getModel() !== targetModel ||
+          sourceModel.getVersionId() !== from.version ||
+          targetModel.getVersionId() !== to.version
+        ) {
+          return;
+        }
+        const text = sourceModel
+          .getValueInRange(from.range)
+          .split(sourceModel.getEOL())
+          .join(targetModel.getEOL());
+        if (text === targetModel.getValueInRange(to.range)) return;
+        applyTextEdit(
+          panes[target],
+          targetModel,
+          to.range,
+          text,
+          'diffs.applyCharacters',
+        );
+      },
+    });
+  }
+
+  function clear() {
+    if (!ranges.original && !ranges.modified) return;
+    ranges = {};
+    update();
+  }
+
+  const subscriptions = Object.values(drafts).map((model) =>
+    model.onDidChangeContent(clear),
+  );
+  update();
+  return () => {
+    disposed = true;
+    for (const subscription of subscriptions) subscription.dispose();
+  };
 }
 
 function selectedSpan(selection: Selection): LineSpan {
@@ -201,9 +341,19 @@ function applyMappedLines(
     else if (withPrefixEol) text = eol + text;
   }
 
+  applyTextEdit(pane, target, range, text, 'diffs.applyLines');
+}
+
+function applyTextEdit(
+  pane: editor.IStandaloneCodeEditor,
+  target: editor.ITextModel,
+  range: IRange,
+  text: string,
+  command: string,
+) {
   if (pane.getModel() === target) {
     pane.pushUndoStop();
-    if (!pane.executeEdits('diffs.applyLines', [{ range, text }])) return;
+    if (!pane.executeEdits(command, [{ range, text }])) return;
     pane.pushUndoStop();
   } else {
     target.pushStackElement();

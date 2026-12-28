@@ -400,7 +400,52 @@ impl Copies {
         } else {
             [retained, next]
         };
+        Self::scan_replacement(copies, serial, roots)
+    }
+
+    fn session_root(path: &Path) -> Result<ReadRoot, String> {
+        let root = ReadRoot::discover(path)?;
+        if root.is_share() {
+            return Err("비교 세션에는 로컬 폴더만 사용할 수 있습니다.".into());
+        }
+        crate::validate_folder_path(path)?;
+        #[cfg(unix)]
+        if !super::platform::local_session_folder(path).map_err(super::describe_error)? {
+            return Err("비교 세션에는 로컬 폴더만 사용할 수 있습니다.".into());
+        }
+        Ok(root)
+    }
+
+    pub fn validate_session_folder(path: &Path) -> Result<(), String> {
+        Self::session_root(path).map(|_| ())
+    }
+
+    pub fn resume_comparison(
+        copies: &Mutex<Self>,
+        left: &Path,
+        right: &Path,
+        exclusions: Vec<String>,
+    ) -> Result<ComparisonResult, String> {
+        let serial = {
+            let copies = copies.lock().map_err(|_| "복사 상태를 읽을 수 없습니다.")?;
+            copies.reviews.require_reviewed_patch()?;
+            copies.serial
+        };
+        let scope = crate::scan::ScanScope::new(exclusions)?;
+        let mut roots = [Self::session_root(left)?, Self::session_root(right)?];
+        for root in &mut roots {
+            root.scope = scope.clone();
+        }
+        Self::scan_replacement(copies, serial, roots)
+    }
+
+    fn scan_replacement(
+        copies: &Mutex<Self>,
+        serial: u32,
+        roots: [ReadRoot; 2],
+    ) -> Result<ComparisonResult, String> {
         // A failed scan must not retire the live precision session or baseline.
+        let lock_error = "복사 상태를 읽을 수 없습니다.";
         let mut pair = comparison_pair(&roots);
         let comparison = Comparison::scan_prepared(roots, &|| Ok(()), None)?;
         record_rows(&mut pair, &comparison.rows);
@@ -604,12 +649,17 @@ impl Copies {
         if self.serial != id {
             return Err(stale.into());
         }
+        use review::ReviewKind;
+
         let reviewed = self.activated.is_some();
-        let (pending, short_on_space) = if reviewed {
+        let (pending, short_on_space, kind) = if reviewed {
             self.take_reviewed_plan(&overwrite)?
         } else {
-            (self.pending.take().ok_or(stale)?, false)
+            (self.pending.take().ok_or(stale)?, false, ReviewKind::Normal)
         };
+        if kind == ReviewKind::Sync && short_on_space {
+            return Err("동기화에 필요한 여유 공간이 부족합니다. 다시 확인하세요.".into());
+        }
         let pair = self.pair.as_deref().ok_or(stale)?;
         let _pins = pin_transfer(pair)?;
         let mut transfer = control.start(id, send)?;
@@ -617,6 +667,9 @@ impl Copies {
         // portion of the snapshot under a new comparison ID.
         self.comparisons.interrupt_for_transfer()?;
         self.reviews.start(id, reviewed, &pending, &self.affected);
+        if kind == ReviewKind::MirrorTrash {
+            return self.execute_mirror_trash(id, pending, &mut transfer);
+        }
         let Pending {
             source,
             moving,
@@ -635,6 +688,7 @@ impl Copies {
             &pair[source].read,
             &pair[1 - source].read,
             moving,
+            kind == ReviewKind::Sync,
             requests,
             &folders,
             &rejected,

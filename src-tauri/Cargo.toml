@@ -46,7 +46,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSBitmapImageRep",
     "objc2-uniform-type-identifiers",
 ] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSFileManager", "NSURL", "NSString", "NSError"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSFileManager", "NSPathUtilities", "NSURL", "NSString", "NSError"] }
 objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["UTType"] }
 
 [dev-dependencies]

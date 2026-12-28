@@ -190,6 +190,32 @@ button:not(.row, .zone-trigger, [data-source]):hover {
   flex: 1;
   min-height: 0;
 }
+.monaco-editor .diffs-inline-removed {
+  background-color: rgb(63 125 255 / 27%);
+}
+.monaco-editor .diffs-inline-inserted {
+  background-color: rgb(240 138 44 / 32%);
+}
+.monaco-editor .diffs-inline-ignored {
+  box-shadow: inset 0 -1px var(--muted);
+}
+.monaco-editor
+  :is(.diffs-inline-removed-anchor, .diffs-inline-inserted-anchor) {
+  position: relative;
+  --diff-anchor: var(--blue-ink);
+}
+.monaco-editor .diffs-inline-inserted-anchor {
+  --diff-anchor: var(--orange-ink);
+}
+.monaco-editor
+  :is(.diffs-inline-removed-anchor, .diffs-inline-inserted-anchor)::before {
+  position: absolute;
+  top: 0.12em;
+  height: 0.95em;
+  border-left: 2px solid var(--diff-anchor);
+  content: '';
+  pointer-events: none;
+}
 .paths strong {
   width: 50%;
   padding-left: 10px;
@@ -410,6 +436,33 @@ button.row:hover {
 .tools {
   flex-wrap: wrap;
 }
+.difference-navigation {
+  flex-wrap: nowrap;
+  flex: none;
+  gap: 4px;
+  padding: 4px 6px;
+}
+@media (max-width: 600px) {
+  .folder:has(.transfer-slot .transfer) .difference-navigation {
+    display: none;
+  }
+}
+.difference-navigation button {
+  flex: none;
+  white-space: nowrap;
+  min-block-size: 28px;
+  padding: 3px 6px;
+}
+.difference-navigation button[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: default;
+}
+.difference-navigation span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
 .text-block-actions select {
   max-width: 100%;
   min-width: 0;
@@ -421,6 +474,19 @@ button.row:hover {
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
+}
+.folder-search {
+  min-inline-size: 0;
+  box-sizing: border-box;
+  width: 112px;
+  max-width: 100%;
+  height: 28px;
+  padding: 3px 6px;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 4px;
 }
 .folder-tools {
   flex: none;
@@ -468,6 +534,8 @@ button.row:hover {
   font-variant-numeric: tabular-nums;
 }
 .folder-count {
+  flex: 0 0 auto;
+  max-inline-size: 30%;
   min-inline-size: 0;
   overflow-wrap: anywhere;
 }
@@ -1097,6 +1165,20 @@ header dialog textarea {
   display: block;
   width: 100%;
   min-height: 7rem;
+}
+.session-dialog :is(select, input) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+.session-dialog p {
+  overflow-wrap: anywhere;
+}
+.session-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 @media (max-width: 560px) {
   header {

@@ -47,6 +47,102 @@ impl Target<'_> {
     }
 }
 
+/// Read-only, conservative eligibility check for mirror deletion candidates.
+/// This does not reserve a trash operation or guarantee that a later one succeeds.
+#[cfg(any(target_os = "macos", windows))]
+pub fn preview_available(roots: [&Path; 2], target: usize, paths: &[(String, bool)]) -> bool {
+    fn check(roots: [&Path; 2], target: usize, paths: &[(String, bool)]) -> io::Result<bool> {
+        let Some(root) = roots.get(target).copied() else {
+            return Ok(false);
+        };
+        if paths.is_empty() {
+            return Ok(false);
+        }
+        let dirs = [Dir::root(roots[0])?, Dir::root(roots[1])?];
+        #[cfg(target_os = "macos")]
+        if dirs
+            .iter()
+            .any(|dir| !super::platform::local_move_fs(&dir.0))
+        {
+            return Ok(false);
+        }
+        for i in 0..2 {
+            let other = super::id(&dirs[1 - i].0)?;
+            for ancestor in roots[i].ancestors().filter(|path| path.is_absolute()) {
+                if super::id(&Dir::root(ancestor)?.0)? == other {
+                    return Ok(false);
+                }
+            }
+        }
+        let mut checked = std::collections::HashSet::new();
+        #[cfg(target_os = "macos")]
+        let device = {
+            use std::os::unix::fs::MetadataExt;
+            dirs[target].0.metadata()?.dev()
+        };
+        for (key, directory) in paths {
+            validate(root, key)?;
+            let relative = Path::new(key);
+            let dir = if *directory {
+                relative
+            } else {
+                relative.parent().unwrap_or_else(|| Path::new(""))
+            };
+            if checked.insert(dir) {
+                let dir = Dir::root(&root.join(dir))?;
+                #[cfg(target_os = "macos")]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if dir.0.metadata()?.dev() != device || !super::platform::local_move_fs(&dir.0)
+                    {
+                        return Ok(false);
+                    }
+                }
+                #[cfg(windows)]
+                let _ = dir;
+            }
+        }
+        Ok(volume_trash_available(root))
+    }
+    check(roots, target, paths).unwrap_or(false)
+}
+
+#[cfg(target_os = "macos")]
+fn volume_trash_available(root: &Path) -> bool {
+    use objc2_foundation::{
+        NSFileManager, NSSearchPathDirectory, NSSearchPathDomainMask, NSString, NSURL,
+    };
+    let Some(path) = root.to_str() else {
+        return false;
+    };
+    let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path), true);
+    NSFileManager::defaultManager()
+        .URLForDirectory_inDomain_appropriateForURL_create_error(
+            NSSearchPathDirectory::TrashDirectory,
+            NSSearchPathDomainMask::UserDomainMask,
+            Some(&url),
+            false,
+        )
+        .is_ok()
+}
+
+#[cfg(windows)]
+fn volume_trash_available(root: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let Some(Component::Prefix(prefix)) = root.components().next() else {
+        return false;
+    };
+    let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = prefix.kind() else {
+        return false;
+    };
+    shell::volume_trash_available(drive)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+pub fn preview_available(_: [&Path; 2], _: usize, _: &[(String, bool)]) -> bool {
+    false
+}
+
 /// Move one verified file or empty directory to the OS trash. Never retry a
 /// failure with an ordinary delete. The expected revision must come from Rust.
 pub fn send(root: &Path, key: &str, directory: bool, expected: &str) -> io::Result<()> {
