@@ -640,6 +640,8 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(10)).unwrap();
             // Always release the worker before asserting results, even if a check failed.
             let held = copies.try_lock().is_err();
+            let recovery_blocked =
+                Copies::recover_transfer_comparison(&copies, &baseline, &a, &b).is_err();
             let next = reviews.prepare(&baseline, [&a, &b], vec!["next".into()], false);
             let other = reviews.prepare(&baseline, [&a, &b], vec!["other".into()], false);
             let overlap = reviews.prepare(&baseline, [&a, &b], vec!["pause".into()], false);
@@ -658,7 +660,7 @@ mod tests {
                 results.iter().map(|r| r.status).collect::<Vec<_>>(),
                 ["moved", "cancelled"]
             );
-            assert!(held && local.unwrap() && gone.is_err());
+            assert!(held && recovery_blocked && local.unwrap() && gone.is_err());
             assert_eq!(overlap.unwrap().status, "reconfirmation_required");
             assert_eq!(approval.unwrap(), Ok(()));
             (next.unwrap().id.unwrap(), other.unwrap().id.unwrap())
@@ -901,6 +903,10 @@ mod tests {
         fs::write(b.join("other"), b"new conflict").unwrap();
         let current = Copies::recover_transfer_comparison(&state, &baseline, &b, &a).unwrap();
         assert_ne!(current.id, baseline);
+        let row = current.rows.iter().find(|row| row.path == "other").unwrap();
+        assert_eq!(row.left.as_ref().unwrap().size, 12);
+        assert_eq!(row.right.as_ref().unwrap().size, 14);
+        assert!(reviews.approve(&next, HashSet::new()).is_err());
         let fresh = reviews
             .prepare(&current.id, [&a, &b], vec!["other".into()], false)
             .unwrap();
@@ -917,6 +923,24 @@ mod tests {
         assert_eq!(fs::read(a.join("other")).unwrap(), b"changed source");
         assert_eq!(fs::read(b.join("done")).unwrap(), b"source");
         assert_eq!(fs::read(a.join("pause")).unwrap(), b"source");
+
+        let ticket = reviews
+            .prepare(&current.id, [&a, &b], vec!["other".into()], false)
+            .unwrap()
+            .id
+            .unwrap();
+        let overwrite = HashSet::from(["other".into()]);
+        reviews.approve(&ticket, overwrite.clone()).unwrap();
+        let approved = copies.activate_transfer_review(&ticket).unwrap();
+        let outcomes = copies
+            .execute(approved.id, overwrite, &Control::default(), |_| {})
+            .unwrap();
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].path, "other");
+        assert_eq!(outcomes[0].status, "copied");
+        assert_eq!(fs::read(b.join("other")).unwrap(), b"changed source");
+        assert_eq!(fs::read(a.join("other")).unwrap(), b"changed source");
+        assert!(!a.join("done").exists() && !b.join("pause").exists());
     }
 
     #[test]

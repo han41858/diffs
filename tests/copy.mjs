@@ -1583,7 +1583,7 @@ export async function testCopy(browser, url) {
     assert.deepEqual(
       await page.evaluate(() => window.copyMock.renames.at(-1)),
       {
-        baseline: '2',
+        baseline: 'recovered',
         roots: ['/other-left', '/other-right'],
         side: 1,
         path: 'other',
@@ -1647,21 +1647,21 @@ export async function testCopy(browser, url) {
         action,
       })),
       {
-        baseline: '2',
+        baseline: 'recovered',
         roots: ['/other-left', '/other-right'],
         side: 0,
         path: 'src/b',
         action: 'open',
       },
       {
-        baseline: '2',
+        baseline: 'recovered',
         roots: ['/other-left', '/other-right'],
         side: 1,
         path: 'renamed',
         action: 'reveal',
       },
       {
-        baseline: '2',
+        baseline: 'recovered',
         roots: ['/other-left', '/other-right'],
         side: 1,
         path: 'renamed',
