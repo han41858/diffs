@@ -91,8 +91,9 @@ fn local_move_fs(file: &File) -> bool {
         file: 0,
         fork: 0,
     };
-    let mut result = [0u32; 2]; // returned byte length, then mount flags
-                                // SAFETY: the open fd, attrlist and writable fixed-size buffer live through the call.
+    // Returned byte length, then mount flags.
+    let mut result = [0u32; 2];
+    // SAFETY: the open fd, attrlist and writable fixed-size buffer live through the call.
     let status = unsafe {
         fgetattrlist(
             file.as_raw_fd(),
@@ -256,7 +257,7 @@ impl Dir {
                 fs::RenameFlags::NOREPLACE,
             ) {
                 Ok(()) => Ok(Some(file)),
-                Err(Errno::XDEV | Errno::NOSYS | Errno::INVAL | Errno::ACCES | Errno::PERM) => {
+                Err(Errno::XDEV | Errno::NOSYS | Errno::INVAL | Errno::ACCESS | Errno::PERM) => {
                     Ok(None)
                 }
                 Err(error) => {
