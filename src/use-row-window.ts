@@ -14,7 +14,8 @@ const margin = 8;
 const smallList = 64;
 // Default .row-controls height: 18px line + 8px padding + 1px border.
 const initial = { height: 27, first: 0, count: 20 };
-type Focus = { index: number; source?: string; reveal: boolean };
+type FocusOptions = { source?: string; reveal: boolean };
+type Focus = FocusOptions & { index: number };
 
 export function useRowWindow(
   list: RefObject<HTMLElement | null>,
@@ -23,7 +24,7 @@ export function useRowWindow(
 ) {
   const [view, setView] = useState(initial);
   const [focused, setFocused] = useState<string>();
-  const pending = useRef<Focus | null>(null);
+  const pending = useRef<(FocusOptions & { path: string }) | null>(null);
   const resizedTop = useRef<number | null>(null);
   const { height, first, count } = view;
   const length = visible.length;
@@ -105,7 +106,11 @@ export function useRowWindow(
       `[aria-posinset="${target.index + 1}"] [data-row-path]`,
     );
     if (!node) {
-      pending.current = target;
+      pending.current = {
+        path: row.path,
+        source: target.source,
+        reveal: target.reveal,
+      };
       setFocused(row.path);
       setView({ ...view, first: Math.floor(el.scrollTop / height) });
       return;
@@ -116,8 +121,17 @@ export function useRowWindow(
       : null;
     (cell ?? node).focus({ preventScroll: true });
   }
+  function focusPath(path: string, options: FocusOptions) {
+    const index = visible.indexOf(path);
+    if (index < 0) return false;
+    mount({ ...options, index });
+    return true;
+  }
   useLayoutEffect(() => {
-    if (pending.current) mount(pending.current);
+    if (!active || !pending.current) return;
+    const { path, ...options } = pending.current;
+    pending.current = null;
+    focusPath(path, options);
   });
 
   function navigate(event: KeyboardEvent<HTMLElement>) {
@@ -163,5 +177,5 @@ export function useRowWindow(
       reveal: true,
     });
   }
-  return { height, indices, mount, navigate, setFocused };
+  return { height, indices, mount, focusPath, navigate, focused, setFocused };
 }

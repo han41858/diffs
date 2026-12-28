@@ -46,6 +46,7 @@ import EntryMenu, {
   type MenuCommand,
 } from './EntryMenu';
 import {
+  DifferenceNavigation,
   FolderShortcutListener,
   folderCommandTitle,
   folderShortcutLabel,
@@ -395,6 +396,7 @@ function Listing({
   sort,
   setSort,
   show,
+  detailPath,
   busy,
   transferring,
   onTransferChange,
@@ -425,7 +427,8 @@ function Listing({
   configure: (settings: FolderSettings) => void;
   sort: TreeSort | undefined;
   setSort: (change: (previous: TreeSort | undefined) => TreeSort) => void;
-  show: (row: Row) => void;
+  show: (row: Row, fromDetail?: boolean) => void;
+  detailPath: string | undefined;
   busy: boolean;
   transferring: boolean;
   onTransferChange: (active: boolean) => void;
@@ -622,8 +625,12 @@ function Listing({
     }
     setSelection({ side, paths: new Set([path]) });
   }
-  const scroll = useRef({ top: 0, left: 0 });
-  const detailTrigger = useRef<HTMLElement | null>(null);
+  const detailReturn = useRef<{
+    trigger: HTMLElement;
+    entered: string;
+    path: string;
+    position: { top: number; left: number };
+  } | null>(null);
   const refreshButton = useRef<HTMLButtonElement>(null);
   type Restore = (
     rows: FolderProjection['visible'],
@@ -728,28 +735,16 @@ function Listing({
     [busy, capturePosition, preparing, refresh, transferring],
   );
 
-  useLayoutEffect(() => {
-    if (!active) return;
-    const trigger = detailTrigger.current;
-    if (trigger) {
-      (trigger.isConnected
-        ? trigger
-        : (selectedRow.current ?? refreshButton.current ?? list.current)
-      )?.focus({ preventScroll: true });
-    }
-    detailTrigger.current = null;
-    list.current?.scrollTo(scroll.current);
-  }, [active]);
   function openRow(row: Row, trigger: HTMLElement) {
     cancelCollapse();
-    if (filterPending || busy || transferring) return;
-    detailTrigger.current = trigger;
-    if (list.current) {
-      scroll.current = {
-        top: list.current.scrollTop,
-        left: list.current.scrollLeft,
-      };
-    }
+    const element = list.current;
+    if (!element || filterPending || busy || transferring || preparing) return;
+    detailReturn.current = {
+      trigger,
+      entered: row.path,
+      path: row.path,
+      position: { top: element.scrollTop, left: element.scrollLeft },
+    };
     show(row);
   }
   // The tree and recent settings use input order; the menu uses display order.
@@ -911,6 +906,141 @@ function Listing({
   const { visible } = currentProjection;
   const rowWindow = useRowWindow(list, visible, active);
   const { indices, height } = rowWindow;
+  const pendingDifference = useRef<string | null>(null);
+
+  function expandAncestors(path: string) {
+    const parents: string[] = [];
+    for (let i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1))
+      parents.push(path.slice(0, i));
+    if (displayedSearch) {
+      setCollapsedResults((previous) => {
+        if (!parents.some((parent) => previous.has(parent))) return previous;
+        const next = new Set(previous);
+        for (const parent of parents) next.delete(parent);
+        return next;
+      });
+    } else {
+      setProjection((previous) =>
+        parents.reduce(
+          (value, parent) =>
+            value.expanded(parent) ? value : value.toggle(parent),
+          previous,
+        ),
+      );
+    }
+  }
+
+  useLayoutEffect(() => {
+    if (!active || pendingDifference.current === null) return;
+    const path = pendingDifference.current;
+    pendingDifference.current = null;
+    rowWindow.focusPath(path, { reveal: true });
+  }, [active, visible]);
+
+  useLayoutEffect(() => {
+    const restore = detailReturn.current;
+    if (!restore) return;
+    if (!active) {
+      if (detailPath && detailPath !== restore.path) {
+        restore.path = detailPath;
+        select(detailPath);
+        expandAncestors(detailPath);
+      }
+      return;
+    }
+    detailReturn.current = null;
+    const { trigger, path, entered, position } = restore;
+    list.current?.scrollTo(position);
+    if (path === entered && trigger.isConnected) {
+      trigger.focus({ preventScroll: true });
+    } else if (
+      !rowWindow.focusPath(path, {
+        source: trigger.dataset.source,
+        reveal: path !== entered,
+      })
+    ) {
+      (selectedRow.current ?? refreshButton.current ?? list.current)?.focus({
+        preventScroll: true,
+      });
+    }
+  }, [active, detailPath]);
+
+  // Walk the sorted, filtered tree rather than the expanded viewport. Rows
+  // that are not differences can still anchor a move to the nearest target.
+  const differences = useMemo(() => {
+    const orderByPath = new Map<string, number>();
+    const items: { order: number; row: Entry }[] = [];
+    function visit(nodes: Entry[]) {
+      for (const row of nodes) {
+        const order = orderByPath.size;
+        orderByPath.set(row.path, order);
+        if (
+          !row.folder &&
+          (row.left || row.right) &&
+          !row.scan &&
+          !row.error &&
+          !failedPaths.has(row.path) &&
+          !row.metadata_incomplete?.some(Boolean) &&
+          (row.status === 'changed' ||
+            row.status === 'left' ||
+            row.status === 'right')
+        )
+          items.push({ order, row });
+        if (row.children.length) visit(row.children);
+      }
+    }
+    if (!partial && filtered) visit(filtered);
+    return { orderByPath, items };
+  }, [filtered, partial, failedPaths]);
+  const { orderByPath, items } = differences;
+  const order = orderByPath.get(detailPath ?? rowWindow.focused ?? selected);
+  let index = 0;
+  if (order !== undefined) {
+    let end = items.length;
+    while (index < end) {
+      const mid = (index + end) >>> 1;
+      if (items[mid].order < order) index = mid + 1;
+      else end = mid;
+    }
+  }
+  const atDifference = order !== undefined && items[index]?.order === order;
+  const previous = items[order === undefined ? items.length - 1 : index - 1];
+  const next = items[index + Number(atDifference)];
+  const differenceBlocked =
+    filterPending || busy || preparing || transferring || partial;
+  function moveTo(row: Entry) {
+    cancelCollapse();
+    if (!active) {
+      show(row, true);
+      return;
+    }
+    select(row.path);
+    if (!rowWindow.focusPath(row.path, { reveal: true })) {
+      pendingDifference.current = row.path;
+      expandAncestors(row.path);
+    }
+  }
+  let differenceStatus = `차이 파일 ${items.length}개`;
+  if (filterPending || partial) differenceStatus = '차이 파일 확인 중…';
+  else if (!items.length) differenceStatus = '차이 파일 없음';
+  else if (atDifference) {
+    differenceStatus = `차이 파일 ${index + 1} / ${items.length}`;
+    if (!previous && !next) differenceStatus += ' · 첫이자 마지막 차이 파일';
+    else if (!previous) differenceStatus += ' · 첫 차이 파일';
+    else if (!next) differenceStatus += ' · 마지막 차이 파일';
+  } else if (!previous) differenceStatus += ' · 앞에 차이 파일 없음';
+  else if (!next) differenceStatus += ' · 뒤에 차이 파일 없음';
+
+  const differenceNavigation = (
+    <DifferenceNavigation
+      previous={
+        !differenceBlocked && previous ? () => moveTo(previous.row) : undefined
+      }
+      next={!differenceBlocked && next ? () => moveTo(next.row) : undefined}
+      status={differenceStatus}
+      detailPath={detailPath}
+    />
+  );
   const recent = useRef(lastFile);
   useLayoutEffect(() => {
     if (!recent.current || !active) return;
@@ -1542,9 +1672,10 @@ function Listing({
     ],
   );
   useVisibleFileTypeIcons(list, active, listContent);
-  return (
-    <>
+  const folder = (
+    <div className="folder" hidden={!active}>
       {toolbar}
+      {active && differenceNavigation}
       <section
         className="list"
         ref={list}
@@ -1653,6 +1784,12 @@ function Listing({
         )}
       </div>
       {native && <div className="transfer-slot" ref={setTransferSlot} />}
+    </div>
+  );
+  return (
+    <>
+      {folder}
+      {!active && detailPath && differenceNavigation}
     </>
   );
 }
@@ -1681,8 +1818,8 @@ function App() {
   const [text, setText] = useState<[TextFile, TextFile] | null>(null);
   const [image, setImage] = useState<Pair | null>(null);
   const [swapped, setSwapped] = useState(false);
-  const detail = !!(text || image);
   const [key, setKey] = useState('');
+  const detail = Boolean(text || image || key);
   const [error, fail] = useState('');
   const [pending, setPending] = useState<'compare' | 'refresh' | null>(null);
   const [initialProgress, setInitialProgress] = useState<
@@ -2032,10 +2169,80 @@ function App() {
   const [scanScope, setScanScope] = useState<string[]>([]);
   const [omittedCount, setOmittedCount] = useState(0);
 
+  async function openText(source: Source, path = ''): Promise<TextFile> {
+    const result = await read(source, path);
+    const name = fileName(source, path);
+    return (path && scanScope.length > 0) ||
+      source.share ||
+      result.snapshot?.parent === ''
+      ? { name, value: result.value, readOnly: true }
+      : { name, ...result };
+  }
+
+  function showFolderFile(row: Row, fromDetail = false) {
+    const [a, b] = pair;
+    if (
+      !rows ||
+      !a ||
+      !b ||
+      busy ||
+      (detail && !fromDetail) ||
+      saveLock.current ||
+      mutationLocked() ||
+      pathLock.current
+    )
+      return;
+    if (row.error) return fail(row.error);
+    if (!row.left && !row.right) return;
+    requestLeave(() => {
+      const id = ++generation.current;
+      const path = row.path;
+      const enter = () => {
+        setKey(path);
+        configure((old) => ({ ...old, lastFile: path }));
+      };
+      fail('');
+      if (imageType(path)) {
+        enter();
+        setText(null);
+        setImage([row.left ? a : null, row.right ? b : null]);
+        return;
+      }
+      // Retire the outgoing draft before loading. If the new read fails,
+      // keep its path and the detail navigation available.
+      if (fromDetail) {
+        enter();
+        setImage(null);
+        setText(null);
+      }
+      setPending('compare');
+      const missing: TextFile = {
+        name: '파일 없음',
+        value: '',
+        readOnly: true,
+        missing: true,
+      };
+      void Promise.all([
+        row.left ? openText(a, path) : missing,
+        row.right ? openText(b, path) : missing,
+      ])
+        .then((files) => {
+          if (id !== generation.current) return;
+          if (!fromDetail) enter();
+          setText(files);
+        })
+        .catch((error) => {
+          if (id === generation.current) fail(String(error));
+        })
+        .finally(() => {
+          if (id === generation.current) setPending(null);
+        });
+    });
+  }
+
   async function run(
     a: Source,
     b: Source,
-    path = '',
     refresh?: FolderRefresh & { swapped: boolean },
     replacementSide?: 0 | 1,
     scopeChange?: string[],
@@ -2068,7 +2275,7 @@ function App() {
       (a.share || b.share || scanScope.length || scopeChange !== undefined),
     );
     const initial =
-      a.folder && !path && !replacing && (!refresh || pinnedRefresh)
+      a.folder && !replacing && (!refresh || pinnedRefresh)
         ? new AbortController()
         : null;
     if (initial) {
@@ -2081,14 +2288,14 @@ function App() {
       patchLock.current = id;
       updatePrecisionGate();
       if (recoveryBaseline || refresh?.uncertain) stopPrecision();
-    } else if (a.folder && !path && !replacing) {
+    } else if (a.folder && !replacing) {
       stopPrecision();
     }
     setPending(refresh ? 'refresh' : 'compare');
     // Keep an existing alert in place while refreshing the list.
     if (!refresh) fail('');
     try {
-      if (a.folder && !path) {
+      if (a.folder) {
         if (refresh?.transferId !== undefined) {
           // Rust returns only the paths recorded for this single-use transfer.
           const patch = await invoke<FolderPatch>('refresh_transfer', {
@@ -2280,26 +2487,12 @@ function App() {
         setRows(next);
         return true;
       } else {
-        const openText = async (source: Source): Promise<TextFile> => {
-          const result = await read(source, path);
-          const name = fileName(source, path);
-          return (path && scanScope.length > 0) ||
-            source.share ||
-            result.snapshot?.parent === ''
-            ? { name, value: result.value, readOnly: true }
-            : { name, ...result };
-        };
         const values = await Promise.all([openText(a), openText(b)]);
         if (id === generation.current) {
-          setKey(path);
           setText(values);
-          if (path) {
-            configure((old) => ({ ...old, lastFile: path }));
-          } else {
-            setRecent((items) =>
-              remember(items, { pair: [a, b], settings: defaultSettings }),
-            );
-          }
+          setRecent((items) =>
+            remember(items, { pair: [a, b], settings: defaultSettings }),
+          );
         }
       }
     } catch (e) {
@@ -2346,7 +2539,6 @@ function App() {
       await run(
         side === 0 ? source : a,
         side === 1 ? source : b,
-        '',
         undefined,
         side,
       );
@@ -2419,7 +2611,7 @@ function App() {
       if (key && rows) {
         // Retire the previous precision generation before its buffered results
         // can be applied. Refresh metadata and the transfer baseline together.
-        await run(pair[0]!, pair[1]!, '', {
+        await run(pair[0]!, pair[1]!, {
           swapped,
           beforeReplace: () => {},
         });
@@ -2611,7 +2803,6 @@ function App() {
                   void run(
                     pair[0],
                     pair[1],
-                    '',
                     {
                       swapped,
                       beforeReplace: () => {},
@@ -2918,66 +3109,41 @@ function App() {
       )}
       {detail && feedback}
       {listingRows && (
-        <div className="folder" hidden={detail}>
-          <Listing
-            key={listingRevision}
-            roots={[pair[0]!.path, pair[1]!.path]}
-            comparisonBaseline={scanScope.length ? null : baseline.current}
-            scanLimited={scanScope.length > 0}
-            sharedFolder={Boolean(pair[0]?.share || pair[1]?.share)}
-            rows={listingRows}
-            partial={!rows}
-            failedPaths={failedPaths}
-            active={!detail}
-            settings={settings}
-            swapped={swapped}
-            configure={configure}
-            sort={sort}
-            setSort={setSort}
-            busy={!rows || busy || savingText || pathChanging}
-            transferring={transferring}
-            onTransferChange={onTransferChange}
-            onPrepareChange={onPrepareChange}
-            precisionView={precisionView}
-            precisionProgress={precisionProgress}
-            matchesPath={matchesPath}
-            automaticPaused={automaticPaused}
-            toggleAutomatic={() => setAutomaticPaused((paused) => !paused)}
-            requestPrecision={(paths) => precision.current?.request(paths)}
-            rename={renameEntry}
-            preparing={preparing}
-            inspectEntry={inspectEntry}
-            feedback={rows ? feedback : null}
-            refresh={async (options) =>
-              (await run(pair[0]!, pair[1]!, '', { swapped, ...options })) ===
-              true
-            }
-            show={(r) => {
-              if (
-                !rows ||
-                busy ||
-                detail ||
-                saveLock.current ||
-                mutationLocked() ||
-                pathLock.current
-              )
-                return;
-              if (r.error) return fail(r.error);
-              if (imageType(r.path) && (r.left || r.right)) {
-                generation.current++;
-                setPending(null);
-                fail('');
-                setKey(r.path);
-                configure((old) => ({ ...old, lastFile: r.path }));
-                setImage([r.left ? pair[0] : null, r.right ? pair[1] : null]);
-                return;
-              }
-              if (!r.left || !r.right)
-                return fail('양쪽에 파일이 있어야 열 수 있습니다.');
-              void run(pair[0]!, pair[1]!, r.path);
-            }}
-          />
-        </div>
+        <Listing
+          key={listingRevision}
+          roots={[pair[0]!.path, pair[1]!.path]}
+          comparisonBaseline={scanScope.length ? null : baseline.current}
+          scanLimited={scanScope.length > 0}
+          sharedFolder={Boolean(pair[0]?.share || pair[1]?.share)}
+          rows={listingRows}
+          partial={!rows}
+          failedPaths={failedPaths}
+          active={!detail}
+          detailPath={key || undefined}
+          settings={settings}
+          swapped={swapped}
+          configure={configure}
+          sort={sort}
+          setSort={setSort}
+          busy={!rows || busy || savingText || pathChanging}
+          transferring={transferring}
+          onTransferChange={onTransferChange}
+          onPrepareChange={onPrepareChange}
+          precisionView={precisionView}
+          precisionProgress={precisionProgress}
+          matchesPath={matchesPath}
+          automaticPaused={automaticPaused}
+          toggleAutomatic={() => setAutomaticPaused((paused) => !paused)}
+          requestPrecision={(paths) => precision.current?.request(paths)}
+          rename={renameEntry}
+          preparing={preparing}
+          inspectEntry={inspectEntry}
+          feedback={rows ? feedback : null}
+          refresh={async (options) =>
+            (await run(pair[0]!, pair[1]!, { swapped, ...options })) === true
+          }
+          show={showFolderFile}
+        />
       )}
       {initialFolders && (
         <div className="folder-status initial-folder-status">

@@ -37,6 +37,7 @@ export type TextFile = {
   value: string;
   snapshot?: TextSnapshot;
   readOnly?: boolean;
+  missing?: true;
 };
 export type TextSide = 0 | 1;
 
@@ -365,10 +366,16 @@ export default function Text({
           </span>
         </div>
       )}
-      {native && (
+      {(native || files.some((file) => file.missing)) && (
         <div className="paths text-actions">
           {([leftSide, rightSide] as const).map((side, index) => {
             const label = index === 0 ? '왼쪽' : '오른쪽';
+            if (!native)
+              return (
+                <div key={side}>
+                  {label}: {files[side].name}
+                </div>
+              );
             return (
               <div key={side}>
                 <button
@@ -381,13 +388,15 @@ export default function Text({
                   {label} 저장
                 </button>
                 <span role="status" aria-label={`${label} 저장 상태`}>
-                  {files[side].readOnly
-                    ? '공유 파일 · 읽기 전용'
-                    : saving === side
-                      ? '저장 중…'
-                      : dirty[side]
-                        ? '미저장'
-                        : '저장됨'}
+                  {files[side].missing
+                    ? '파일 없음'
+                    : files[side].readOnly
+                      ? '공유 파일 · 읽기 전용'
+                      : saving === side
+                        ? '저장 중…'
+                        : dirty[side]
+                          ? '미저장'
+                          : '저장됨'}
                 </span>
               </div>
             );

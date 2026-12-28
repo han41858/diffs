@@ -14,8 +14,213 @@ import {
 } from './browser-helpers.mjs';
 import { testNativeDropPairs } from './drop-pairs.mjs';
 import { testFileDrops } from './text.mjs';
-import { dispatchFolderKey } from './shortcuts.mjs';
+import { assertDifferenceKey, dispatchFolderKey } from './shortcuts.mjs';
 import { testImages } from './image.mjs';
+
+async function testDifferenceNavigation(browser, png) {
+  const page = await browser.newPage({ viewport: { width: 980, height: 520 } });
+  page.setDefaultTimeout(12000);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error));
+  try {
+    await page.addInitScript(
+      (image) => {
+        Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
+        const roots = ['/left', '/right', '/left.txt', '/right.txt'];
+        const file = (name, status, modified, other = modified - 1) => ({
+          path: `group/${name}`,
+          status,
+          left: { size: 3, modified },
+          right: { size: 3, modified: other },
+        });
+        const rows = [
+          { path: 'group', status: 'same', left_dir: true, right_dir: true },
+          file('match-note.txt', 'changed', 10),
+          file('match-image.png', 'changed', 999),
+          file('match-older.txt', 'changed', 10, 20),
+          file('other.txt', 'changed', 8),
+          file('match-pending.txt', 'pending', 500),
+          { ...file('match-error.txt', 'error', 510), error: '합성 읽기 오류' },
+          {
+            path: 'group/only.txt',
+            status: 'left',
+            left: { size: 3, modified: 9 },
+          },
+          ...Array.from({ length: 80 }, (_, i) =>
+            file(`match-same-${i}.txt`, 'same', 100 + i),
+          ),
+        ];
+        window.isTauri = true;
+        window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+        window.__TAURI_INTERNALS__ = {
+          metadata: {
+            currentWindow: { label: 'main' },
+            currentWebview: { label: 'main' },
+          },
+          transformCallback: () => 0,
+          unregisterCallback() {},
+          async invoke(command, args) {
+            switch (command) {
+              case 'plugin:event|listen':
+                return 0;
+              case 'choose_source':
+              case 'plugin:dialog|open':
+                return roots.shift();
+              case 'directory':
+                return !args.path.endsWith('.txt');
+              case 'available_space':
+                return 4096;
+              case 'file_type_icon':
+                return new ArrayBuffer(0);
+              case 'start_comparison':
+                return { id: '1', rows };
+              case 'read_text':
+                if (args.key === 'group/only.txt' && args.root === '/right')
+                  throw Error('없는 쪽을 읽었습니다.');
+                return { value: args.root, parent: '/sample', revision: '1' };
+              case 'read_image':
+                return Uint8Array.from(image).buffer;
+              case 'plugin:event|unlisten':
+              case 'cancel_comparison':
+                return;
+              default:
+                throw Error(`예상하지 않은 요청: ${command}`);
+            }
+          },
+        };
+      },
+      [...png],
+    );
+    await page.goto(url);
+    await page
+      .getByRole('combobox', { name: '폴더 비교 방식' })
+      .selectOption('manual');
+    async function pickPair() {
+      for (const side of ['왼쪽', '오른쪽'])
+        await page
+          .getByRole('button', { name: `${side} 비교 항목 선택` })
+          .click();
+    }
+    await pickPair();
+
+    const list = page.locator('.list');
+    const nav = page.getByRole('group', { name: '차이 파일 탐색' });
+    const previous = nav.getByRole('button', { name: '이전 차이 파일' });
+    const next = nav.getByRole('button', { name: '다음 차이 파일' });
+    const photo = 'group/match-image.png';
+    const note = 'group/match-note.txt';
+    const row = (path) => list.locator(`[data-row-path="${path}"]`);
+    const search = page.getByRole('searchbox');
+    const position = () => list.evaluate((el) => [el.scrollTop, el.scrollLeft]);
+    const focusedPath = () =>
+      page.evaluate(
+        () =>
+          document.activeElement.closest('[data-row-path]')?.dataset.rowPath,
+      );
+    const text = page.getByText('Text Compare', { exact: true });
+    const image = page.getByRole('region', { name: '이미지 비교' });
+    async function status(name) {
+      await page.getByRole('button', { name: /^상태:/ }).click();
+      await page.getByRole('menuitemradio', { name, exact: true }).click();
+    }
+
+    await status('왼쪽이 최신');
+    await search.fill('match');
+    await waitForFilter(page);
+    await nav.getByText('차이 파일 2개', { exact: true }).waitFor();
+    await assertDifferenceKey(page, 'next', false);
+    const sort = page.getByRole('button', { name: /^왼쪽 수정 일시 정렬/ });
+    await sort.click();
+    await sort.click();
+    await row('group').press('ArrowLeft');
+    assert.equal(await row(photo).count(), 0);
+    await assertDifferenceKey(page, 'next', false, { isComposing: true });
+    await assertDifferenceKey(page, 'next', true, { repeat: true });
+    assert.equal(await focusedPath(), 'group');
+    await assertDifferenceKey(page, 'next', false, { altKey: false });
+    await assertDifferenceKey(page, 'next', true);
+    await nav.getByText('차이 파일 1 / 2 · 첫 차이 파일').waitFor();
+    assert.equal(await focusedPath(), photo);
+    assert.equal(await previous.isDisabled(), true);
+    assert.equal(await row(note).count(), 0);
+    await next.click();
+    await nav.getByText('차이 파일 2 / 2 · 마지막 차이 파일').waitFor();
+    assert.equal(await focusedPath(), note);
+    assert.equal(await next.isDisabled(), true);
+    const before = await position();
+    assert.ok(before[0] > 0);
+
+    await page.keyboard.press('Enter');
+    const editor = page.locator(
+      '.monaco-diff-editor .editor.modified .view-lines',
+    );
+    await editor.click();
+    await page.keyboard.insertText('합성 편집');
+    const dirty = page.getByRole('status', { name: '오른쪽 저장 상태' });
+    await dirty.getByText('미저장').waitFor();
+    await assertDifferenceKey(page, 'previous', true);
+    const dialog = page.getByRole('dialog', {
+      name: '저장하지 않은 변경이 있습니다',
+    });
+    await dialog.waitFor();
+    await assertDifferenceKey(page, 'previous', false);
+    await dialog.getByRole('button', { name: '취소' }).click();
+    await dirty.getByText('미저장').waitFor();
+    assert.equal(await image.count(), 0);
+    await previous.click();
+    await dialog.getByRole('button', { name: '변경 폐기' }).click();
+    await image.waitFor();
+    await assertDifferenceKey(page, 'next', true);
+    await text.waitFor();
+    await dirty.getByText('저장됨').waitFor();
+    await page.keyboard.press('Escape');
+    await list.waitFor();
+    assert.equal(await focusedPath(), note);
+    assert.deepEqual(await position(), before);
+
+    await page.keyboard.press('Enter');
+    await text.waitFor();
+    await previous.click();
+    await image.waitFor();
+    await page.keyboard.press('Escape');
+    await list.waitFor();
+    assert.equal(await focusedPath(), photo);
+    assert.ok((await position())[0] < before[0]);
+
+    await status('전체');
+    for (const excluded of ['match-pending', 'match-error']) {
+      await search.fill(excluded);
+      await waitForFilter(page);
+      await row(`group/${excluded}.txt`).waitFor();
+      await nav.getByText('차이 파일 없음', { exact: true }).waitFor();
+      assert.equal(await previous.isDisabled(), true);
+      assert.equal(await next.isDisabled(), true);
+    }
+    await search.fill('only.txt');
+    await waitForFilter(page);
+    await next.click();
+    assert.equal(await focusedPath(), 'group/only.txt');
+    await page.keyboard.press('Enter');
+    await text.waitFor();
+    await dirty.getByText('파일 없음').waitFor();
+    assert.equal(
+      await page.getByRole('button', { name: '오른쪽 저장' }).isDisabled(),
+      true,
+    );
+
+    const back = page.getByRole('button', { name: '뒤로 가기', exact: true });
+    await back.click();
+    await back.click();
+    await pickPair();
+    await text.waitFor();
+    assert.equal(await nav.count(), 0);
+    await back.focus();
+    await assertDifferenceKey(page, 'next', false);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+}
 
 export async function testFolder(browser, dir) {
   const page = await browser.newPage();
@@ -584,9 +789,9 @@ export async function testFolder(browser, dir) {
   await row.press('Enter');
   await page.getByText('1 / 2', { exact: true }).waitFor();
   await page.locator('.char-insert').first().waitFor();
-  await page.getByText(/다음/).click();
+  await page.getByRole('button', { name: '↓ 다음', exact: true }).click();
   await page.getByText('2 / 2', { exact: true }).waitFor();
-  await page.getByText(/이전/).click();
+  await page.getByRole('button', { name: '↑ 이전', exact: true }).click();
   await page.getByText('1 / 2', { exact: true }).waitFor();
   await back.click();
   assert.equal(await row.getAttribute('aria-pressed'), 'true');
@@ -681,6 +886,7 @@ export async function testFolder(browser, dir) {
   });
   assert.deepEqual(errors, []);
   console.log('Folder, text, and image comparison smoke test passed');
+  await testDifferenceNavigation(browser, png);
   await testNativeDropPairs(browser, {
     '/sample/z.png': [...png],
     '/sample/a.png': [

@@ -410,6 +410,22 @@ button.row:hover {
 .tools {
   flex-wrap: wrap;
 }
+.difference-navigation {
+  flex: none;
+  gap: 4px;
+  padding: 4px 6px;
+}
+.difference-navigation button {
+  min-block-size: 28px;
+  padding: 3px 6px;
+}
+.difference-navigation button[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: default;
+}
+.difference-navigation span {
+  font-variant-numeric: tabular-nums;
+}
 .text-block-actions select {
   max-width: 100%;
   min-width: 0;

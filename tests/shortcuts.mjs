@@ -189,6 +189,25 @@ export function dispatchFolderKey(page, init) {
   );
 }
 
+export async function assertDifferenceKey(
+  page,
+  direction,
+  handled,
+  extra = {},
+) {
+  const mac = await page.evaluate(() => navigator.platform.startsWith('Mac'));
+  assert.equal(
+    await dispatchFolderKey(page, {
+      key: direction === 'previous' ? 'PageUp' : 'PageDown',
+      metaKey: mac,
+      ctrlKey: !mac,
+      altKey: true,
+      ...extra,
+    }),
+    !handled,
+  );
+}
+
 export async function assertFolderReloadBlocked(page, mac) {
   const primary = mac ? { metaKey: true } : { ctrlKey: true };
   for (const event of [
