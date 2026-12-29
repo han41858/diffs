@@ -36,8 +36,5 @@ test('수동 프리뷰는 브랜치의 실행 SHA를 기록하고 해당 커밋�
   const checkout = build.steps.find((step) =>
     step.uses?.startsWith('actions/checkout@'),
   );
-  assert.equal(
-    checkout.with.ref,
-    '${{ github.event.pull_request.head.sha || github.sha }}',
-  );
+  assert.equal(checkout.with.ref, '${{ github.sha }}');
 });

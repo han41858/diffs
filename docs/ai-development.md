@@ -33,9 +33,8 @@
 
 - [작성 기준](ai-automation-issues.md)에 맞게 완료 조건과 검증 방법을 적습니다. 수동 머지를 요청한 경우에만 `ai:manual-merge`를 먼저 추가합니다. 쓰기 권한자가 `ai:develop`을 붙입니다. Codex 개발·Claude 리뷰가 시작됩니다. `ai:develop:claude`만 승인하면 역할이 바뀌며 둘 다 있으면 Codex 개발이 우선합니다.
 - **개발 라벨은 독립 리뷰와 CI 통과 후 dev 자동 머지와 Issue 종료까지 승인합니다.** 작업 브랜치는 `ai/issue-<번호>`입니다. `main` 승격과 배포는 별도 승인 대상입니다.
-- 기본값은 프리뷰 생략입니다. 앱 확인이 필요하면 개발 승인 전에 Issue에 `preview`(양쪽), `preview:windows`, `preview:macos` 중 하나를 붙입니다. 플랫폼을 지정하면 [프리뷰 요청 연결](../.github/workflows/preview-labels.yml)이 공통 보류 라벨 `preview`를 추가합니다. 이 라벨이 있는지 확인한 뒤 개발을 승인합니다. PR에만 요청하면 머지가 보류되지 않습니다.
-- [빌드 대상과 보관 정책](ci-release.md#deployment와-프리뷰)에 따라 자동 개발 PR은 최신 HEAD의 `diffs-desktop-preview`를 7일간 공개합니다. Windows에서는 `Diffs-win-x64.exe`를 실행합니다. 이미지 읽기 지원 범위는 [개발 명세](development-spec.md)를 확인합니다. Apple Silicon Mac에서는 ZIP을 한 번 풀고 `Diffs-mac-arm64.dmg`를 열어 `Diffs.app`을 Applications로 드래그합니다. 일반 PR에서 macOS만 요청하면 DMG를 직접 받습니다. macOS 프리뷰는 번들 무결성 확인용 임시 서명을 사용합니다. Apple Developer ID 서명과 공증이 없어 Gatekeeper가 실행을 제한할 수 있습니다. 출처와 HEAD를 확인하고 합성 파일로 테스트합니다.
-- 확인한 뒤 쓰기 권한자가 Issue에서 `preview`를 제거합니다. HEAD나 산출물이 바뀌면 새 링크를 다시 확인합니다. `ai:manual-merge`는 독립적으로 유지되며 담당자가 직접 머지하거나 라벨을 제거해 자동 머지를 재개합니다.
+- 프리뷰는 [데스크톱 수동 프리뷰](ci-release.md#브랜치에서-데스크톱-프리뷰-받기)에서 브랜치와 플랫폼을 지정해 실행합니다. 공통 엔진의 `preview` 라벨은 사용하지 않습니다.
+- 머지 전에 직접 확인하려면 개발 승인 전에 `ai:manual-merge`를 붙입니다. 확인 후 담당자가 직접 머지하거나 라벨을 제거해 자동 머지를 재개합니다.
 - 긴급 중단은 `ai:stop`입니다. 원인과 누적 사용량을 확인한 뒤 중단 라벨을 제거하고 수동 실행에서 `issue`와 `resume=true`를 지정합니다. 서명된 상태가 없으면 기존 작업과 중복 여부를 확인한 뒤 권한자가 개발 라벨을 다시 부여합니다.
 - 하위 작업은 [실행 순서 판단](ai-automation-issues.md#하위-issue의-실행-순서-정하기)을 거쳐 각각 승인합니다. 병렬 또는 부분 의존 작업의 상위에는 `ai:sequential`을 붙이지 않습니다. 전체 순차 실행에만 상위에 이 라벨을 사용합니다. 통합 검증이 필요하면 처음부터 검증용 하위를 포함합니다.
 - [AI 자동 개발](../.github/workflows/ai-development.yml)은 Issue별로 개발하고 머지 요청은 대상 브랜치별로 직렬화합니다. [후속 작업 대조](../.github/workflows/ai-reconcile.yml)는 선행 조건이 충족된 대기 작업을 재확인합니다. 대기 중인 Issue를 재개하려고 승인 라벨을 반복해서 붙이지 않습니다.
@@ -229,7 +228,7 @@ npm run format:check
 
 ### 필수 포맷 검사 실패 시
 
-격리 환경에서 Prettier를 불러오거나 포맷하는 데 실패하면 게시 전에 중단합니다. rustfmt도 게시 전 변경된 Rust 파일에 적용하고 CI에서 전체 크레이트를 다시 검사합니다. UI는 npm 의존성 설치 직후 Prettier를 실행하고 Rust는 의존성 다운로드 전에 rustfmt를 실행합니다. 포맷 오류가 발생한 Job에서는 이후 빌드와 테스트를 생략합니다. 포맷만 실패해도 필수 검사는 실패하고 프리뷰 빌드는 생략합니다.
+격리 환경에서 Prettier를 불러오거나 포맷하는 데 실패하면 게시 전에 중단합니다. rustfmt도 게시 전 변경된 Rust 파일에 적용하고 CI에서 전체 크레이트를 다시 검사합니다. UI는 npm 의존성 설치 직후 Prettier를 실행하고 Rust는 의존성 다운로드 전에 rustfmt를 실행합니다. 포맷 오류가 발생한 Job에서는 이후 빌드와 테스트를 생략합니다. 포맷만 실패해도 필수 검사는 실패하고 정식 릴리스 패키징는 생략합니다.
 
 v3는 [판정 규칙](https://github.com/han41858/ai-dev-workflows/blob/4197343c1bcbf1f5d4325cb85c2094bc55092b8dce77b2fd4a8f576a97c5b8a8/docs/v3-decision.md)에 따라 기준 변경과 보류 상태를 먼저 확인합니다. 실패한 검사와 현재 HEAD, 최신 기준이 일치할 때만 해당 실패에 대한 보완을 요청합니다.
 

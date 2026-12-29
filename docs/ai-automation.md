@@ -1,5 +1,7 @@
 # AI 개발 자동화 지침
 
+> Diffs에서는 공통 프리뷰 라벨과 자동 산출물 확인 절차를 사용하지 않습니다. [데스크톱 수동 프리뷰](ci-release.md#브랜치에서-데스크톱-프리뷰-받기)를 실행하세요.
+
 이 문서는 GitHub Issue 기반 개발 → 독립 리뷰 → CI → 머지 → Issue 종료 자동화를 도입하거나 개선할 때 적용합니다. 특정 언어, 프레임워크 또는 자동화 엔진의 사용을 강제하지 않습니다.
 
 [Diffs 운영 설정](ai-development.md) · [장애 회귀 검증](ai-automation-regression.md) · [도입 및 검증 체크리스트](ai-automation-checklist.md), [상태 기록 공통 필드](ai-automation-state.md), [모델 사용량 집계 기준](ai-automation-usage.md), [자동 개발 Issue 작성 기준](ai-automation-issues.md), [CI·Release 기준](ci-release.md)

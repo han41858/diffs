@@ -1,7 +1,7 @@
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { checksFor } from './changed-paths.mjs';
-import { aiBranch } from './preview.mjs';
+const aiBranch = /^ai\/issue-([1-9]\d*)$/;
 
 export function isAiDraft(eventName, event) {
   const pr = event.pull_request;

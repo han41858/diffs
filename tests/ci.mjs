@@ -1,7 +1,3 @@
-import {
-  plannerName,
-  packageName,
-} from '../.github/scripts/preview-request.mjs';
 import { platforms } from '../.github/scripts/preview.mjs';
 import assert from 'node:assert/strict';
 import { globSync, readFileSync } from 'node:fs';
@@ -46,7 +42,6 @@ const expected = [];
 for (const [id, job] of Object.entries(workflow.jobs)) {
   if (id === 'package') continue; // workflow_call has no runner or timeout.
   assert.ok(job['timeout-minutes'] > 0, id);
-  if (['preview_plan', 'package', 'publish'].includes(id)) continue;
   if (id === 'scope' || id === 'windows') continue;
   assert.equal(job.needs, 'scope');
   assert.equal(job.if, '${{ !cancelled() }}', id);
@@ -97,7 +92,7 @@ assert.ok(
   !Object.hasOwn(policy, 'closeParent'),
   'v3는 상위 종료 설정을 무시합니다.',
 );
-assert.deepEqual(policy.preview, { artifact: 'diffs-desktop-preview' });
+assert.equal(policy.preview, undefined);
 assert.deepEqual(policy.dependencies, {
   body: true,
   githubCompletion: true,
@@ -237,7 +232,6 @@ assert.equal(diagnosis.if, "failure() && steps.prettier.outcome == 'failure'");
 assert.match(diagnosis.run, /npm run format\s+git diff/);
 const {
   desktop,
-  preview_plan: planner,
   // This job delegates to a workflow with its own package and publish jobs.
   package: caller,
 } = workflow.jobs;
@@ -261,14 +255,15 @@ assert.deepEqual(Object.keys(reusable.on.workflow_call.inputs), ['platform']);
 assert.equal(reusable.on.workflow_call.inputs.platform.required, true);
 assert.equal(reusable.on.workflow_call.inputs.platform.type, 'string');
 assert.equal(caller.uses, './.github/workflows/desktop-package.yml');
-assert.equal(caller.needs, 'preview_plan');
-assert.equal(caller.if, "needs.preview_plan.outputs.platform != ''");
-assert.deepEqual(caller.with, {
-  platform: '${{ needs.preview_plan.outputs.platform }}',
-});
-assert.equal(planner.outputs.platform, '${{ steps.plan.outputs.platform }}');
+assert.equal(workflow.jobs.preview_plan, undefined);
+assert.deepEqual(caller.needs, ['ui', 'desktop', 'windows']);
+assert.equal(
+  caller.if,
+  "github.event_name == 'release' && !github.event.release.prerelease",
+);
+assert.deepEqual(caller.with, { platform: 'both' });
 assert.equal(prepare.steps.at(-1).env.PLATFORM, '${{ inputs.platform }}');
-assert.match(prepare.steps.at(-1).run, /preview\.mjs --package/);
+assert.match(prepare.steps.at(-1).run, /preview\.mjs/);
 assert.equal(pack.strategy['fail-fast'], false);
 assert.equal(
   pack.strategy.matrix.include,
@@ -290,44 +285,19 @@ for (const command of [
   assert.ok(!step['continue-on-error']);
 }
 assert.ok(docs.includes(windows.name));
-assert.deepEqual(planner.needs, ['ui', 'desktop', 'windows']);
-assert.ok(
-  planner.if.startsWith(
-    "!cancelled() && needs.ui.result == 'success' && needs.desktop.result == 'success' && " +
-      "(needs.windows.result == 'success' || needs.windows.result == 'skipped') && ((",
-  ),
-);
-assert.match(planner.if, /!github.event.pull_request.draft/);
-assert.match(
-  planner.if,
-  /github.event.pull_request.head.repo.full_name == github.repository/,
-);
 assert.equal(pack.needs, 'prepare');
 assert.equal(pack.if, "needs.prepare.outputs.matrix != ''");
 assert.deepEqual(publish.needs, ['prepare', 'package']);
 for (const job of [prepare, pack, publish]) {
   assert.ok(job['timeout-minutes'] > 0);
-  assert.equal(
-    job['continue-on-error'],
-    "${{ github.event_name == 'pull_request' }}",
-  );
+  assert.equal(job['continue-on-error'], undefined);
 }
 const checkout = pack.steps.find((step) =>
   step.uses?.startsWith('actions/checkout@'),
 );
-assert.equal(
-  checkout.with.ref,
-  '${{ github.event.pull_request.head.sha || github.sha }}',
-);
+assert.equal(checkout.with.ref, '${{ github.sha }}');
 assert.equal(checkout.with['persist-credentials'], false);
-const cache = pack.steps.find((step) =>
-  step.uses?.startsWith('actions/cache@'),
-);
-assert.equal(cache.if, "github.event_name == 'pull_request'");
-assert.ok(
-  cache.with.key.includes('matrix.os') &&
-    cache.with.key.includes('github.event.pull_request.head.sha'),
-);
+assert.doesNotMatch(JSON.stringify(reusable), /pull_request|steps\.cache/);
 const builds = pack.steps.filter(
   (step) => step['working-directory'] === checkout.with.path,
 );
@@ -386,40 +356,11 @@ assert.match(builds[1].run, /tauri -- build --ci --no-bundle/);
 assert.match(builds[1].run, /diffs.exe/);
 assert.ok(builds[1].run.includes(platforms.windows.file));
 const upload = publish.steps.at(-1);
-assert.ok(upload.with.name.includes(policy.preview.artifact));
+assert.ok(upload.with.name.includes('diffs-desktop-preview'));
 assert.equal(upload.with['retention-days'], 7);
 assert.equal(upload.with['if-no-files-found'], 'error');
-assert.ok(docs.includes(policy.preview.artifact));
+assert.ok(docs.includes('diffs-desktop-preview'));
 assert.ok(docs.includes('Diffs.app'));
-const signal = parse(read('.github/workflows/preview-signal.yml'));
-const labelFlow = parse(read('.github/workflows/preview-labels.yml'));
-assert.deepEqual(signal.on, { pull_request: { types: ['labeled'] } });
-assert.deepEqual(signal.permissions, {});
-assert.equal(signal.jobs.signal.name, '플랫폼 라벨 확인');
-assert.match(labelFlow.jobs.hold.steps[0].run, /labels.*=preview/);
-assert.equal(labelFlow.jobs.hold.permissions.issues, 'write');
-assert.equal(labelFlow.jobs.request.permissions.issues, 'read');
-assert.equal(labelFlow.jobs.request.needs, 'hold');
-assert.deepEqual(labelFlow.on, {
-  issues: { types: ['labeled'] },
-  workflow_run: { workflows: [signal.name], types: ['completed'] },
-});
-assert.equal(planner.name, plannerName);
-assert.equal(pack.name, packageName + ' (${{ matrix.os }})');
-for (const name of [signal.name, plannerName, packageName]) {
-  assert.ok(docs.includes(name));
-}
-const request = labelFlow.jobs.request;
-assert.match(
-  request.if,
-  /workflow_run.head_repository.full_name == github.repository/,
-);
-assert.match(request.if, /workflow_run.event == 'pull_request'/);
-assert.match(request.if, /github.event.repository.default_branch/);
-assert.equal(request.steps[0].with.ref, '${{ github.sha }}');
-assert.equal(request.steps[0].with['persist-credentials'], false);
-assert.equal(request.steps[1].run, 'node .github/scripts/preview-request.mjs');
-assert.ok(request['timeout-minutes'] > 0);
 const guide = read('docs/ai-development.md');
 const pins = new Set();
 const stages = {
@@ -578,4 +519,3 @@ for (const file of [
 }
 assert.equal(pins.size, 1);
 assert.ok(guide.includes([...pins][0]));
-assert.ok(guide.includes(policy.preview.artifact));
