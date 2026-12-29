@@ -292,7 +292,7 @@ async function testShareFolders(browser, images) {
     await button('다음 차이 파일').click();
     const zip = page.getByRole('region', { name: 'ZIP 내부 비교' });
     const entry = zip.getByRole('row').filter({
-      has: zip.getByRole('rowheader', { name: 'body.txt', exact: true }),
+      has: page.getByRole('rowheader', { name: 'body.txt', exact: true }),
     });
     await entry.getByRole('cell', { name: '왼쪽 전용' }).waitFor();
     assert.equal(await image.count(), 0);

@@ -1170,7 +1170,7 @@ async function testFolderTextRules(page, dir, choose, returnHome) {
   await table.getByText('행 추가 0개 · 삭제 1개').waitFor();
   await table.getByText('열 추가 0개 · 삭제 2개').waitFor();
   const removed = table.getByRole('row').filter({
-    has: table.getByRole('rowheader', { name: '행 1 · 삭제', exact: true }),
+    has: page.getByRole('rowheader', { name: '행 1 · 삭제', exact: true }),
   });
   await removed.getByText('한글', { exact: true }).waitFor();
   await removed.getByText('(빈 값)', { exact: true }).waitFor();

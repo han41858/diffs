@@ -114,8 +114,9 @@ export async function testImages({
   const reopenedUrls = await objectUrls();
   assert.ok(reopenedUrls.every((url) => !urls.includes(url)));
   await page.keyboard.press('Escape');
-  await assertRestoredList();
+  await paired.waitFor();
   assert.ok(await focused(paired));
+  await assertRestoredList();
   await assertRevoked(reopenedUrls);
 
   const highlight = preview.getByRole('checkbox', { name: '픽셀 차이 강조' });
