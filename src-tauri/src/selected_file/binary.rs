@@ -136,12 +136,19 @@ mod tests {
         corrupt.pop();
         let mut oversized = left.clone();
         oversized.resize(LIMIT + 1, 0);
+        let names: Vec<_> = (0..800)
+            .map(|i| format!("folder/item-{i:04}.txt"))
+            .collect();
+        let entries: Vec<_> = names.iter().map(|name| (name.as_str(), b'A')).collect();
+        let multi_chunk = stored_zip(&entries);
+        assert!((CHUNK + 1..=LIMIT).contains(&multi_chunk.len()));
         let samples = [
             ("left.zip", left),
             ("right.zip", right),
             ("duplicate.zip", duplicate),
             ("corrupt.zip", corrupt),
             ("oversized.zip", oversized),
+            ("multi-chunk.zip", multi_chunk),
         ];
         for (name, bytes) in &samples {
             fs::write(root.join(name), bytes).unwrap();
@@ -160,6 +167,14 @@ mod tests {
         assert!(files
             .read_binary(&root.join("left.zip"), None, None, &|| true)
             .is_err());
+        let checks = Cell::new(0);
+        let interrupted = files.read_binary(&root, Some("multi-chunk.zip"), None, &|| {
+            checks.set(checks.get() + 1);
+            // Check once on entry and once before each chunk.
+            checks.get() >= 3
+        });
+        assert_eq!(checks.get(), 3);
+        assert_eq!(interrupted.unwrap_err(), "Hex 읽기를 취소했습니다.");
         assert_eq!(fs::read_dir(&root).unwrap().count(), samples.len());
         for (name, bytes) in &samples {
             assert_eq!(&fs::read(root.join(name)).unwrap(), bytes);

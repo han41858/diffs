@@ -70,11 +70,15 @@ export async function testImages({
   assert.ok(
     (await leftImage.boundingBox()).x < (await rightImage.boundingBox()).x,
   );
-  const urls = await Promise.all([
-    leftImage.getAttribute('src'),
-    rightImage.getAttribute('src'),
-  ]);
-  assert.ok(urls.every((url) => url?.startsWith('blob:')));
+  const objectUrls = async () => {
+    const urls = await Promise.all([
+      leftImage.getAttribute('src'),
+      rightImage.getAttribute('src'),
+    ]);
+    assert.ok(urls.every((url) => url?.startsWith('blob:')));
+    return urls;
+  };
+  const urls = await objectUrls();
   async function assertRestoredList() {
     await paired.waitFor();
     assert.equal(await paired.getAttribute('aria-pressed'), 'true');
@@ -85,27 +89,35 @@ export async function testImages({
     assert.equal(await fileRow('right').getAttribute('aria-expanded'), 'false');
     assert.equal(await list.evaluate((el) => el.scrollTop), scroll);
   }
-  await back.click();
-  await assertRestoredList();
-  assert.deepEqual(
-    await page.evaluate(
-      (urls) =>
-        Promise.all(
-          urls.map((url) =>
-            fetch(url).then(
-              () => false,
-              () => true,
+  async function assertRevoked(urls) {
+    assert.deepEqual(
+      await page.evaluate(
+        (urls) =>
+          Promise.all(
+            urls.map((url) =>
+              fetch(url).then(
+                () => false,
+                () => true,
+              ),
             ),
           ),
-        ),
-      urls,
-    ),
-    [true, true],
-  );
+        urls,
+      ),
+      [true, true],
+    );
+  }
+  await back.click();
+  await assertRestoredList();
+  await assertRevoked(urls);
   await paired.press('Enter');
   await leftImage.waitFor();
+  const reopenedUrls = await objectUrls();
+  assert.ok(reopenedUrls.every((url) => !urls.includes(url)));
   await page.keyboard.press('Escape');
+  await paired.waitFor();
+  assert.ok(await focused(paired));
   await assertRestoredList();
+  await assertRevoked(reopenedUrls);
 
   const highlight = preview.getByRole('checkbox', { name: '픽셀 차이 강조' });
   const zoomIn = preview.getByRole('button', { name: '확대', exact: true });
