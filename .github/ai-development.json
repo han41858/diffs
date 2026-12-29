@@ -2,9 +2,6 @@
   "version": 2,
   "repository": "han41858/diffs",
   "base": "dev",
-  "preview": {
-    "artifact": "diffs-desktop-preview"
-  },
   "dependencies": {
     "body": true,
     "githubCompletion": true,
@@ -80,7 +77,7 @@
     },
     {
       "name": "unit",
-      "command": "node --test tests/tree.test.mjs tests/changed-paths.test.mjs tests/ci-draft.test.mjs tests/docs.test.mjs tests/preview-request.test.mjs .github/scripts/preview.test.mjs",
+      "command": "node --test tests/tree.test.mjs tests/changed-paths.test.mjs tests/ci-draft.test.mjs tests/docs.test.mjs .github/scripts/preview.test.mjs",
       "timeoutSeconds": 60
     },
     {

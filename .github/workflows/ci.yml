@@ -157,38 +157,10 @@ jobs:
         working-directory: src-tauri
         run: cargo check --locked
 
-  preview_plan:
-    continue-on-error: ${{ github.event_name == 'pull_request' }}
-    name: 데스크톱 빌드 대상 확인
-    needs: [ui, desktop, windows]
-    if: >-
-      !cancelled() && needs.ui.result == 'success' && needs.desktop.result == 'success' &&
-      (needs.windows.result == 'success' || needs.windows.result == 'skipped') &&
-      ((github.event_name == 'release' && !github.event.release.prerelease) ||
-      (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
-       github.event.pull_request.head.repo.full_name == github.repository))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 13
-    permissions:
-      contents: read
-      issues: read
-      pull-requests: read
-    outputs:
-      platform: ${{ steps.plan.outputs.platform }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-          sparse-checkout: .github/scripts
-      - id: plan
-        run: node .github/scripts/preview.mjs
-        env:
-          GH_TOKEN: ${{ github.token }}
-
   package:
     name: 데스크톱 앱 패키징
-    needs: preview_plan
-    if: needs.preview_plan.outputs.platform != ''
+    needs: [ui, desktop, windows]
+    if: github.event_name == 'release' && !github.event.release.prerelease
     uses: ./.github/workflows/desktop-package.yml
     with:
-      platform: ${{ needs.preview_plan.outputs.platform }}
+      platform: both
