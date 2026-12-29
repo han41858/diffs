@@ -21,7 +21,7 @@ async function testShareFolders(browser, images) {
   const local = 'C:\\sample';
   try {
     await page.addInitScript(
-      ({ mapped, unc, local, image }) => {
+      ({ mapped, unc, local, image, archive }) => {
         Object.defineProperty(navigator, 'platform', { value: 'Win32' });
         const callbacks = new Map();
         const listeners = new Map();
@@ -32,6 +32,7 @@ async function testShareFolders(browser, images) {
           cancelled: [],
           writes: [],
           renames: [],
+          zipReads: [],
         });
         window.isTauri = true;
         window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
@@ -102,6 +103,11 @@ async function testShareFolders(browser, images) {
                     left: info,
                     right: info,
                   },
+                  {
+                    path: 'snapshot.ZIP',
+                    status: 'left',
+                    left: { ...info, size: archive.length },
+                  },
                 ];
                 if (!args.refresh) return { id, rows };
                 return new Promise((resolve, reject) => {
@@ -125,6 +131,12 @@ async function testShareFolders(browser, images) {
                   : { value: 'share', parent: '', revision: null };
               case 'read_binary': {
                 const { root, key, pin } = args;
+                if (key === 'snapshot.ZIP') {
+                  mock.zipReads.push(root);
+                  if (root !== local || pin || !args.requestId)
+                    throw Error('목록 ZIP 읽기 경로 오류');
+                  return Uint8Array.from(archive).buffer;
+                }
                 if (
                   ![local, mapped].includes(root) ||
                   key !== 'nested/raw.bin' ||
@@ -195,7 +207,13 @@ async function testShareFolders(browser, images) {
           });
         };
       },
-      { mapped, unc, local, image: images['/sample/z.png'] },
+      {
+        mapped,
+        unc,
+        local,
+        image: images['/sample/z.png'],
+        archive: [...zipFixture([{ name: 'body.txt' }])],
+      },
     );
     await page.goto(url);
     const button = (name) => page.getByRole('button', { name, exact: true });
@@ -262,12 +280,52 @@ async function testShareFolders(browser, images) {
     );
     assert.equal(await button('오른쪽 저장').isDisabled(), true);
     await button('뒤로 가기').click();
-    await side('pixel.png').press('Enter');
-    await page
-      .getByRole('region', { name: '이미지 비교' })
-      .locator('input:enabled')
-      .waitFor();
-    await button('뒤로 가기').click();
+    await pixel.press('Enter');
+    const image = page.getByRole('region', { name: '이미지 비교' });
+    await image.locator('input:enabled').waitFor();
+    const urls = await image
+      .getByRole('img')
+      .evaluateAll((images) => images.map((img) => img.src));
+    assert.equal(urls.length, 2);
+    assert.ok(urls.every((url) => url.startsWith('blob:')));
+
+    await button('다음 차이 파일').click();
+    const zip = page.getByRole('region', { name: 'ZIP 내부 비교' });
+    const entry = zip.getByRole('row').filter({
+      has: zip.getByRole('rowheader', { name: 'body.txt', exact: true }),
+    });
+    await entry.getByRole('cell', { name: '왼쪽 전용' }).waitFor();
+    assert.equal(await image.count(), 0);
+    assert.deepEqual(
+      await page.evaluate(
+        (urls) =>
+          Promise.all(
+            urls.map((url) =>
+              fetch(url).then(
+                () => false,
+                () => true,
+              ),
+            ),
+          ),
+        urls,
+      ),
+      [true, true],
+    );
+    await button('좌우 바꾸기').click();
+    await entry.getByRole('cell', { name: '오른쪽 전용' }).waitFor();
+    await page.keyboard.press('Escape');
+    await row('snapshot.ZIP').waitFor();
+    assert.deepEqual(await nativeFolderPaths(page), [mapped, local]);
+    await page.waitForFunction(
+      () =>
+        document.activeElement?.closest('[data-row-path]')?.dataset.rowPath ===
+        'snapshot.ZIP',
+    );
+    assert.deepEqual(
+      await page.evaluate(() => window.shareFolderMock.zipReads),
+      [local],
+    );
+    await button('좌우 바꾸기').click();
     await button('뒤로 가기').click();
 
     await page.waitForFunction(() => window.shareFolderMock.hasDrop());
@@ -557,13 +615,16 @@ async function testBrowserZipDrops(browser) {
           const dataTransfer = new DataTransfer();
           for (const [side, bytes] of archives.entries())
             dataTransfer.items.add(
-              new File([Uint8Array.from(bytes)], `${side}.ZIP`),
+              new File(
+                [Uint8Array.from(atob(bytes), (byte) => byte.charCodeAt(0))],
+                `${side}.ZIP`,
+              ),
             );
           target.dispatchEvent(
             new DragEvent('drop', { bubbles: true, dataTransfer }),
           );
         },
-        archives.map((archive) => [...archive]),
+        archives.map((archive) => archive.toString('base64')),
       );
     };
     const verdict = (path, text) =>
@@ -628,7 +689,10 @@ async function testBrowserZipDrops(browser) {
     await back.click();
 
     const empty = zipFixture([]);
+    const oversized = Buffer.alloc(1024 ** 2 + 1);
+    empty.copy(oversized);
     for (const [bad, message] of [
+      [oversized, '1 MiB'],
       [empty.subarray(0, 21), '손상'],
       [zipFixture([same, same]), '중복'],
       [zipFixture([{ name: '../outside' }]), '안전하지'],
@@ -867,13 +931,20 @@ export async function testNativeDropPairs(browser, images) {
     await page.waitForFunction(() => Boolean(window.runningZip));
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => window.cancelledHex === window.runningZip);
-    await page.evaluate(() => window.finishZip());
     await zones.first().waitFor();
     assert.equal(await zip.count(), 0);
 
     const raw = '/sample/raw.dat';
     await drop(0, [raw, texts[1]]);
     await hex.getByText('전체 바이트 동일').waitFor();
+    await page.evaluate(async () => {
+      window.finishZip();
+      await new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      );
+    });
+    assert.equal(await zip.count(), 0);
+    assert.equal(await hex.getByText('전체 바이트 동일').isVisible(), true);
     await back.click();
     await drop(0, ['Z:\\raw.bin', raw]);
     await hex.getByText('값 차이 1바이트 · 한쪽 끝 0바이트').waitFor();
@@ -1104,6 +1175,31 @@ export async function testNativeDropPairs(browser, images) {
           document.activeElement === document.querySelector('.zone-trigger'),
       );
     };
+    const single = page.getByRole('button', {
+      name: '단독 열기',
+      exact: true,
+    });
+    await choose('/sample/direct.bin', 'Enter');
+    await single.click();
+    await hex.getByText('오른쪽 · 파일 없음', { exact: true }).waitFor();
+    await hex.getByRole('button', { name: '다음 차이' }).click();
+    await hex.getByRole('status').filter({ hasText: '0x000000' }).waitFor();
+    assert.deepEqual(await hex.locator('[data-active]').allTextContents(), [
+      '00',
+      '--',
+    ]);
+    await back.click();
+
+    await choose(remoteZip, 'Space');
+    await single.click();
+    await zip.getByRole('rowheader', { name: 'native.txt' }).waitFor();
+    assert.deepEqual(await zip.getByRole('cell').allTextContents(), [
+      '파일',
+      '없음',
+      '왼쪽 전용',
+    ]);
+    await back.click();
+
     await choose('/sample/kept.txt', 'Enter');
     await trigger.getByText('/sample/kept.txt', { exact: true }).waitFor();
     await choose(null, 'Space');

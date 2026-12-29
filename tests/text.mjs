@@ -908,14 +908,27 @@ export async function testTextStructure(page, drop) {
   assert.equal(await rows.count(), 6);
   await back.click();
 
-  await open(
-    'xml',
-    '<?xml version="1.0"?><r xmlns:p="urn:example" a="1" b="2"><p:x>&amp;</p:x></r>',
-    '<r b="2" a="1" xmlns:q="urn:example"><q:x><![CDATA[&]]></q:x></r>',
-  );
-  await structureStatus.getByText('구조 동일').waitFor();
-  await byteStatus.getByText('원본 바이트 다름', { exact: true }).waitFor();
-  await back.click();
+  const stylesheet = 'https://fixture.invalid/structure.xsl';
+  let stylesheetRequests = 0;
+  await page.route(stylesheet, (route) => {
+    stylesheetRequests++;
+    return route.abort();
+  });
+  try {
+    await open(
+      'xml',
+      '<?xml version="1.0"?>' +
+        `<?xml-stylesheet type="text/xsl" href="${stylesheet}"?>` +
+        '<r xmlns:p="urn:example" a="1" b="2"><p:x>&amp;</p:x></r>',
+      '<r b="2" a="1" xmlns:q="urn:example"><q:x><![CDATA[&]]></q:x></r>',
+    );
+    await structureStatus.getByText('구조 동일').waitFor();
+    await byteStatus.getByText('원본 바이트 다름', { exact: true }).waitFor();
+    await back.click();
+    assert.equal(stylesheetRequests, 0);
+  } finally {
+    await page.unroute(stylesheet);
+  }
 
   for (const [ext, invalid, valid, message] of [
     ['json', String.raw`{"a":1,"\u0061":2}`, '{}', '중복 JSON 객체 키'],
@@ -1152,10 +1165,24 @@ async function testFolderTextRules(page, dir, choose, returnHome) {
   await table.getByText('열 추가 2개 · 삭제 0개').waitFor();
   await table.getByText('한글', { exact: true }).waitFor();
   await table.getByText('(빈 값)', { exact: true }).waitFor();
+  const swap = page.getByRole('button', { name: '좌우 바꾸기', exact: true });
+  await swap.click();
+  await table.getByText('행 추가 0개 · 삭제 1개').waitFor();
+  await table.getByText('열 추가 0개 · 삭제 2개').waitFor();
+  const removed = table.getByRole('row').filter({
+    has: table.getByRole('rowheader', { name: '행 1 · 삭제', exact: true }),
+  });
+  await removed.getByText('한글', { exact: true }).waitFor();
+  await removed.getByText('(빈 값)', { exact: true }).waitFor();
+  await swap.click();
   await page.getByRole('button', { name: '원문 보기', exact: true }).click();
   await textPanes(page).nth(1).waitFor();
   await back.click();
   await row('table.csv').waitFor();
+  assert.equal(
+    await row('table.csv').evaluate((el) => el === document.activeElement),
+    true,
+  );
   await returnHome();
 }
 
