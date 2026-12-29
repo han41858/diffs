@@ -130,11 +130,11 @@ Actions 로그의 `github_http`에서 단계별로 REST 요청 수(`rest.request
 - `src-tauri/tests/` 바로 아래에는 Rust 테스트를 추가할 수 있습니다. `tests/`에서는 [정책의 `edits.extraFiles`](../.github/ai-development.json)에 열거한 기존 기능별 시나리오만 수정합니다. 새 파일과 삭제·이름 변경은 차단합니다.
 - 보호 파일 중 `tests/tree.test.mjs`만 독립 리뷰 모델이 후보 HEAD에서 요청해 읽을 수 있습니다. 개발 모델의 직접 조회와 두 모델의 편집은 차단합니다.
 
-워크플로, 정책·검증 파일, 의존성, Tauri 권한과 빌드 설정은 별도 PR로 검토합니다. 게시 전 네트워크가 차단된 Node 24 컨테이너에서 변경된 `src/`의 TypeScript·TSX·CSS와 허용된 테스트 모듈에 [후보 포맷 스크립트](../.github/scripts/format-candidate.mjs)로 Prettier를 적용합니다. 변경된 Rust 소스와 테스트는 격리 이미지의 rustfmt로 교정합니다. README와 개발 명세에는 누락된 마지막 줄바꿈만 추가합니다. 공통 엔진은 변경 범위를 다시 확인하고 모든 `tests/*.mjs` 구문 검사와 외부 의존성이 필요 없는 트리·경로 분류·초안·문서·프리뷰 단위 검사를 통과한 결과를 커밋합니다. 필수 검사에서 `npm run format:check`와 `src-tauri`의 `cargo fmt --all --check`로 포맷 위반을 차단합니다. 전체 웹 빌드·브라우저 테스트·Windows 및 macOS Rust 테스트·macOS 컴파일 검사는 PR CI가 담당합니다.
+워크플로, 정책·검증 파일, 의존성, Tauri 권한과 빌드 설정은 별도 PR로 검토합니다. 게시 전 네트워크가 차단된 Node 24 컨테이너에서 변경된 `src/`의 TypeScript·TSX·CSS와 허용된 테스트 모듈에 [후보 포맷 스크립트](../.github/scripts/format-candidate.mjs)로 Prettier를 적용합니다. 변경된 Rust 소스와 테스트는 격리 이미지의 rustfmt로 교정합니다. README와 개발 명세에는 누락된 마지막 줄바꿈만 추가합니다. 공통 엔진은 변경 범위를 다시 확인하고 모든 `tests/*.mjs` 구문 검사와 외부 의존성이 필요 없는 트리·경로 분류·초안·문서·프리뷰 단위 검사를 실행합니다. 이어서 웹 빌드와 Chromium 전체 브라우저 검사를 통과한 후보를 커밋합니다. 필수 검사에서 `npm run format:check`와 `src-tauri`의 `cargo fmt --all --check`로 포맷 위반을 차단합니다. PR CI에서는 기존 경로 분류에 따라 웹 빌드와 브라우저 검사를 다시 실행하고 Windows·macOS Rust 테스트와 macOS 컴파일을 검증합니다.
 
 새 단위 테스트는 `unit` 명령에 추가합니다. 설치된 npm 패키지가 필요하면 [CI 정책 검사](../tests/ci.mjs)의 `installedOnly`에 의존성을 명시합니다. CI는 `tests/`와 `.github/scripts/` 바로 아래의 `*.test.mjs`가 두 목록 중 한 곳에만 있는지 확인합니다.
 
-`node --check`는 각 파일의 구문만 검사합니다. 모듈 사이의 `import`·`export` 이름 불일치나 누락된 모듈은 현재 격리 검사에서 잡지 못합니다. 시나리오를 옮기면 로컬에서 전체 브라우저 검사를 실행하고 PR CI에서도 확인합니다.
+`node --check`는 각 파일의 구문만 검사합니다. 후속 `browser` 단계가 TypeScript 타입 검사, Vite 빌드와 브라우저 테스트 실행을 통해 모듈 연결 오류와 화면 회귀를 검사합니다. 시나리오를 옮기면 로컬에서 전체 브라우저 검사를 실행하고 PR CI에서도 확인합니다.
 
 ### 브라우저 시나리오와 격리 이미지
 
@@ -150,7 +150,7 @@ Actions 로그의 `github_http`에서 단계별로 REST 요청 수(`rest.request
 
 ### Rust 후보 포맷 검증
 
-[검증 이미지](../.github/check-image/Dockerfile)의 `format` 대상은 Node 24와 Rust 1.100.1 배포판의 rustfmt를 포함합니다. 빌드할 때 공식 배포 파일의 SHA-256을 검증합니다. Chromium과 앱 의존성은 포함하지 않습니다. 저장소 루트에서 Linux x64로 빌드하고, 필수 CI가 쓰는 Rust stable과 출력이 일치하는지 확인합니다.
+[검증 이미지](../.github/check-image/Dockerfile)의 `format` 대상은 Node 24와 Rust 1.100.1 배포판의 rustfmt를 포함합니다. 빌드할 때 공식 배포 파일의 SHA-256을 검증합니다. 운영용 `browser` 대상은 이 단계를 상속해 Chromium과 앱 의존성을 추가합니다. 저장소 루트에서 Linux x64로 빌드하고, 필수 CI가 쓰는 Rust stable과 출력이 일치하는지 확인합니다.
 
 ```sh
 docker build --target format -f .github/check-image/Dockerfile -t diffs-format:local .
@@ -169,15 +169,15 @@ git archive HEAD | docker run --rm -i --network none --read-only --cap-drop=ALL 
 
 1. 승인된 이미지 게시 후 레지스트리에서 익명으로 내려받을 수 있는 다이제스트를 확인합니다. 로컬 이미지 ID는 사용하지 않습니다.
 2. 신규 승인을 멈추고 진행·대기 중인 이슈를 완료하거나 인계합니다. 이전 정책 해시로 승인된 이슈를 새 정책으로 재개할 수 없습니다.
-3. 별도 정책 PR에서 `.github/ai-development.json`의 `image`를 검증한 다이제스트로 고정하고 `format.command`를 `node .github/scripts/format-candidate.mjs --rustfmt "$@"`로 함께 변경합니다. 처음 실패한 후보의 수정 파일 목록으로 포맷 후 `cargo fmt --manifest-path src-tauri/Cargo.toml --all --check`를 확인합니다. CI 도구 버전이 변경되면 동일한 검사를 반복합니다.
-4. 전환 후 첫 Rust PR에서 포맷과 검사 결과를 확인합니다. 원복 시에도 진행 이슈를 정리하고 두 설정을 함께 되돌립니다.
+3. 정책 PR에서 `.github/ai-development.json`의 `image`를 검증한 다이제스트로 고정합니다. `format.command`의 `--rustfmt`와 `checks`의 브라우저 검사를 유지합니다. 처음 실패한 후보의 수정 파일 목록으로 포맷 후 `cargo fmt --manifest-path src-tauri/Cargo.toml --all --check`를 확인합니다. CI 도구 버전이 변경되면 동일한 검사를 반복합니다.
+4. 전환 후 첫 Rust PR에서 포맷과 검사 결과를 확인합니다. 원복 시에도 진행 이슈를 정리한 후 이전 이미지와 호환되는 검사 목록 및 `tests/ci.mjs`를 함께 복원합니다.
 
 ### 브라우저 검사 이미지
 
-`browser` 대상은 로컬 실험용입니다. 활성 정책은 브라우저를 포함하지 않는 `format` 이미지를 사용합니다. 신뢰하는 커밋에서 Linux x64 Docker로 아래 명령을 실행합니다. 빌드는 네트워크를 사용하며 두 패키지 명세만 이미지에 복사합니다. 검사는 원본을 읽기 전용으로 마운트하고 임시 복사본에서 실행합니다.
+자동 개발은 공개 GHCR 패키지 `ghcr.io/han41858/diffs/format`에 게시한 `browser` 대상의 다이제스트를 사용합니다. 같은 이미지로 포맷, 구문, 단위, 브라우저 검사를 차례로 실행합니다. 신뢰하는 커밋에서 Linux x64 Docker로 아래 명령을 실행합니다. 빌드는 네트워크를 사용하며 두 패키지 명세만 이미지에 복사합니다. 검사는 원본을 읽기 전용으로 마운트하고 임시 복사본에서 실행합니다.
 
 ```sh
-docker build -f .github/check-image/Dockerfile -t diffs-check:local .
+docker build --target browser -f .github/check-image/Dockerfile -t diffs-check:local .
 candidate=$(mktemp -d)
 git archive HEAD | tar -x -C "$candidate"
 docker run --rm --network none --read-only --cap-drop=ALL \
@@ -188,7 +188,9 @@ docker run --rm --network none --read-only --cap-drop=ALL \
   'cp -R . /tmp/project && cd /tmp/project && sh .github/scripts/check-browser.sh'
 ```
 
-[빌드와 브라우저 검사](../.github/scripts/check-browser.sh)는 패키지 명세가 다르면 중단합니다. 의존성이나 Chromium을 갱신하면 이미지를 다시 빌드해 검증합니다. 게시 승인을 받은 뒤에만 검토된 이미지를 게시하고 별도 정책 변경에서 실제 레지스트리 다이제스트로 `image`를 고정합니다. 이때 `checks`에 `browser` 단계로 `sh .github/scripts/check-browser.sh`를 추가하고 제한 시간과 [정책 회귀 검사](../tests/ci.mjs)를 함께 조정합니다. 설치와 네트워크 접근은 후보 검사에서 허용하지 않습니다.
+[브라우저 검사 스크립트](../.github/scripts/check-browser.sh)는 `package.json`과 `package-lock.json`이 이미지와 일치할 때만 미리 설치한 의존성을 연결합니다. 컨테이너 안에서 로컬 서버를 시작해 `npm run test:browser`를 실행합니다. 이 단계의 제한 시간은 빌드를 포함해 900초입니다. 후보 검사에 실패하면 엔진이 같은 단계로 기준 커밋도 검사합니다. 기준까지 실패하면 `baseline_failed`로 멈추므로 이미지와 기준 커밋의 호환성을 먼저 확인합니다.
+
+패키지 명세 또는 Chromium을 바꿀 때는 새 이미지로 위 검사를 통과한 뒤 승인된 태그로 게시합니다. 패키지 명세 변경은 정책의 다이제스트 변경과 같은 PR에 포함합니다. 이전 태그를 덮어쓰지 않습니다. 실제 Windows·macOS의 네이티브 동작은 이 검사에서 확인할 수 없습니다.
 
 ### 개선 효과 확인
 

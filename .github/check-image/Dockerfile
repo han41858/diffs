@@ -17,7 +17,8 @@ COPY --from=tools /tools/ /usr/local/
 USER node
 RUN printf 'fn main(){}' | rustfmt --edition 2021 | grep -Fx 'fn main() {}'
 
-FROM node-base AS browser
+FROM format AS browser
+USER root
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     chromium fonts-noto-cjk ca-certificates \
@@ -29,5 +30,5 @@ RUN --mount=type=secret,id=ca \
     if [ -f /run/secrets/ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/ca; fi; \
     npm ci --ignore-scripts --no-audit --no-fund && npm cache clean --force
 RUN chmod 0644 package.json package-lock.json
-ENV CHROMIUM=/usr/bin/chromium
+ENV CHROMIUM=/usr/bin/chromium NPM_CONFIG_OFFLINE=true
 USER node

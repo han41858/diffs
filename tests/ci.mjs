@@ -132,8 +132,19 @@ assert.equal(policy.limits.requests, 55);
 assert.equal(policy.limits.reviewTurns, 10);
 assert.deepEqual(
   policy.checks.map((check) => check.name),
-  ['syntax', 'unit'],
+  ['syntax', 'unit', 'browser'],
 );
+const browserCheck = policy.checks.at(-1);
+assert.equal(browserCheck.command, 'sh .github/scripts/check-browser.sh');
+assert.equal(browserCheck.timeoutSeconds, 900);
+const browserScript = read('.github/scripts/check-browser.sh');
+assert.match(browserScript, /cmp -s "\$file" "\/opt\/diffs\/\$file"/);
+assert.match(browserScript, /npm run build[\s\S]*npm run test:browser/);
+assert.doesNotMatch(browserScript, /npm (ci|install)\b/);
+const checker = read('.github/check-image/Dockerfile');
+assert.match(checker, /^FROM format AS browser$/m);
+assert.match(checker, /npm ci --ignore-scripts/);
+assert.match(checker, /CHROMIUM=\/usr\/bin\/chromium/);
 // New suites must either run offline or explicitly document an npm dependency.
 const installedOnly = new Set([
   'tests/format-candidate.test.mjs', // Prettier CLI
