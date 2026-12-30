@@ -45,8 +45,8 @@
 | `base` | 40자 커밋 SHA | 기준 스냅샷 확보 뒤 | 현재 결과가 기준으로 삼은 대상 브랜치 커밋 |
 | `head` | 40자 커밋 SHA | 작업 브랜치에 커밋이 생긴 뒤 | 리뷰·CI·검증 결과가 대응하는 작업 브랜치 HEAD |
 | `phase` | 영문 소문자 코드 | 단계가 있는 상태에서 | 현재 단계. 아래 단계 코드 참고 |
-| `developer` | `codex` \| `claude` | 개발자가 정해진 뒤 | 개발 담당 |
-| `reviewer` | `codex` \| `claude` | 리뷰어가 정해진 뒤 | 리뷰 담당 |
+| `developer` | `codex` \| `claude` | 개발자가 정해진 뒤 | 개발 담당 공급자 |
+| `reviewer` | `codex` \| `claude` | 리뷰어가 정해진 뒤 | 리뷰 담당 공급자. `developer`와 같을 수 있으므로 반대 공급자로 추정하지 않음 |
 | `model` | 문자열 | 현재 단계의 모델이 확인된 뒤 | 현재 단계를 실제로 수행한 모델 이름. 설정값이나 이전 시도로 추정하지 않음 |
 | `reasonCode` | 영문 소문자 코드 | `needs_human`, `failed`, `stopped`, `ci_failed`일 때 필수 | 구조화된 사유 코드. 프로젝트가 목록을 문서화 |
 | `reasonDetailCode` | 영문 소문자 코드 | 모델이 사람 확인을 요청할 때 | 표시용 세부 분류. [중단 단계와 사유](ai-development.md#중단-단계와-사유) 참고 |
