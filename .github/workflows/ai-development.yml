@@ -44,10 +44,10 @@ jobs:
     if: >-
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
       (github.event_name == 'workflow_dispatch' ||
-       (github.event.action == 'labeled' && (github.event.label.name == 'ai:develop' || github.event.label.name == 'ai:develop:claude')) ||
+       (github.event.action == 'labeled' && github.event.label.name == 'ai:develop') ||
        (github.event.action == 'unlabeled' &&
         (github.event.label.name == 'preview' || github.event.label.name == 'ai:manual-merge') &&
-        (contains(github.event.issue.labels.*.name, 'ai:develop') || contains(github.event.issue.labels.*.name, 'ai:develop:claude'))))
+        contains(github.event.issue.labels.*.name, 'ai:develop')))
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     environment: ai-development
@@ -62,7 +62,7 @@ jobs:
     steps:
       - name: 승인된 이슈 개발
         id: develop
-        uses: han41858/ai-dev-workflows@4197343c1bcbf1f5d4325cb85c2094bc55092b8dce77b2fd4a8f576a97c5b8a8
+        uses: han41858/ai-dev-workflows@91b6ec35bac4a7b86968983b9213e622449b0801723f449a14987941b81df7e0
         with:
           stage: v3-issue
         env:
@@ -99,7 +99,7 @@ jobs:
       deployments: read
     steps:
       - name: 현재 HEAD의 검증과 승인 재확인
-        uses: han41858/ai-dev-workflows@4197343c1bcbf1f5d4325cb85c2094bc55092b8dce77b2fd4a8f576a97c5b8a8
+        uses: han41858/ai-dev-workflows@91b6ec35bac4a7b86968983b9213e622449b0801723f449a14987941b81df7e0
         with:
           stage: v3-merge
         env:
@@ -121,7 +121,7 @@ jobs:
       deployments: read
     steps:
       - name: 머지 차례 반환 후 이슈 처리
-        uses: han41858/ai-dev-workflows@4197343c1bcbf1f5d4325cb85c2094bc55092b8dce77b2fd4a8f576a97c5b8a8
+        uses: han41858/ai-dev-workflows@91b6ec35bac4a7b86968983b9213e622449b0801723f449a14987941b81df7e0
         with:
           stage: v3-followup
         env:

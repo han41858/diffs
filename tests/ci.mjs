@@ -393,6 +393,11 @@ for (const file of [
     assert.match(pin, /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
     pins.add(pin);
     if (id === 'develop') {
+      assert.match(
+        job.if,
+        /github.event.action == 'labeled' && github.event.label.name == 'ai:develop'/,
+      );
+      assert.doesNotMatch(job.if, /ai:develop:claude/);
       assert.deepEqual(caller.permissions, {});
       assert.deepEqual(caller.concurrency, {
         group: 'ai-issue-${{ github.event.issue.number || inputs.issue }}',
